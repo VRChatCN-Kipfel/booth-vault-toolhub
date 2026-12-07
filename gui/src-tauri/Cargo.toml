@@ -33,7 +33,7 @@ tauri-plugin-liquid-glass = "0.1.6"
 
 [target.'cfg(windows)'.dependencies]
 shell-win = { path = "../../shell/win" }
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Registry",
     "Win32_UI_WindowsAndMessaging",
