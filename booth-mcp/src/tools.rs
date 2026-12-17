@@ -394,6 +394,10 @@ impl BoothServer {
                 return tool_error("未指定输出目录：用 out 或配置文件 download_root");
             }
         };
+        let request = match preflight_download_inputs(&params.items, params.shop.as_deref()) {
+            Ok(request) => request,
+            Err(message) => return tool_error(&message),
+        };
         let client = make_session(
             &config,
             engine::config::resolve_cookie(params.cookie.as_deref(), &config).as_deref(),
@@ -406,31 +410,8 @@ impl BoothServer {
             .keep_failed
             .unwrap_or_else(|| engine::config::keep_failed_downloads(&config));
 
-        // 解析散链/裸 ID。
-        let mut ids: Vec<String> = Vec::new();
-        for blob in &params.items {
-            for id in engine::id::parse_discrete(blob) {
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
-        }
-        let mut shop_id = params.shop.as_deref().map(engine::id::shop_subdomain);
-        if let Some(s) = params.shop.as_deref() {
-            let parsed = engine::id::parse_discrete(s);
-            if !parsed.is_empty() {
-                for id in parsed {
-                    if !ids.contains(&id) {
-                        ids.push(id);
-                    }
-                }
-                shop_id = None;
-            }
-        }
-
-        if ids.is_empty() && shop_id.is_none() {
-            return tool_error("提供店铺 URL/子域名，或用 items 提供商品链接/ID");
-        }
+        let mut ids = request.item_ids;
+        let shop_id = request.shop;
 
         let mut done = 0usize;
         let mut failures: Vec<String> = Vec::new();
@@ -1245,6 +1226,21 @@ fn tool_error(msg: &str) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(msg.to_string())])
 }
 
+/// 联网前统一解析下载输入：解析错误与空目标在这里就被拦下（与 CLI/GUI 共用 engine 规则）。
+fn preflight_download_inputs(
+    items: &[String],
+    shop: Option<&str>,
+) -> Result<engine::download_input::DownloadRequest, String> {
+    let request = engine::download_input::resolve_download_request(items, shop);
+    if !request.errors.is_empty() {
+        return Err(engine::download_input::format_input_errors(&request.errors));
+    }
+    if request.item_ids.is_empty() && request.shop.is_none() {
+        return Err("提供店铺 URL/子域名，或用 items 提供商品链接/ID".to_string());
+    }
+    Ok(request)
+}
+
 /// 从裸 ID / 商品链接里取出商品 ID（与 CLI 端同构，避免两端判据漂移）。
 fn normalize_item_id(raw: &str) -> Option<String> {
     let s = raw.trim();
@@ -1489,5 +1485,40 @@ mod tests {
         for f in ["fix", "ids", "cookie"] {
             assert!(pt.contains(f), "mismatch 参数缺少 {f}");
         }
+    }
+
+    #[test]
+    fn download_preflight_rejects_bad_inputs_before_session() {
+        let deeplink = "https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=7654321&X-Amz-Signature=SECRET";
+        let err = preflight_download_inputs(&[deeplink.to_string()], None)
+            .expect_err("deeplink 应被拒绝");
+        assert!(err.contains("暂不支持 BOOTH deeplink 下载链接"));
+        assert!(!err.contains("SECRET"));
+        assert!(!err.contains("X-Amz-Signature"));
+
+        let handoff = "booth-library-manager://item-import?dlurl=REDACTED&item_id=7437723&variation_id=7654321";
+        let err = preflight_download_inputs(&[], Some(handoff)).expect_err("handoff 应被拒绝");
+        assert!(err.contains("暂不支持 BOOTH Library Manager 协议链接"));
+        assert!(!err.contains("REDACTED"));
+        assert!(!err.contains("dlurl"));
+        assert!(!err.contains("7437723"));
+
+        let mixed = format!("https://booth.pm/ja/items/7437723 {deeplink}");
+        let err = preflight_download_inputs(&[mixed], None).expect_err("混合输入应整体拒绝");
+        assert!(err.contains("deeplink"));
+        assert!(!err.contains("7437723"));
+
+        let err =
+            preflight_download_inputs(&["https://example.com/items/9999999".to_string()], None)
+                .expect_err("外部 URL 应落到空目标错误");
+        assert!(err.contains("提供店铺 URL/子域名"));
+
+        let request = preflight_download_inputs(
+            &["https://booth.pm/ja/items/7437723".to_string()],
+            Some("https://shop12345.booth.pm/items?page=1"),
+        )
+        .expect("合法输入应通过预检");
+        assert_eq!(request.item_ids, vec!["7437723"]);
+        assert_eq!(request.shop.as_deref(), Some("shop12345"));
     }
 }

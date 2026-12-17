@@ -4,36 +4,13 @@
 
 use fancy_regex::Regex;
 
-/// 裸 ID：5+ 位数字，前后不能是数字。
-const BARE_ID_RE: &str = r"(?<!\d)\d{5,}(?!\d)";
 /// 文件名中的商品 ID：7+ 位数字。
 const FILE_ID_RE: &str = r"(?<!\d)(\d{7,})(?!\d)";
-/// URL 商品 ID。
-const URL_ITEM_RE: &str = r"/items/(\d+)";
 
-/// 解析文本中的商品 ID：优先 URL 形式 `/items/(\d+)`，其次裸 ID（去逗号后）。
-/// 去重保序。
+/// 解析文本中的商品 ID：委托共享解析器（URL 按 BOOTH path 判定，裸 ID 只扫 URL span 之外）。
+/// 去重保序；行为保留给既有调用方与回归测试。
 pub fn parse_discrete(text: &str) -> Vec<String> {
-    let url_ids: Vec<String> = Regex::new(URL_ITEM_RE)
-        .expect("valid regex")
-        .captures_iter(text)
-        .filter_map(|m| m.ok())
-        .filter_map(|caps| caps.get(1).map(|g| g.as_str().to_string()))
-        .collect();
-    let text_no_comma = text.replace(',', " ");
-    let bare: Vec<String> = Regex::new(BARE_ID_RE)
-        .expect("valid regex")
-        .find_iter(&text_no_comma)
-        .filter_map(|m| m.ok())
-        .map(|m| m.as_str().to_string())
-        .collect();
-    let mut ids = url_ids.clone();
-    for b in bare {
-        if !ids.contains(&b) {
-            ids.push(b);
-        }
-    }
-    ids
+    crate::download_input::parse_download_input(text).targets
 }
 
 /// 从文本提取商品 ID（7+ 位数字，首个匹配）。找不到返回空串。
