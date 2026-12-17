@@ -480,16 +480,8 @@ mod tests {
 
     fn assert_no_leak(err: &InputError, secrets: &[&str]) {
         for secret in secrets {
-            assert!(
-                !err.token.contains(secret),
-                "token 泄漏 {secret:?}: {}",
-                err.token
-            );
-            assert!(
-                !err.message.contains(secret),
-                "message 泄漏 {secret:?}: {}",
-                err.message
-            );
+            assert!(!err.token.contains(secret), "token 泄漏");
+            assert!(!err.message.contains(secret), "message 泄漏");
         }
     }
 
