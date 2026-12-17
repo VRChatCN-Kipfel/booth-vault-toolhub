@@ -84,7 +84,8 @@ MCP 客户端若 `booth-mcp` 不在 PATH，配置改填绝对路径（示例见 
    非提权会失败）。
 
 ```bash
-booth download <店铺URL|散链> [--cookie ...] [--out DIR]   # 下载免费商品（需 Cookie）
+booth download [店铺URL|散链] [--items 链接|ID]... [--out DIR] [--dry-run] [--limit N] [--cookie ...]  # 下载免费商品（需 Cookie）
+booth download --shop 店铺URL|子域名 [--items 链接|ID]...  # 与位置参数 SHOP 等价，二选一
 booth intake   <目录...> [--dry-run] [--on-unknown report|move|skip]
                [--on-ambiguous ask|skip|force] [--yes] [--out DIR]  # 混乱目录一键入库
 booth mismatch [--base DIR] [--fix] [--id ID]...           # 错位检测；--fix 强制重归档
@@ -128,6 +129,21 @@ CLI 与 MCP 共用同一个结构体，字段不会各自漂移。但两端的�
 > 规范配置：读技能包内与 SKILL.md 同目录的 `mcp.example.json`（本地缺失时抓取
 > `https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/blob/master/skills/booth/mcp.example.json?raw=true` ）。
 > 上面内联为最小片段，完整结构以该文件为准。
+
+## download 输入与选项（`--shop` / `--items`）
+
+- **店铺**：位置参数 `SHOP` 与 `--shop SHOP` 等价、**二选一**（同时给出会被 clap 拒绝）。接受店铺 URL/子域名，也可放商品链接（此时并入商品列表且不再翻店）。
+- **商品**：`--items URL|ID` 可多次（每次一个链接/裸 ID；一个值里也可粘贴含多个链接/ID 的文本）。支持 BOOTH `/items/<id>` 链接与裸数字 ID（5 位及以上）。链接只取 path 上的 `/items/<id>`，`variation_id`、日期等 query/fragment 数字不再被当商品 ID。
+- **暂不支持（fail-closed）**：`/downloadables/<id>/deeplink` 与 `booth-library-manager://` handoff 目前**整单拒绝**——退出码 `2`、不联网、不落盘，也不会回退去抓店铺；请改用商品页链接或裸 ID（deeplink 下载由 #120 跟进）。非 BOOTH 链接在 `--items` 中静默忽略。
+- **`--json` 错误形态**：`{"command":"error","error":"…","errors":[{"token":"…","kind":"…","message":"…"}]}`；`kind` 为 `deeplink_unsupported` / `handoff_unsupported` / `invalid_item_url` / `unsupported_url`，`token` 已脱敏（去除 query/fragment/userinfo，截断 80 字）。
+- **示例**：
+
+```bash
+booth download https://muffin.booth.pm/ --out "D:/BOOTH"                             # 整店
+booth download --shop muffin --items https://booth.pm/ja/items/7437723 --items 88888  # 店铺 + 散链
+booth download --items 7437723 --dry-run                                             # 只检查不下载
+booth --json download --items 7437723                                                # 结构化输出
+```
 
 ## 检索参数的反直觉行为（实网对照结论）
 
@@ -190,7 +206,8 @@ CLI 与 MCP 共用同一个结构体，字段不会各自漂移。但两端的�
 │       ├─ 先 --dry-run 看判定，确认后再执行
 │       └─ 无 ID 的压缩包要联网猜身份，**必须加 --yes** 才会执行
 ├─ 是 BOOTH 店铺 URL 或商品散链（booth.pm/...）
-│   └─► booth download              （从网上下载免费商品，需 Cookie）
+│   └─► booth download              （从网上下载免费商品，需 Cookie；--shop/--items 见上）
+│       └─ deeplink / handoff 当前 fail-closed，不支持下载（改用商品页链接或裸 ID）
 ├─ 是本地压缩包，文件名含 7 位数字（如 跟随悬浮机-6504842等3个文件.rar）
 │   └─► booth organize              （按 ID 取元数据整理）
 ├─ 是本地压缩包，无 ID，是 BOOTH 商品名（如 SimpleJoinAlert_v100.zip）

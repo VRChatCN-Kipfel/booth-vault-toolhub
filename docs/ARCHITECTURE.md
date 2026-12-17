@@ -65,7 +65,8 @@ booth-vault-toolhub/
 | `session` | 构建 HTTP 会话（Cookie Jar、代理、UA） | `make_session` |
 | `http` | HTTP 封装：403/429 指数退避、重试上限 | `get`（退避逻辑，封顶 `MAX_BACKOFF_SECS`） |
 | `download` | 免费商品下载：断点续传、假文件校验、限速 | `download_one` |
-| `id` | 7 位商品 ID 解析（散链/裸 ID/店铺 URL） | `parse_discrete` |
+| `download_input` | 下载输入解析（CLI/MCP/GUI 共用）：`items`/`shop` → 商品 ID 与店铺；URL 只按 BOOTH path 取 ID，deeplink/handoff fail-closed | `parse_download_input` / `resolve_download_request` |
+| `id` | 商品 ID 与店铺子域解析（文件名 7 位 ID / 文本散链）；`parse_discrete` 委托 `download_input`（URL 按 BOOTH path、裸 ID 只扫 URL span 外） | `parse_discrete` / `extract_id` / `shop_subdomain` |
 | `organize` | 归档整理：压缩包 → 按 ID 分类目录 + 封面/图标 | `organize_archive` / `default_icon_fn` |
 | `search` | 按名搜索 BOOTH + 店铺翻页抓取 ID | `search_booth` / `crawl_item_ids` |
 | `clean` | 文件名清洗（查询候选策略） | `sanitize_query` |
