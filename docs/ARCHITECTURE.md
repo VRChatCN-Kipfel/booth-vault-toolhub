@@ -120,6 +120,7 @@ booth-vault-toolhub/
 | 6 | 评分不偏置免费（除非 `prefer_free`） | 免费偏置会把付费商品错配到同名免费兄弟 |
 | 7 | 三二进制不挂 `bundle.externalBin`，由 `stage-cli.mjs` 钩子生成安装器片段 | 规避编译期 sidecar 强制存在与 stage-cli 时序冲突 |
 | 8 | 无 manifest，纯文件系统推导归档状态 | 存在+非空+非 HTML 伪装即有效，扫描幂等 |
+| 9 | BOOTH deeplink 采用模型 B 主路径（离线扩展 + `boothvault://`）+ 官方 BLM 协议 opt-in 接管，MSRV 升至 `1.90`（[ADR-0001](./adr/0001-deeplink-credential-model.md)） | E4-3 实测最小权限 `fetch` 撞 `ERR_UNSAFE_REDIRECT` 排除模型 A；E1 实测 `302` 直出 handoff/`dlurl`、`301` 判过期、重取全通；唯一真源见 [docs/adr/README.md](./adr/README.md) |
 
 ## 七、开发工作流
 

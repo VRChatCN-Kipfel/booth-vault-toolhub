@@ -24,7 +24,7 @@
 
 | 编号 | 标题 | 状态 | 日期 | 来源 | 摘要 |
 |---|---|---|---|---|---|
-| [ADR-0001](./0001-deeplink-credential-model.md) | BOOTH deeplink 的凭据模型、scheme / 桥接与扩展边界 | Proposed | 2026-12-24 | [#119](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/119)（父任务 [#116](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/116)） | [#118](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118) E1/E4 已回填：最小权限模型 A 判 No-go，拟定模型 B（离线 `.crx`/`.xpi` 扩展 + `boothvault://`）为主路径、官方 BLM 协议 opt-in 接管为免 Cookie 辅助路径；MSRV 1.90、Win+macOS 首期、免费+已购目标（已购待 E1-6 核验），就绪待维护者终签 Accepted |
+| [ADR-0001](./0001-deeplink-credential-model.md) | BOOTH deeplink 的凭据模型、scheme / 桥接与扩展边界 | Accepted | 2026-12-24 | [#119](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/119)（父任务 [#116](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/116)） | 确立模型 B（离线 `.crx`/`.xpi` 扩展 + `boothvault://`）为主路径、官方 BLM 协议 opt-in 接管为免 Cookie 辅助路径；MSRV 1.90、Win+macOS 首期、免费+已购目标（已购待 E1-6 核验前 fail-closed），正式解锁 #120/#121/#122 |
 
 ## 后续 ADR 占位
 
@@ -33,7 +33,7 @@
 
 ## 相关文档与约定
 
-- 现状与架构边界：`docs/ARCHITECTURE.md`。其 ADR 表待 ADR-0001 进入 `Accepted` 后统一补链接，避免在 `Proposed` 阶段预写结论。
+- 现状与架构边界：`docs/ARCHITECTURE.md`（ADR-0001 已于 2026-12-24 `Accepted` 并在其 ADR 表补入索引链接）。
 - 证据：ADR-0001 的 E0 已核实结论已回填正文；完整报告与原始抓包仅保留在 [#118 评论](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118#issuecomment-7822017075)，**不复制进仓库**（除非维护者另行同意；原始抓包可能含会话与签名等敏感材料）。
 - 变更记录：每个 ADR 末尾维护「变更记录」；状态变更时同步本索引的「状态/日期」列。
 - 引用检查：本文与各 ADR 的相对链接以 `docs/adr/` 为基准解析；合并前检查无失效相对链接与机器相关路径。
