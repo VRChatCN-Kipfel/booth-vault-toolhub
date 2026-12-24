@@ -24,7 +24,7 @@
 
 | 编号 | 标题 | 状态 | 日期 | 来源 | 摘要 |
 |---|---|---|---|---|---|
-| [ADR-0001](./0001-deeplink-credential-model.md) | BOOTH deeplink 的凭据模型、scheme / 桥接与扩展边界 | Proposed | 2026-12-18 | [#119](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/119)（父任务 [#116](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/116)） | 比较 A（浏览器内兑换 `dlurl` 与元数据、应用免 Cookie）与 B（扩展只交 https deeplink、应用用现有 Cookie 兑换）；含证据矩阵与维护者决策 D1–D10；当前暂缓选型，待 [#118](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118) 的 E1/E4 |
+| [ADR-0001](./0001-deeplink-credential-model.md) | BOOTH deeplink 的凭据模型、scheme / 桥接与扩展边界 | Proposed | 2026-12-24 | [#119](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/119)（父任务 [#116](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/116)） | 维护者已定调入口（优先扩展 + BLM 协议接管 opt-in）、分发（离线 `.crx`/`.xpi`、油猴后置）、范围（免费+已购）、scheme（`boothvault`）、平台（Win+macOS）与 MSRV（1.90）；A/B 凭据兑换路径待 [#118](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118) E1/E4 实测后最终裁决 |
 
 ## 后续 ADR 占位
 
