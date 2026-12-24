@@ -2,26 +2,28 @@
 
 > 对应 issue：[#119](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/119)（主）、父 epic [#116](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/116)；依赖证据单 [#118](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118)；下游实现单 [#120](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/120) / [#121](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/121) / [#122](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/122)。
 >
-> **状态：Proposed（维护者已拍板方向，仍待 #118 E1/E4 证据落地后裁决 A/B 兑换路径）** —— 未 Accepted；**不预选模型 A 或 B，不把模型 B 当作已批准**；D/E/F 的模型相关部分仍冻结（见 §9）。
+> **状态：Proposed（E0/E1/E4 关键证据已回填，模型 B + 官方协议 opt-in 方案已就绪，待维护者终签 Accepted）** —— 未 Accepted；模型 A 在最小权限下已由 E4-3 实测判 No-go，模型 B 已由 E1-1..E1-5/E4-2 实测判 Go；D/E/F 的生产实现待维护者签字 Accepted 后解锁（见 §9）。
 > 日期：2026-12-24（初稿 2026-12-18）。落点：`docs/adr/0001-deeplink-credential-model.md`（仓库当前无 `docs/adr/`，随本 ADR 一并建立；若维护者另有约定则遵从）；索引：`docs/adr/README.md`。
-> 决策人：`XChen446`（仓库维护者，2026-12-18 / 2026-12-24 已拍板入口、分发、范围、scheme、平台与 MSRV 方向；A/B 最终选型待 #118 E1/E4 实测后拍板）。评审：安全/合规评审人、D/E/F 负责人。起草：#119 ADR 框架（2026-12-18）。
+> 决策人：`XChen446`（仓库维护者，2026-12-18 / 2026-12-24 已拍板入口、分发、范围、scheme、平台与 MSRV 方向；待基于 E1/E4 报告对模型 B + opt-in 接管终签 Accepted）。评审：安全/合规评审人、D/E/F 负责人。起草：#119 ADR 框架（2026-12-18）。
 > 证据标记：`[已核实]` = 当前可直接由仓库源码、官方公开页面或官方文档复核；`[推断]` = 由已核实事实推出的工程判断，尚无直接实测；`[未验证]` = 来自 issue 观察、截图、第三方文章或 #118 尚未完成的实验，**不能作为定论依据**。
-> 代码/文档引用基准：仓库 master 分支提交 `420e486`；#117 的改动以 [PR #123](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/pull/123) 为准（尚未合入 master，本文不引用其行号）。文中相对链接以本文件所在 `docs/adr/` 为基准解析；公开证据见 #118 评论（含 2026-12-19 补录的 V1–V4）。
+> 代码/文档引用基准：仓库 master 分支提交 `420e486`；#117 的改动以 [PR #123](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/pull/123) 为准（尚未合入 master，本文不引用其行号）。文中相对链接以本文件所在 `docs/adr/` 为基准解析；公开证据见 #118 评论（E0 含 12/19 补录；E1/E4 见 [2026-12-24 报告](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118#issuecomment-8037117835)）。
 
 ---
 
 ## 0. 一页速览（TL;DR）
 
-- **待决核心（D1）**：入口策略已定调为**优先浏览器内注入扩展**，官方 `booth-library-manager://` 协议接管保留为**安装时或运行时可调整的 opt-in 选项（默认关闭，需显式确认，关闭/卸载恢复原值）**。但底层凭据兑换路径——模型 A（扩展/浏览器内用用户登录态换取签名 `dlurl` 与元数据，应用不碰 Cookie）vs 模型 B（扩展/用户只交 https deeplink，应用用现有 Cookie 做 no-redirect GET 兑换）——**仍待 #118 E1/E4 实测后最终选型**。
+- **核心结论（基于 #118 E1/E4 实测，待维护者终签 Accepted）**：
+  - **模型 A（浏览器内容脚本最小权限 `fetch` 换 `dlurl`）已判 No-go**：E4-3 实测在 Edge/Chrome 160 上对 `/downloadables/<id>/deeplink` 发同源 `fetch(..., { credentials: 'include', redirect: 'manual' })`，因服务端直接 `302` 跳转到自定义协议 `booth-library-manager://...`，浏览器直接抛出 **`net::ERR_UNSAFE_REDIRECT`（`TypeError`）**，最小权限无法读取 `Location`。
+  - **模型 B（扩展只读 DOM 传 https deeplink → 应用侧用 Cookie no-redirect GET 兑换）实测 Go**：E4-2 证实已登录 DOM 可读（98 B）；E1-2 证实带 Cookie 请求直接返回 `302 Found`（0 B，无 HTML/JS 解析、无 Cloudflare 挑战）→ `Location: booth-library-manager://item-import?...`（内嵌 `https://s6.booth.pm/...` 预签名 `dlurl`，`X-Amz-Expires=180`）；E1-4 证实有效期内 `Range: bytes=0-0` 返回 `206`，过期后返回 **`301` → `https://booth.pm/downloadables/<id>`**；E1-5 证实过期后两条带 Cookie 重取路径均可行（且发现 CDN 域还含 `cdn-s6.booth.pm`）；E1-7 证实缺少 `client` 返回 `400`（必传不可删）。
+  - **官方协议 `booth-library-manager://` opt-in 接管同步打通免 Cookie 路径**：因服务端 `302` 直接输出完整 handoff + `dlurl`，当用户显式开启默认关闭的 opt-in 接管后，可与模型 B **共用同一套 handoff 解析与 `*.booth.pm` 下载器**，且在接管路径上自然不依赖应用 Cookie。
 - **维护者已拍板方向（2026-12-18 / 2026-12-24，`XChen446`）**：
-  - **入口与协议（D1 / D4 / D5 / SI-1）**：优先浏览器内注入扩展 + 自建 scheme `boothvault`；官方协议 `booth-library-manager://` 接管仅作默认关闭的 opt-in（安装期或运行期设置页显式开启，关闭/卸载恢复原值，禁止静默写入）。
+  - **入口与协议（D1 / D4 / D5 / SI-1）**：优先浏览器内注入扩展 + 自建 scheme `boothvault`（模型 B）；官方协议 `booth-library-manager://` 接管作默认关闭的 opt-in（安装期或运行期设置页显式开启，关闭/卸载恢复原值，禁止静默写入）。
   - **扩展分发（D6）**：不考虑商店上架，直接分发离线 `.crx` / `.xpi` 包；油猴脚本后置。
   - **下载范围（D3）**：目标覆盖**免费 + 用户已购**（All in）；未购付费永不绕过，已购路径须经 #118 E1-6 已购样本核验通过后开放，核验前保持 fail-closed。
   - **平台与 MSRV（D8 / D8b）**：MSRV 升至 **Rust 1.90**（对齐已锁定的 `tauri 2.12.6` 栈）；首期支持 **Windows + macOS**（Linux 暂不支持；macOS 未签名限制须如实记录与实测）；便携版**默认不写协议注册表**（保持 opt-in）。
-- **当前证据状态**：#118 的 **E0 已有正式报告**（2026-12-18 匿名公开采样，两个免费商品页；2026-12-19 补录 `data-is-external`、706/349 B、`set-cookie` 名称等 V1–V4；见 [E0 报告评论](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118#issuecomment-7822017075)），已核实：免费页 DOM 的 `data-dropdown-items` 可取 https deeplink、官方点击为顶层 `window.location.href` + 1.5s `confirm` fallback、匿名请求 deeplink 的 5 个变体均 302 到 `/users/sign_in`、公开页与公开 JS 未见自定义 scheme 或 `dlurl`、7858580 是第三方 Chrome 扩展商品。**E1 / E4 仍无报告**；登录态兑换响应（`dlurl`/`order_id`/TTL/重取/`client` 语义）、付费页面 DOM、浏览器内行为（SameSite=Lax、SW 跨站 fetch、内容脚本 `redirect: manual`、`webRequest.onBeforeRedirect`、MV3 不能阻塞等）仍**未验证**。
-- **本文建议：A/B 凭据路径暂缓选型**（E0 与维护者方向已回填，仍待 E1/E4 报告完成最终裁决）。在证据不足时选 A 可能做出无法实现或需高危权限的扩展；选 B 可能让应用侧兑换落空。**这是当前唯一可辩护的「推荐」**。
-- **无论 A/B 均成立**：默认不注册、不接管、不冒充 `booth-library-manager://`（仅允许显式 opt-in 且可恢复原值）；自建 scheme 为 `boothvault`（发布前复核全局占用）；`client` 参数不得擅自修改；未购付费绝不绕过、未知情形 fail-closed；安全不变量 SI-1..SI-15 进入 D/E/F 验收；`dlurl` 不落盘、不进日志。
-- **流程**：本 ADR（Proposed）→ 补齐 #118 E1/E4 采样报告并回填证据矩阵 → 最终裁决 A/B 与 D2/D7/D10 细则 → ADR 更新并 Accepted → 按 §9 解锁 D/E/F。未 Accepted 前，D/E/F 只能做与模型无关的先行项。
+- **当前证据状态**：#118 的 **E0**（[12/18+12/19 报告](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118#issuecomment-7822017075)）与 **E1（E1-1..E1-5, E1-7）+ E4（E4-2, E4-3）**（[12/24 报告](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118#issuecomment-8037117835)）均已回填。剩余未验证项仅两项：**E1-6（已购付费样本与 `order_id` 非空形态，未核验前已购保持 fail-closed）** 与 **E4-5（离线 `.crx`/`.xpi` 安装与自定义 scheme 弹窗，转入 #121/#122 真机验收）**。
+- **无论如何均成立**：默认不注册、不接管、不冒充 `booth-library-manager://`（仅允许显式 opt-in 且可恢复原值）；自建 scheme 为 `boothvault`（发布前复核全局占用）；`client=booth-library-manager` 不得删改；未购付费绝不绕过、未知情形 fail-closed；安全不变量 SI-1..SI-15 进入 D/E/F 验收；`dlurl` 不落盘、不进日志。
+- **下一步**：维护者确认签字将本 ADR 从 `Proposed` 转为 `Accepted`（免费路径即刻解锁 #120/#121/#122；已购路径待补采 E1-6 后按 Amendment/验收解锁）。
 
 ---
 
@@ -74,7 +76,8 @@ BOOTH 商品页的「BOOTH Library ManagerでDL」入口会把已登录浏览器
 | 8 | Tauri deep-link / single-instance 接入约束：`desktop.schemes` 配置由 Tauri CLI `2.12.4` 自动注入 `deep_link_protocols`（现有 vendor MSI/NSIS 模板与 macOS `Info.plist` 均可消费，无需改模板）；Windows/Linux 冷启动靠 `get_current()`、运行中靠 `on_open_url`，macOS 靠 `RunEvent::Opened`；`single-instance` 须最先注册并启用 `deep-link` feature，`deep-link` 第二；`lib.rs:135` 的 `exit(0)` 走 `cleanup_before_exit` 释放单实例锁（不可改 `std::process::exit`）；`main.rs:168-175` 启动副作用早于单实例拦截；插件 debug 构建对不匹配 argv 会 `tracing::warn!` 原文 URL，且 `unregister` 会无条件删除 HKLM+HKCU 整棵 scheme 树（生产禁直接调用） | [Deep Linking 文档](https://v2.tauri.app/plugin/deep-linking/)、[#121 预检评论](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/121)（2026-12-18 静态核实） | `[已核实：源码/文档]`；真机安装/运行 `[未验证]` |
 | 9 | **MSRV 已是 1.90（既存失配）**：当前锁定的 `tauri 2.12.6`、`tauri-build 2.7.5`、`tauri-plugin 2.7.3` 本身已要求 Rust `1.90`；`tauri-plugin-deep-link 2.6.3` 与 `single-instance 2.5.5` 同样要求 `1.90`。项目标称 `rust-version = 1.88`（`Cargo.toml:15`、`AGENTS.md:25`、`README.md:5`）已与锁定栈失配；插件 `2.4.10`/`2.4.5` 仅适配 Tauri ≤2.11.x，故「只降插件保 1.88」不成立；文档站显示的 `1.94` 来自未发布 HEAD | [#121 预检评论](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/121)（crates.io 元数据与 `Cargo.lock` 核实，2026-12-18）；本仓 `Cargo.toml:15` | `[已核实：锁定栈元数据]`；Rust 1.90 实际构建待 #121 实测 |
 | 10 | 安装器注册范围与 `BOOTHVAULT_TOOLHUB` 现状：MSI 固定 `perMachine` → `HKLM`（`wix/main.wxs:37,152-163`，协议键挂 `MainProgram`，取消四可选组件不影响协议注册）；NSIS 默认 `currentUser` → `HKCU`（`installer.nsi:65,698-704`；Windows 上 `HKCU\Software\Classes` 覆盖 `HKLM` 同名协议）；MSI `Environment` 表会**整值删除** `BOOTHVAULT_TOOLHUB`（不校验当前值，可能误删便携版写入值）；NSIS 仅选中 `AddToPath` 时写、卸载按值删；`main.rs:60-166,178-227` 每次启动均写 HKCU 环境变量（便携版同样生效），macOS 另写 `launchctl`/`LaunchAgent`；`release.yml:250-251` 显式 `--no-sign`，macOS 需装到 `/Applications` 且运行期不能注册协议；本机 `HKCR` 未发现四候选协议类（仅本机） | [#121 预检评论](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/121) + 本仓源码 + 本机 `HKCR` 检查（2026-12-18） | `[已核实：源码/本机]`；混装/卸载/macOS 深链 `[未验证]` |
-| 11 | E0 匿名公开采样（2026-12-18 两免费商品页 7437723 / 7858580；2026-12-19 补录 V1–V4）：免费页 DOM 可读 `data-dropdown-items`（原始属性长 706 / 349 B）→ `deeplinkDownloadableUrl`；两页 `data-is-external="false"`，官方点击为顶层 `window.location.href` + 1.5s `confirm` fallback（非 `window.open`、无 `noreferrer`）；匿名请求 deeplink 5 变体均 302 到 `/users/sign_in`；响应头 `set-cookie` 名称出现 `recent_items`、`_plaza_session_nktz7u`、`__cf_bm`（未记值与属性）；公开页/公开 JS 未见 `booth-library-manager://`、`item-import`、`dlurl`、`order_id`；7858580 为第三方 Chrome 扩展商品 | [#118 E0 报告评论（含 2026-12-19 补录）](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118#issuecomment-7822017075) | `[已核实：E0 采样范围]`；付费 DOM/登录后响应/浏览器内行为 `[未验证]` |
+| 11 | E0 匿名公开采样（2026-12-18 两免费商品页 7437723 / 7858580；2026-12-19 补录 V1–V4）：免费页 DOM 可读 `data-dropdown-items`（原始属性长 706 / 349 B）→ `deeplinkDownloadableUrl`；两页 `data-is-external="false"`，官方点击为顶层 `window.location.href` + 1.5s `confirm` fallback（非 `window.open`、无 `noreferrer`）；匿名请求 deeplink 5 变体均 302 到 `/users/sign_in`；响应头 `set-cookie` 名称出现 `recent_items`、`_plaza_session_nktz7u`、`__cf_bm`（未记值与属性）；公开页/公开 JS 未见 `booth-library-manager://`、`item-import`、`dlurl`、`order_id`；7858580 为第三方 Chrome 扩展商品 | [#118 E0 报告评论（含 2026-12-19 补录）](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118#issuecomment-7822017075) | `[已核实：E0 采样范围]` |
+| 12 | **E1 / E4 登录态实测（2026-12-24，免费样本 `7437723` / `7626680`，Edge/Chrome 160）**：① 带 Cookie no-redirect GET 返回 **`302 Found`**（0 B）→ `Location: booth-library-manager://item-import?...`（540 B），内嵌 `https://s6.booth.pm/...` 预签名 `dlurl`（360 B，**`X-Amz-Expires=180`**）；② 有效期内 `Range: bytes=0-0` 返回 `206`（无需 Cookie）；③ 等待 192s 过期后返回 **`301 Moved Permanently` → `https://booth.pm/downloadables/<id>`**（非 S3 403 XML）；④ E1-5a/E1-5b 两条重取路径均成功（确认 CDN 域含 `s6.booth.pm` 与 `cdn-s6.booth.pm`）；⑤ 缺 `client` 返回 `400`；⑥ 浏览器内同源 `fetch(..., { redirect: 'manual' })` 触发 `302 → net::ERR_UNSAFE_REDIRECT (TypeError)`，最小权限模型 A 判 No-go | [#118 E1/E4 报告评论](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118#issuecomment-8037117835) | `[已核实：免费样本]`；已购样本（E1-6）与离线扩展安装（E4-5）`[未验证]` |
 
 ### 2.2 待 #118 复验（E0 已回填部分；其余仍按未验证处理）
 
@@ -268,13 +271,13 @@ BOOTH 商品页的「BOOTH Library ManagerでDL」入口会把已登录浏览器
 
 | 编号 | 结论 | 决策人 | 日期 | 依据（#118 报告链接/评审记录） | 被否选项与理由 | 回滚触发/动作 |
 |---|---|---|---|---|---|---|
-| D1 | 入口优先浏览器内注入扩展，BLM 协议接管作安装期/运行期 opt-in（默认关闭）；**A vs B 凭据兑换路径待 E1/E4 后终裁** | `XChen446` | 2026-12-24 | #116 维护者反馈（12/18）与 12/24 拍板；E1/E4 待采样 | 否决「一刀切禁止官方协议接管」与「默认静默接管」（兼顾用户习惯与 BLM 共存安全） | 若 E1/E4 证实自动兑换不可行或风控过重，退回手动粘贴并关闭自动路径 |
+| D1 | 入口优先浏览器内注入扩展（**拟定模型 B**，E4-3 已证最小权限模型 A 为 No-go；E1-2/4/5 已证模型 B 为 Go），BLM 协议接管作安装期/运行期 opt-in（默认关闭，免应用 Cookie 辅助路径）；**待维护者终签 Accepted** | `XChen446` | 2026-12-24 | [#118 E1/E4 报告](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118#issuecomment-8037117835) + 12/18 & 12/24 拍板 | 排除最小权限模型 A（Chromium `ERR_UNSAFE_REDIRECT` 不可读 `Location`）；否决默认静默接管官方协议 | 若 BOOTH 改版导致应用侧兑换触发风控或结构失效，关闭自动兑换退回手动粘贴 / opt-in |
 | D2 | 待 E1/E4 与 A/B 终裁后定稿对外文案；Accepted 前不对外宣称 deeplink/免登录 | `XChen446` | 待定 | 依赖 D1 终裁与 E1/E4 | —— | 文案超界即撤回并恢复保守表述 |
 | D3 | 目标覆盖**免费 + 用户已购**（All in）；未购永不绕过；已购须经 E1-6 样本核验后解锁，核验前 fail-closed | `XChen446` | 2026-12-24 | 12/24 维护者拍板；待 #118 E1-6 已购样本 | 否决「首期永久排除已购」；保留「核验前 fail-closed」防误判 | 若 E1-6 无法稳定区分已购/未购或触发风控，收缩回仅确定性免费 |
 | D4 | 自建 scheme 确认为 `boothvault`；官方 `booth-library-manager://` 按 SI-1 仅作 opt-in（默认关闭）；参数与上限待 A/B 定稿 | `XChen446` | 2026-12-24 | 12/24 拍板；与 `com.boothvault.toolhub` / `BOOTHVAULT_TOOLHUB` 一致 | 否决默认占用官方协议；发布前仍复核全局冲突 | 发现全局冲突则换备选 scheme 名并清理旧键 |
 | D5 | 主路径为浏览器扩展 + `boothvault://` 自定义 scheme，辅以安装/运行期 opt-in 官方协议接管，手动粘贴永久保底 | `XChen446` | 2026-12-24 | 12/18 & 12/24 拍板 | 暂不引入本地回环 HTTP（仅在 A 的 `dlurl` 暴露不可接受时再评） | 桥接被浏览器/OS 拦截时降级手动粘贴 |
 | D6 | **不考虑商店上架，直接分发离线 `.crx` / `.xpi` 包；油猴脚本后置** | `XChen446` | 2026-12-24 | 12/24 拍板；降低商店审核与账号维护耦合 | 否决「首期必上 Chrome/Edge/Firefox 商店」与「必须先油猴再 MV3」 | 若浏览器策略收紧导致离线包不可安装，启用后置油猴脚本或仅手动粘贴/opt-in |
-| D7 | 待 E1-4 / E1-5 实测 TTL 与重取后定稿 | `XChen446` | 待定 | 待 #118 E1-4 / E1-5 | —— | 过期行为异常则关闭自动重取，一律提示回浏览器重按 |
+| D7 | 实测 `X-Amz-Expires=180`、过期响应为 `301 → https://booth.pm/downloadables/<id>`、E1-5a/b 重取全通；**拟定**：`dlurl` 下载器把 `301/302 → booth.pm/downloadables/*` 归类为签名过期（不跟随重定向），模型 B 最多自动重取 1 次，opt-in 无 Cookie 路径过期提示回浏览器重按 | `XChen446` | 2026-12-24 | [#118 E1/E4 报告（E1-4 / E1-5）](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118#issuecomment-8037117835) | 否决仅凭 S3 `403` 判过期（实测为 `301`）与无限自动重取 | 过期行为异常则关闭自动重取，一律提示回浏览器重按 |
 | D8 | **Windows + macOS 均纳入首期**，Linux 暂不支持；便携版默认不写协议注册表（opt-in）；`BOOTHVAULT_TOOLHUB` 清理归属待 #121 落实 | `XChen446` | 2026-12-24 | 12/24 拍板 + #121 静态预检 | 否决「macOS 首期排除」与「便携版静默写协议注册表」 | macOS 未签名深链实测不可靠时降级标注为实验性 |
 | D8b | **MSRV 升至 Rust `1.90`**（同步更新 `Cargo.toml`、`AGENTS.md`、`README.md`） | `XChen446` | 2026-12-24 | #121 静态预检（锁定 `tauri 2.12.6` 栈已要求 1.90） | 否决「锁旧插件保 1.88」（与 2.12.x 不兼容）及「升至 1.94」（未发布 HEAD） | 若 CI/目标平台发现 1.90 构建阻塞，另行评估工具链版本 |
 | D9 | 落点 `docs/adr/0001-deeplink-credential-model.md` + `docs/adr/README.md`，保持 `Proposed` 直至 E1/E4 回填 | `XChen446` | 2026-12-24 | 本 PR 框架与维护者评审 | —— | 后续变更走 `Amended` / `Superseded` |
@@ -307,28 +310,28 @@ BOOTH 商品页的「BOOTH Library ManagerでDL」入口会把已登录浏览器
 | E0-3 | `deeplinkDownloadableUrl` 与元数据字段长度/字符集/编码后长度；是否含特殊字符 | 长度在 D4 上限内；可标准 URL 编码/解码往返（D/F 共用契约） | 超长/编码不稳定/含不可控字符 | **部分已验证**：两样本 BLM deeplink 为常规 ASCII query，可解析/可经标准 URL 传递；`data-dropdown-items` 属性长度 706/349 B（含转义与全部下拉项，**不是** URL 上限）；未测编码后长度、全局上限、特殊字符/超长文件名、付费样本 | Go：D4 定上限与编码（仍需补测后定稿）；No-go：评估 loopback/剪贴板/缩短（D5）；影响 E/F 参数设计；**当前部分成立** |
 | E0-4 | 官方入口结构与只读共存可行性（不隐藏/替换/自动点击官方按钮） | 本工具按钮可独立放置于「その他のDL方法」旁并共存；官方按钮行为不受影响 | 必须改官方按钮/拦截/自动点击才能取 URL | **部分已验证**：入口为独立的 `div.js-download-free-button` 与下拉项（`data-test="other-downloads-button"`），可只读提取；无需改/隐藏/替换/自动点击官方按钮；两页 `data-is-external=false`。仍缺：真实扩展/油猴环境、与官方按钮同页交互实测（E4-2/E4-4） | Go：SI-6 可满足；No-go：自动入口 no-go，退化手动粘贴/仅 B 手工复制；影响 F/D1；**当前部分成立** |
 
-### 8.2 E1：应用侧/HTTP 兑换矩阵
+### 8.2 E1：应用侧/HTTP 兑换矩阵（2026-12-24 已回填 E1-1..E1-5、E1-7）
 
-| 编号 | 验证假设 / 内容 | Go 判据 | No-go / 不足判据 | 结果影响与下一步 |
+| 编号 | 验证假设 / 内容 | Go 判据 | 2026-12-24 实测结论（[#118 报告](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118#issuecomment-8037117835)） | 结果影响与下一步 |
 |---|---|---|---|---|
-| E1-1 | 无 Cookie 的 no-redirect GET 基线（同一 deeplink） | 观察到未登录拒绝/302 到登录；证明会话是兑换必要条件 | 无 Cookie 也可兑换（授权异常）或响应不可解释 | Go：确认会话必要，B 依赖 Cookie 有据；No-go：暂停评估，不利用异常，升级维护者/安全评审 |
-| E1-2 | 带 Cookie 的 no-redirect GET：状态码、`Location`、`Content-Type`、响应体形态（HTML/JSON/空）、键名结构、3xx 目标（https 或 `booth-library-manager://`）、200 字段 | 可确定性分类为「302→https `dlurl`」或「200 JSON/HTML 含可解析字段」；`dlurl` 域可入白名单 | Cloudflare/挑战/不稳定/登录循环/未知形态；302 只给 `booth-library-manager://` 且无 https `dlurl`；`dlurl` 域不可控 | Go：B 可行（配合 E1-3）；No-go：B 不可行，A 仍取决于 E4；降级手动粘贴（若响应仍可用）或暂缓；D 错误矩阵据此 |
-| E1-3 | 若 200 HTML：跳转机制（meta refresh / JS location / 隐藏表单 / 内嵌 JSON / 是否含 `booth-library-manager://item-import`）；若 200 JSON：字段/嵌套结构 | 存在不执行脚本即可确定性提取的 `dlurl`/字段；结构可测试 | 仅靠 JS 跳转/需执行脚本/fixture 结构不稳定/含官方 handoff 但无 https `dlurl` | Go：B 可安全解析；No-go：B 不可行（不得执行脚本）；A 可在浏览器自然执行（若 E4 允许），但 A 仍需最小权限证据；D 解析器按 Go 结果设计 |
-| E1-4 | TTL：`X-Amz-Expires`/`X-Amz-Date` 真值、是否 180s、有效期内（HEAD 或 Range bytes=0-0）与过期响应（403/400 关键词） | 观察到明确 TTL 与过期特征；可给 D7 设预算/校验 | 无 TTL 头/值差异大/过期行为不明确/无法安全探测 | Go：D7 按实测 TTL 设计；不足：按保守预算（不假设 180s），过期即提示重按，不自动重取；D7/E 启动延迟 |
-| E1-5 | 过期后重取：a 重 GET 同 deeplink；b GET `https://booth.pm/downloadables/<downloadable_id>?variation_id=<variation_id>` | 至少一条路径可重取成功且不触发风控/不绕过；可安全重试 | 两条均失败/触发风控/需重新登录/语义不明 | Go：B 可自动重取（最多 1 次，D7 批）；No-go：不自动重取，提示回浏览器重按；A 不自动重取（应用无会话） |
-| E1-6 | 付费/已购样本：`order_id` 是否非空、格式差异、是否需额外凭证；与免费样本对比（未购付费不尝试绕过） | 免费与已购响应可区分且证据标注；`order_id` 语义有可复核结论 | 无法区分/`order_id` 语义仍不明/已购响应有额外凭证/样本不足 | Go：D3 可决定是否支持已购；No-go/不足：默认仅确定性免费、未购不绕过、元数据缺失拒绝（§6）；不阻塞 C，但阻塞已购支持 |
-| E1-7 | `client=booth-library-manager` 是否必需/可省/可替换（仅观察；不作生产改动依据；不阻塞 C） | 记录观察结果；若 `client` 变更可改善语义/合规，提供依据 | 变更 `client` 导致异常/未知语义/合规不明 | 记录；**不据此改生产 `client`**（#120/#122 当前不改）；若发现必须改/不合规，升级维护者/合规评审；不影响 B 主判定 |
+| E1-1 | 无 Cookie 的 no-redirect GET 基线（同一 deeplink） | 观察到未登录拒绝/302 到登录；证明会话是兑换必要条件 | **Go（已验证）**：`302 Found` → `https://booth.pm/users/sign_in`（0 B） | 证实会话为兑换必要条件 |
+| E1-2 | 带 Cookie 的 no-redirect GET：状态码、`Location`、`Content-Type`、响应体形态、3xx 目标 | 可确定性取得 `dlurl` 且域可入白名单，无挑战/脚本依赖 | **Go（已验证，模型 B 成立）**：`302 Found`（0 B）→ `Location: booth-library-manager://item-import?...`（540 B），内嵌 `https://s6.booth.pm/...` `dlurl`（360 B，`X-Amz-Expires=180`） | #120 直接复用 `make_session_no_redirect` 解析 `302 Location`；白名单必须覆盖 `*.booth.pm` |
+| E1-3 | 若 200 HTML：跳转机制检查 | 无需执行脚本即可确定性提取 | **Go（不适用，响应为 `302` 0 B）**：无 HTML/JS 跳转 | 模型 B 零脚本风险 |
+| E1-4 | TTL：`X-Amz-Expires` 真值、有效期内与过期后响应 | 观察到明确 TTL 与过期特征 | **Go（已验证，重大修正）**：`X-Amz-Expires=180`；有效期内 `Range: bytes=0-0` → `206`（`application/zip`）；等 192s 过期后 → **`301` → `https://booth.pm/downloadables/<id>`**（非 S3 403 XML） | #120 必须把 `301/302 → booth.pm/downloadables/*` 识别为签名过期且禁止跟随 |
+| E1-5 | 过期后重取：a 重 GET 同 deeplink；b GET `/downloadables/<id>?variation_id=<vid>` | 至少一条路径可重取且不触发风控 | **Go（已验证，两条全通）**：E1-5a 返回新 `302 → booth-library-manager://...`（`s6.booth.pm`）；E1-5b 返回 `302 → https://cdn-s6.booth.pm/...`（`X-Amz-Expires=180`） | 支持模型 B 最多自动重取 1 次；CDN 白名单确认含 `s6.booth.pm` / `cdn-s6.booth.pm`（`*.booth.pm`） |
+| E1-6 | 付费/已购样本：`order_id` 非空形态与响应差异 | 免费与已购响应可区分 | **未验证**（本轮仅免费样本） | 维持 D3 目标，但已购路径在补测前保持 fail-closed |
+| E1-7 | `client=booth-library-manager` 是否必需 | 观察缺失时的响应差异 | **已验证（必传）**：删 `client` 后返回 `400 Bad Request`（0 B） | 生产严禁删改 `client=booth-library-manager` |
 
-### 8.3 E4：浏览器侧（官方点击 + 扩展/内容脚本限制）
+### 8.3 E4：浏览器侧（2026-12-24 已回填 E4-2、E4-3）
 
-| 编号 | 验证假设 / 内容 | Go 判据 | No-go / 不足判据 | 结果影响与下一步 |
+| 编号 | 验证假设 / 内容 | Go 判据 | 2026-12-24 实测结论（[#118 报告](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118#issuecomment-8037117835)） | 结果影响与下一步 |
 |---|---|---|---|---|
-| E4-1 | 用户已登录浏览器完整走一次官方正常点击：网络序列（deeplink 请求方法/状态/`Location`/响应类型、S3/最终下载、handoff 何时/谁构造/触发，URL 只留模板） | 复现公开可观察链路；字段与模板可文档化；不改页面、不自动化官方按钮 | 无法复现/与 issue 观察不符/需改动页面或拦截 | Go：更新 ADR 背景与字段；No-go/差异：以实测修正模型前提，重评 A/B；不把旧观察当事实 |
-| E4-2 | 内容脚本（最小权限）只读取 https deeplink：不读 `document.cookie`、不申请 `cookies`/`webRequest`/`<all_urls>`/`downloads`、不改页面/不自动点击官方按钮；是否需 MAIN world | 可在只读隔离内容脚本内稳定读到 `deeplinkDownloadableUrl`（或等价物），权限清单最小；无需额外权限 | 必须 MAIN world/额外权限/注入页面网络/读 Cookie 才能拿到 | Go：A/B 自动入口可行（B 需 E1）；No-go：A 最小权限前提不成立（A-3）；B 需允许额外权限例外（SI-14）或退化手动粘贴；F 选择器/DOM 降级 |
-| E4-3 | **A 的核心**：在最小权限下取得 `dlurl` + 元数据（302/200；内容脚本同源 fetch / `redirect: manual` 是否只得 `opaqueredirect` / `Location` 是否需 `webRequest.onBeforeRedirect` / SW 跨站 fetch 是否带会话 Cookie / CORS / 200 响应可读性 / 元数据来源） | 存在最小权限路径稳定拿到 `dlurl` 白名单 URL + `item_id`/`variation_id`/`downloadable_filename`（`order_id` 按 D3）；不执行页面脚本；不申请未批准权限 | 需额外权限（`webRequest`/`<all_urls>` 等）或 MAIN world/拦截请求/自动点击；SW/内容脚本拿不到会话；200 内容不可读；元数据拿不到 | Go：A 可作为条件性候选（仍需 D1/D6）；No-go：A 不成立 → 若 E1 通过走 B，否则手动粘贴/不实现；若维护者愿按 SI-14 批准变通，记录权限/审核代价后重评（不得静默扩权） |
-| E4-4 | 仅触发页面自身下载（不改官方按钮、不自动化、不批量）：是否可行/受用户手势限制 | 用户显式手势可触发官方/页面自身下载（如手动点击后由页面下载），可作为降级 | 需脚本点击官方按钮/自动下载/批量触发 | Go：可保留「浏览器内下载+导入」降级；No-go：不采用该降级；**不影响 A/B 主判定**；SI-6 |
-| E4-5 | 浏览器限制与兼容：自定义 scheme 跳转允许/确认弹窗/用户手势；Firefox 与 Chrome/Edge 差异；MV3 限制证据；商店政策对页面注入/自定义协议/权限的要求 | 至少目标浏览器矩阵可在显式用户手势下打开自建 scheme（或存在被批准的替代桥接）；限制可文档化 | 被浏览器拦截/无法打开/需更强权限/商店政策禁止 | Go：F/D5 可按矩阵实现；No-go：改 loopback/剪贴板/降低浏览器矩阵；影响 D5/D6/F 发布 |
-| E4-6 | 只读/无副作用/可复现：不接管官方、不批量、不改页面；重复观察不触发风控/登录异常；卸载/关闭扩展后页面恢复原样 | 可重复、无副作用、无风控触发；只读原型满足 SI-6/SI-15 | 触发风控/需改页面/状态残留/不可复现 | Go：原型可继续；No-go：停止并记录，改用手动粘贴/不实现；影响 F 与验收 |
+| E4-1 | 已登录浏览器正常点击链路 | 复现公开链路 | **已由 E1-2 + E0 互证**：点击后顶层导航到 `/downloadables/<id>/deeplink`，服务端直接 `302` 到 `booth-library-manager://item-import?...` | 官方协议 opt-in 接管天然可直收服务端 `302` 产出的 `dlurl` |
+| E4-2 | 内容脚本（最小权限）只读 DOM 取 https deeplink | 隔离世界可读 `deeplinkDownloadableUrl`，不读 Cookie | **Go（已验证）**：已登录页 `[data-dropdown-items]`（662 B）可直接读取，取到 98 B 的 `deeplinkDownloadableUrl` | 确认模型 B 的最小权限扩展入口可行 |
+| E4-3 | **A 的核心**：最小权限 `fetch(..., { redirect: 'manual' })` 拿 `dlurl` | 稳定拿到 `dlurl` 且不申请 `webRequest` 等高危权限 | **No-go（已验证）**：Edge/Chrome 160 直接报错 `net::ERR_UNSAFE_REDIRECT 302 (Found)` 并抛 `TypeError`，JS 无法读取 `Location` | **排除最小权限模型 A**；主路径确立为模型 B（+ 官方协议 opt-in 免 Cookie 辅助） |
+| E4-4 | 仅触发页面自身下载降级 | 显式手势触发 | 不作为主路径（模型 B 已 Go） | 无需采用 |
+| E4-5 | 离线 `.crx`/`.xpi` 侧载与自定义 scheme 唤起弹窗 | 目标浏览器可在用户手势下打开 `boothvault://` | **未验证**（转入 #121 / #122 真机验收） | #121 / #122 实测并记录支持矩阵 |
+| E4-6 | 只读无副作用可复现 | 无风控、不改官方按钮 | **Go（已验证）**：本轮 E4 只读采样零副作用、未触发风控 | 符合 SI-6 / SI-15 |
 
 ### 8.4 X-*：不依赖 #118 的前置/并行输入
 
@@ -368,7 +371,7 @@ BOOTH 商品页的「BOOTH Library ManagerでDL」入口会把已登录浏览器
 | 7 | 证据不足（任一关键项缺） | 任意 | 任意 | **暂缓选型**（本文当前状态）；ADR 保持 Proposed；仅可由维护者确认降级为「不实现/手动粘贴」的 Accepted |
 | 8 | 合规 No-go | 任意 | 任意 | 不实现或仅手动粘贴（按合规结论）；技术可行不得绕过合规 |
 
-> **当前建议**：第 7 行（暂缓选型）。E0 已回填两免费样本的 DOM/公开点击证据，未改变本行：E1/E4 仍缺，付费 DOM/登录态响应/浏览器内行为仍未验证。本文不写「推荐 A」或「推荐 B」；不把 B 当作已批准。E4 的 A-3（最小权限拿到 `dlurl`）与 E1 的响应分类/付费语义是两条最可能改变结论的证据。
+> **当前建议（2026-12-24 更新）**：**落入第 4 行**（E4 模型 A = No-go；E1 模型 B = Go）。证据已足以确立：**主路径采用模型 B**（浏览器扩展只读 DOM 取 https deeplink → 经 `boothvault://` 交应用侧用 Cookie no-redirect GET 兑换 `302 Location`），**辅助路径提供官方 `booth-library-manager://` opt-in 接管**（默认关闭，用户开启后可直收浏览器 `302` 产出的 `dlurl` 而免应用 Cookie）；两条路径共用 `engine/src/deeplink.rs` 的 handoff 解析、`*.booth.pm` 域白名单与 `301` 过期判定。待维护者终签后本 ADR 即可转为 `Accepted`（已购路径 E1-6 仍标未验证，补测前 fail-closed）。
 
 ---
 
@@ -605,5 +608,6 @@ BOOTH 商品页的「BOOTH Library ManagerでDL」入口会把已登录浏览器
 | v0.2 | 2026-12-18 | 回填 #118 E0 报告（匿名公开采样，两免费样本）：§0、§1.4、§2.1、§2.2、§2.3、§3.1/§3.2、§4、§8、§8.5、§9.1、§9.2、§12.1、§12.3、§12.4 更新为 E0 已核实结论与仍缺项；E1/E4 保持未验证；不预选 A/B | `Proposed`（仍待 E1/E4 与维护者 D1–D10）；E0 仅两免费样本/单时间窗，付费 DOM、登录态响应、浏览器内行为未验证 |
 | v0.3 | 2026-12-18 | 整理为正式 ADR 文本：重写元信息、§10.1 与 §12.2–§12.5；仓库内链接改为相对 `docs/adr/` 的路径；#117 行号引用改为 [PR #123](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/pull/123) 与文件路径（未合入 master，不引行号）；基线改为 master `420e486` + PR #123；补写 `docs/adr/README.md` 索引；不改证据结论，状态仍 `Proposed` | `Proposed`；E0 已核实、E1/E4 未验证；不预选 A/B；非最终裁决 |
 | v0.4 | 2026-12-24 | 采纳 PR #124 审查与维护者拍板（12/18 & 12/24，`XChen446`）：同步 SI-1/§3.3/D4/D5/D10 官方协议接管为默认关闭 opt-in；按 #121 预检重写 D8b（MSRV 升至 1.90，删除 1.88 锁旧版与 1.94 选项）并吸收 6 条预检事实进 §2.1/§11.1；同步 12/19 补录的 E0 V1–V4；修正 `README.md:142-155` 错引、`SecretUrl` 标为拟新增；回填 D1（入口方向）、D3（免费+已购）、D4（`boothvault`）、D6（离线 `.crx`/`.xpi`、油猴后置）、D8（Win+macOS、便携版不写协议注册表）、D8b（1.90）至 §7/§7.1 | `Proposed`；入口/分发/范围/scheme/平台/MSRV 方向已拍板；A/B 凭据兑换路径仍待 #118 E1/E4 实测后裁决 |
+| v0.5 | 2026-12-24 | 回填 [#118 E1/E4 实测报告](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118#issuecomment-8037117835)：确认 E4-3 最小权限 `fetch` 触发 `302 → net::ERR_UNSAFE_REDIRECT`（模型 A 判 No-go）；确认 E1-2 `302 → booth-library-manager://item-import?...`（`s6.booth.pm`、`X-Amz-Expires=180`）、E1-4 有效期内 `206` 与过期后 **`301 → https://booth.pm/downloadables/<id>`**、E1-5a/b 两条重取全通（含 `cdn-s6.booth.pm`）、E1-7 缺 `client` 返回 `400`；§8.5 落入第 4 行，拟定模型 B 主路径 + 官方协议 opt-in 免 Cookie 辅助路径；E1-6 已购样本与 E4-5 离线安装仍诚实标未验证 | `Proposed`（就绪待维护者终签 `Accepted`） |
 
-> 说明：本 ADR 为 `Proposed` 状态（2026-12-24 更新至 v0.4），**A/B 凭据兑换路径仍非最终裁决**；所有未验证项保持「未验证」，改为 `Accepted` 前须按 §9.1 完成 #118 E1/E4 回填并逐项核对。
+> 说明：本 ADR 为 `Proposed` 状态（2026-12-24 更新至 v0.5），E0/E1/E4 核心证据已齐备，方案已收敛为「模型 B 主路径 + 官方协议 opt-in 免 Cookie 辅助路径」，待维护者终签后转为 `Accepted`；E1-6 已购样本核验前已购路径保持 fail-closed。

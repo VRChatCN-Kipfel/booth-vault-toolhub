@@ -24,7 +24,7 @@
 
 | 编号 | 标题 | 状态 | 日期 | 来源 | 摘要 |
 |---|---|---|---|---|---|
-| [ADR-0001](./0001-deeplink-credential-model.md) | BOOTH deeplink 的凭据模型、scheme / 桥接与扩展边界 | Proposed | 2026-12-24 | [#119](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/119)（父任务 [#116](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/116)） | 维护者已定调入口（优先扩展 + BLM 协议接管 opt-in）、分发（离线 `.crx`/`.xpi`、油猴后置）、范围（免费+已购）、scheme（`boothvault`）、平台（Win+macOS）与 MSRV（1.90）；A/B 凭据兑换路径待 [#118](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118) E1/E4 实测后最终裁决 |
+| [ADR-0001](./0001-deeplink-credential-model.md) | BOOTH deeplink 的凭据模型、scheme / 桥接与扩展边界 | Proposed | 2026-12-24 | [#119](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/119)（父任务 [#116](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/116)） | [#118](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/118) E1/E4 已回填：最小权限模型 A 判 No-go，拟定模型 B（离线 `.crx`/`.xpi` 扩展 + `boothvault://`）为主路径、官方 BLM 协议 opt-in 接管为免 Cookie 辅助路径；MSRV 1.90、Win+macOS 首期、免费+已购目标（已购待 E1-6 核验），就绪待维护者终签 Accepted |
 
 ## 后续 ADR 占位
 
