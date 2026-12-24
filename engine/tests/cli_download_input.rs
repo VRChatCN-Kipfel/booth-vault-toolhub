@@ -230,3 +230,22 @@ fn non_booth_url_alone_is_empty_target_error() {
     assert_out_dir_empty(&dir);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn download_help_displays_shop_value_name() {
+    let out = run_booth(&["download", "--help"]);
+    let (stdout, stderr) = streams(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("--shop <SHOP>"),
+        "help 应显示 --shop <SHOP>: {stdout}"
+    );
+    assert!(
+        !stdout.contains("SHOP_OPTION"),
+        "help 不应暴露内部字段名 SHOP_OPTION: {stdout}"
+    );
+}

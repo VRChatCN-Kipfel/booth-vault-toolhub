@@ -39,11 +39,19 @@ pub struct DownloadRequest {
     pub errors: Vec<InputError>,
 }
 
+pub const EMPTY_TARGET_MESSAGE: &str = "提供店铺 URL/子域名，或用 items 提供商品链接/ID";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolveError {
+    Invalid(Vec<InputError>),
+    EmptyTarget,
+}
+
 const SCHEME_URL_RE: &str = r"[A-Za-z][A-Za-z0-9+.\-]*://[A-Za-z0-9\-._~:/?#\[\]@!$&()*+;=%]+";
 const OPAQUE_URL_RE: &str = r"(?i)(?<![A-Za-z0-9+.\-])(?:booth-library-manager|javascript|file|data|vbscript|blob|mailto|tel|magnet|about|ftp|ws|wss|urn|view-source|ms-settings|ms-msdt|smb|news|irc|sip|skype|steam|chrome|edge|vscode|obsidian|discord|vrchat):[A-Za-z0-9\-._~:/?#\[\]@!$&()*+;=%]+";
 const HOST_URL_RE: &str = r"(?<![A-Za-z0-9_@.\-])(?:[A-Za-z0-9\-._~%!$&()*+;=:]+@)?(?:[A-Za-z][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}(?::[0-9]+)?(?:[/?#][A-Za-z0-9\-._~:/?#\[\]@!$&()*+;=%]*)?";
 const BOOTH_HOST_URL_RE: &str = r"(?i)(?<![A-Za-z0-9_@.\-])(?:[A-Za-z0-9_][A-Za-z0-9_\-]*\.)+booth\.pm(?::[0-9]+)?(?:[/?#][A-Za-z0-9\-._~:/?#\[\]@!$&()*+;=%]*)?";
-const RELATIVE_URL_RE: &str = r"(?<![A-Za-z0-9_@.\-])/(?:items|downloadables)(?![A-Za-z0-9\-_])[A-Za-z0-9\-._~:/?#\[\]@!$&()*+;=%]*";
+const RELATIVE_URL_RE: &str = r"(?i)(?<![A-Za-z0-9_@.\-])/(?:items|downloadables)(?![A-Za-z0-9\-_])[A-Za-z0-9\-._~:/?#\[\]@!$&()*+;=%]*";
 
 struct Patterns {
     scheme: Regex,
@@ -130,6 +138,27 @@ pub fn format_input_errors(errors: &[InputError]) -> String {
         .join("；")
 }
 
+pub fn resolve_non_empty(
+    items: &[String],
+    shop: Option<&str>,
+) -> Result<DownloadRequest, ResolveError> {
+    let request = resolve_download_request(items, shop);
+    if !request.errors.is_empty() {
+        return Err(ResolveError::Invalid(request.errors));
+    }
+    if request.item_ids.is_empty() && request.shop.is_none() {
+        return Err(ResolveError::EmptyTarget);
+    }
+    Ok(request)
+}
+
+pub fn resolve_or_message(items: &[String], shop: Option<&str>) -> Result<DownloadRequest, String> {
+    resolve_non_empty(items, shop).map_err(|error| match error {
+        ResolveError::Invalid(errors) => format_input_errors(&errors),
+        ResolveError::EmptyTarget => EMPTY_TARGET_MESSAGE.to_string(),
+    })
+}
+
 fn push_unique(list: &mut Vec<String>, value: String) {
     if !list.contains(&value) {
         list.push(value);
@@ -176,13 +205,25 @@ fn url_spans(text: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
-fn trim_url_end(span: &str) -> &str {
-    span.trim_end_matches(|ch: char| {
-        matches!(
-            ch,
-            '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '\'' | '"' | '*' | '_' | '~'
-        )
-    })
+fn trim_url_end(mut span: &str) -> &str {
+    loop {
+        let next = span.trim_end_matches(|ch: char| {
+            matches!(
+                ch,
+                ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '\'' | '"' | '*' | '_' | '~'
+            )
+        });
+        if next.len() != span.len() {
+            span = next;
+            continue;
+        }
+        let without_dots = span.trim_end_matches('.');
+        let dot_count = span.len() - without_dots.len();
+        if dot_count == 0 || (dot_count == 2 && without_dots.ends_with('/')) {
+            return span;
+        }
+        span = without_dots;
+    }
 }
 
 fn classify_span(raw: &str) -> Outcome {
@@ -257,7 +298,10 @@ fn analyze_path(path: &str) -> Outcome {
         .split('/')
         .filter(|segment| !segment.is_empty())
         .collect();
-    if let Some(index) = segments.iter().position(|segment| *segment == "items") {
+    if let Some(index) = segments
+        .iter()
+        .position(|segment| segment.eq_ignore_ascii_case("items"))
+    {
         return match segments.get(index + 1) {
             None => Outcome::Ignore,
             Some(next) if is_ascii_digits(next) => Outcome::Target((*next).to_string()),
@@ -266,14 +310,14 @@ fn analyze_path(path: &str) -> Outcome {
     }
     if let Some(index) = segments
         .iter()
-        .position(|segment| *segment == "downloadables")
+        .position(|segment| segment.eq_ignore_ascii_case("downloadables"))
     {
         let has_id = segments
             .get(index + 1)
             .is_some_and(|segment| !segment.is_empty());
         let is_deeplink = segments
             .get(index + 2)
-            .is_some_and(|segment| *segment == "deeplink");
+            .is_some_and(|segment| segment.eq_ignore_ascii_case("deeplink"));
         return Outcome::Error(if has_id && is_deeplink {
             InputErrorKind::DeeplinkUnsupported
         } else {
@@ -1198,5 +1242,91 @@ mod tests {
                 .unwrap()
                 .contains("暂不支持该 BOOTH 下载链接")
         );
+    }
+
+    #[test]
+    fn path_segments_match_ascii_case_insensitively() {
+        for input in [
+            "https://booth.pm/ja/ITEMS/7437723",
+            "https://booth.pm/Items/7437723?variation_id=7654321",
+            "/ITEMS/7437723",
+        ] {
+            let got = parse(input);
+            assert_eq!(got.targets, vec!["7437723"], "input={input}");
+            assert!(got.errors.is_empty(), "input={input}");
+        }
+
+        for input in [
+            "https://booth.pm/DOWNLOADABLES/12345678/DEEPLINK?X-Amz-Signature=SECRET",
+            "/Downloadables/12345678/Deeplink?X-Amz-Signature=SECRET",
+        ] {
+            let err = single_error(input);
+            assert_eq!(err.kind, InputErrorKind::DeeplinkUnsupported);
+            assert_no_leak(&err, &["SECRET", "X-Amz-Signature"]);
+        }
+
+        let err = single_error("https://booth.pm/DOWNLOADABLES/12345");
+        assert_eq!(err.kind, InputErrorKind::UnsupportedUrl);
+    }
+
+    #[test]
+    fn path_dot_segments_are_normalized_before_matching() {
+        for input in [
+            "https://booth.pm/items/7437723/../8888888",
+            "/items/7437723/../8888888",
+        ] {
+            let got = parse(input);
+            assert_eq!(got.targets, vec!["8888888"], "input={input}");
+            assert!(got.errors.is_empty(), "input={input}");
+        }
+
+        for input in [
+            "https://booth.pm/ja/items/7437723/..",
+            "https://booth.pm/ja/items/7437723/../",
+        ] {
+            let collapsed = parse(input);
+            assert!(collapsed.targets.is_empty(), "input={input}");
+            assert!(collapsed.errors.is_empty(), "input={input}");
+        }
+
+        let traversed = parse(
+            "https://booth.pm/items/7437723/../../downloadables/12345678/deeplink?X-Amz-Signature=SECRET",
+        );
+        assert!(traversed.targets.is_empty());
+        assert_eq!(traversed.errors.len(), 1);
+        assert_eq!(
+            traversed.errors[0].kind,
+            InputErrorKind::DeeplinkUnsupported
+        );
+        assert_no_leak(&traversed.errors[0], &["SECRET", "X-Amz-Signature"]);
+    }
+
+    #[test]
+    fn resolve_or_message_unifies_validation() {
+        let ok =
+            resolve_or_message(&["7437723".to_string()], Some("muffin")).expect("合法输入应通过");
+        assert_eq!(ok.item_ids, vec!["7437723"]);
+        assert_eq!(ok.shop.as_deref(), Some("muffin"));
+
+        assert_eq!(
+            resolve_or_message(&[], None).unwrap_err(),
+            EMPTY_TARGET_MESSAGE
+        );
+        assert_eq!(
+            resolve_non_empty(&["https://example.com/items/9999999".to_string()], None)
+                .unwrap_err(),
+            ResolveError::EmptyTarget
+        );
+
+        let err = resolve_or_message(
+            &[
+                "https://booth.pm/downloadables/12345678/deeplink?X-Amz-Signature=SECRET"
+                    .to_string(),
+            ],
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("暂不支持 BOOTH deeplink 下载链接"));
+        assert!(!err.contains("SECRET"));
     }
 }

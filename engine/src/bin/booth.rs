@@ -106,7 +106,7 @@ enum Command {
         /// 店铺 URL/子域名，或含 /items/<id> 的散链。
         shop: Option<String>,
         /// 店铺 URL/子域名（等价于位置参数，二者二选一）。
-        #[arg(long = "shop", conflicts_with = "shop")]
+        #[arg(long = "shop", value_name = "SHOP", conflicts_with = "shop")]
         shop_option: Option<String>,
         /// 散链链接/裸 ID。
         #[arg(long)]

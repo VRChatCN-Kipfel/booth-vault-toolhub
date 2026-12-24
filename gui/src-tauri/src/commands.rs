@@ -17,7 +17,7 @@ use engine::config::{
     AppConfig, GuiSettings, apply_gui_settings, default_rate_limit_secs, gui_settings_from_config,
     load_config, resolve_cookie, save_user_config,
 };
-use engine::download_input::{DownloadRequest, format_input_errors, resolve_download_request};
+use engine::download_input::{DownloadRequest, resolve_or_message};
 use engine::session::make_session;
 
 /// 全局任务取消状态：`task_id -> cancel_flag`。
@@ -210,14 +210,7 @@ pub fn save_app_config(
 /// 下载输入预检：解析错误必须在 spawn_job 之前以 Err 返回。
 /// 不能把解析失败发成 ProgressEvent::ItemError —— retryFailed 会把其中的 id 当商品 ID 重试。
 fn preflight_download(items: &[String], shop: Option<&str>) -> Result<DownloadRequest, String> {
-    let request = resolve_download_request(items, shop);
-    if !request.errors.is_empty() {
-        return Err(format_input_errors(&request.errors));
-    }
-    if request.item_ids.is_empty() && request.shop.is_none() {
-        return Err("提供店铺 URL/子域名，或用 items 提供商品链接/ID".to_string());
-    }
-    Ok(request)
+    resolve_or_message(items, shop)
 }
 
 /// download：下载免费商品（散链/店铺）。立刻返回 task_id。

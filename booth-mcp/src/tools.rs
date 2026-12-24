@@ -1231,14 +1231,7 @@ fn preflight_download_inputs(
     items: &[String],
     shop: Option<&str>,
 ) -> Result<engine::download_input::DownloadRequest, String> {
-    let request = engine::download_input::resolve_download_request(items, shop);
-    if !request.errors.is_empty() {
-        return Err(engine::download_input::format_input_errors(&request.errors));
-    }
-    if request.item_ids.is_empty() && request.shop.is_none() {
-        return Err("提供店铺 URL/子域名，或用 items 提供商品链接/ID".to_string());
-    }
-    Ok(request)
+    engine::download_input::resolve_or_message(items, shop)
 }
 
 /// 从裸 ID / 商品链接里取出商品 ID（与 CLI 端同构，避免两端判据漂移）。

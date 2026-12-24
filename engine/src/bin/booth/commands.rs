@@ -634,15 +634,17 @@ fn cmd_download(
         }
     };
     // 联网前统一解析：deeplink/handoff 整单拒绝，非 BOOTH URL 静默忽略。
-    let request = engine::download_input::resolve_download_request(items, shop);
-    if !request.errors.is_empty() {
-        return fail_input_errors(json, &request.errors);
-    }
+    let request = match engine::download_input::resolve_non_empty(items, shop) {
+        Ok(request) => request,
+        Err(engine::download_input::ResolveError::Invalid(errors)) => {
+            return fail_input_errors(json, &errors);
+        }
+        Err(engine::download_input::ResolveError::EmptyTarget) => {
+            return fail(json, "提供店铺 URL/子域名，或用 --items 提供商品链接/ID");
+        }
+    };
     let mut ids = request.item_ids;
     let shop_id = request.shop;
-    if ids.is_empty() && shop_id.is_none() {
-        return fail(json, "提供店铺 URL/子域名，或用 --items 提供商品链接/ID");
-    }
 
     let cookie = resolve_cookie(cookie, config);
     let client = make_session(
