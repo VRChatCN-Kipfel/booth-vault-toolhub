@@ -20,22 +20,26 @@ pub fn run(cli: Cli) -> u8 {
     match cli.command {
         Command::Download {
             shop,
+            shop_option,
             items,
             out,
             dry_run,
             limit,
             cookie,
-        } => cmd_download(
-            &config,
-            shop.as_deref(),
-            &items,
-            out.as_deref(),
-            dry_run,
-            limit,
-            cookie.as_deref(),
-            keep_failed,
-            cli.json,
-        ),
+        } => {
+            let shop = shop.or(shop_option);
+            cmd_download(
+                &config,
+                shop.as_deref(),
+                &items,
+                out.as_deref(),
+                dry_run,
+                limit,
+                cookie.as_deref(),
+                keep_failed,
+                cli.json,
+            )
+        }
         Command::Organize {
             archive,
             out,
@@ -629,28 +633,18 @@ fn cmd_download(
             return fail(json, "未指定输出目录：用 --out 或配置文件 download_root");
         }
     };
-    // 解析散链/裸 ID。
-    let mut ids: Vec<String> = Vec::new();
-    for blob in items {
-        for id in engine::id::parse_discrete(blob) {
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
+    // 联网前统一解析：deeplink/handoff 整单拒绝，非 BOOTH URL 静默忽略。
+    let request = match engine::download_input::resolve_non_empty(items, shop) {
+        Ok(request) => request,
+        Err(engine::download_input::ResolveError::Invalid(errors)) => {
+            return fail_input_errors(json, &errors);
         }
-    }
-    let mut shop_id = shop.map(engine::id::shop_subdomain);
-    // shop 参数若含 ID 链接，并入散链。
-    if let Some(s) = shop {
-        let parsed = engine::id::parse_discrete(s);
-        if !parsed.is_empty() {
-            for id in parsed {
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
-            shop_id = None;
+        Err(engine::download_input::ResolveError::EmptyTarget) => {
+            return fail(json, "提供店铺 URL/子域名，或用 --items 提供商品链接/ID");
         }
-    }
+    };
+    let mut ids = request.item_ids;
+    let shop_id = request.shop;
 
     let cookie = resolve_cookie(cookie, config);
     let client = make_session(
@@ -660,10 +654,6 @@ fn cmd_download(
     let rate_limit = config
         .rate_limit_secs
         .unwrap_or_else(default_rate_limit_secs);
-
-    if ids.is_empty() && shop_id.is_none() {
-        return fail(json, "提供店铺 URL/子域名，或用 --items 提供商品链接/ID");
-    }
 
     let mut done = 0usize;
     let mut failures: Vec<String> = Vec::new();
@@ -1778,6 +1768,24 @@ fn fail(json: bool, msg: &str) -> u8 {
         );
     } else {
         eprintln!("error: {msg}");
+    }
+    2
+}
+
+/// 输入解析失败的输出：JSON 带脱敏后的结构化 errors，非 JSON 走 stderr。
+fn fail_input_errors(json: bool, errors: &[engine::download_input::InputError]) -> u8 {
+    let message = engine::download_input::format_input_errors(errors);
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "command": "error",
+                "error": message,
+                "errors": errors,
+            })
+        );
+    } else {
+        eprintln!("error: {message}");
     }
     2
 }

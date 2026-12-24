@@ -17,6 +17,7 @@ use engine::config::{
     AppConfig, GuiSettings, apply_gui_settings, default_rate_limit_secs, gui_settings_from_config,
     load_config, resolve_cookie, save_user_config,
 };
+use engine::download_input::{DownloadRequest, resolve_or_message};
 use engine::session::make_session;
 
 /// 全局任务取消状态：`task_id -> cancel_flag`。
@@ -206,6 +207,12 @@ pub fn save_app_config(
     save_user_config(&cfg)
 }
 
+/// 下载输入预检：解析错误必须在 spawn_job 之前以 Err 返回。
+/// 不能把解析失败发成 ProgressEvent::ItemError —— retryFailed 会把其中的 id 当商品 ID 重试。
+fn preflight_download(items: &[String], shop: Option<&str>) -> Result<DownloadRequest, String> {
+    resolve_or_message(items, shop)
+}
+
 /// download：下载免费商品（散链/店铺）。立刻返回 task_id。
 #[allow(clippy::too_many_arguments)] // Tauri command 参数由前端 invoke 传入
 #[tauri::command]
@@ -221,6 +228,7 @@ pub fn download(
 ) -> Result<String, String> {
     let config = load_config();
     let out_root = resolve_root(&config, out.as_deref())?;
+    let request = preflight_download(&items, shop.as_deref())?;
     let cookie = resolve_cookie(cookie.as_deref(), &config);
     let client = make_session(&config, cookie.as_deref());
     let rate_limit = config
@@ -228,30 +236,8 @@ pub fn download(
         .unwrap_or_else(default_rate_limit_secs);
     let keep_failed = engine::config::keep_failed_downloads(&config);
     let limit = limit.unwrap_or(0);
-
-    let mut ids: Vec<String> = Vec::new();
-    for blob in &items {
-        for id in engine::id::parse_discrete(blob) {
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
-        }
-    }
-    let mut shop_id = shop.as_deref().map(engine::id::shop_subdomain);
-    if let Some(s) = shop.as_deref() {
-        let parsed = engine::id::parse_discrete(s);
-        if !parsed.is_empty() {
-            for id in parsed {
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
-            shop_id = None;
-        }
-    }
-    if ids.is_empty() && shop_id.is_none() {
-        return Err("提供店铺 URL/子域名，或用 items 提供商品链接/ID".to_string());
-    }
+    let ids = request.item_ids;
+    let shop_id = request.shop;
 
     Ok(spawn_job(&registry, on_event.clone(), move |flag| {
         let mut ids = ids;
@@ -1482,8 +1468,129 @@ pub fn set_app_icon(app: AppHandle, id: String) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::expand_directories;
+    use super::{expand_directories, preflight_download};
     use std::path::Path;
+
+    const EMPTY_TARGET_ERR: &str = "提供店铺 URL/子域名，或用 items 提供商品链接/ID";
+    const DEEPLINK_URL: &str = "https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=7654321&X-Amz-Signature=REDACTED#frag=REDACTED";
+    const DEEPLINK_ERR: &str = "暂不支持 BOOTH deeplink 下载链接，请改用商品页链接或裸 ID：https://booth.pm/downloadables/12345678/deeplink";
+    const HANDOFF_URL: &str = "booth-library-manager://item-import?dlurl=REDACTED&downloadable_filename=7437723_sample.zip&item_id=7437723&variation_id=7654321";
+    const HANDOFF_ERR: &str = "暂不支持 BOOTH Library Manager 协议链接，请改用商品页链接或裸 ID：booth-library-manager://item-import";
+
+    #[test]
+    fn preflight_keeps_items_and_filters_url_query() {
+        let items = vec![
+            "https://booth.pm/ja/items/7437723?variation_id=7654321&utm_source=x#reviews\n88888, 7437723"
+                .to_string(),
+        ];
+        let req =
+            preflight_download(&items, Some("https://muffin.booth.pm/")).expect("valid input");
+        assert_eq!(
+            req.item_ids,
+            vec!["7437723".to_string(), "88888".to_string()]
+        );
+        assert_eq!(req.shop.as_deref(), Some("muffin"));
+        assert!(req.errors.is_empty());
+    }
+
+    #[test]
+    fn preflight_recognizes_numeric_shop_subdomain() {
+        let req = preflight_download(&[], Some("https://shop12345.booth.pm/items?page=1"))
+            .expect("shop url");
+        assert!(req.item_ids.is_empty());
+        assert_eq!(req.shop.as_deref(), Some("shop12345"));
+        assert!(req.errors.is_empty());
+    }
+
+    #[test]
+    fn preflight_moves_item_link_in_shop_position_to_items() {
+        let req = preflight_download(&[], Some("https://booth.pm/ja/items/7437723"))
+            .expect("item link in shop position");
+        assert_eq!(req.item_ids, vec!["7437723".to_string()]);
+        assert_eq!(req.shop, None);
+        assert!(req.errors.is_empty());
+    }
+
+    #[test]
+    fn preflight_rejects_deeplink_and_redacts_query() {
+        let err = preflight_download(&[DEEPLINK_URL.to_string()], None).unwrap_err();
+        assert_eq!(err, DEEPLINK_ERR);
+        assert!(!err.contains("REDACTED"));
+        assert!(!err.contains("X-Amz-Signature"));
+        assert!(!err.contains("variation_id"));
+    }
+
+    #[test]
+    fn preflight_redacts_userinfo_in_error_token() {
+        let url = "https://user:REDACTED@booth.pm/downloadables/12345678/deeplink?X-Amz-Signature=REDACTED";
+        let err = preflight_download(&[url.to_string()], None).unwrap_err();
+        assert_eq!(err, DEEPLINK_ERR);
+        assert!(!err.contains("REDACTED"));
+    }
+
+    #[test]
+    fn preflight_rejects_handoff_shop_without_falling_back_to_crawl() {
+        let err = preflight_download(&[], Some(HANDOFF_URL)).unwrap_err();
+        assert_eq!(err, HANDOFF_ERR);
+        assert!(!err.contains("dlurl"));
+        assert!(!err.contains("REDACTED"));
+        assert!(!err.contains("7437723"));
+        assert!(!err.contains("variation_id"));
+    }
+
+    #[test]
+    fn preflight_rejects_invalid_item_url() {
+        let err = preflight_download(&["https://booth.pm/ja/items/7437723abc".to_string()], None)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "BOOTH 商品链接缺少有效商品 ID，请使用 /items/<id> 形式：https://booth.pm/ja/items/7437723abc"
+        );
+    }
+
+    #[test]
+    fn preflight_rejects_non_deeplink_downloadables_url() {
+        let err = preflight_download(&["https://booth.pm/downloadables/12345".to_string()], None)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "暂不支持该 BOOTH 下载链接，请改用商品页链接或裸 ID：https://booth.pm/downloadables/12345"
+        );
+    }
+
+    #[test]
+    fn preflight_rejects_mixed_valid_item_and_deeplink() {
+        let items = vec![
+            "https://booth.pm/ja/items/7437723".to_string(),
+            DEEPLINK_URL.to_string(),
+        ];
+        let err = preflight_download(&items, Some("https://muffin.booth.pm/")).unwrap_err();
+        assert_eq!(err, DEEPLINK_ERR);
+        assert!(!err.contains("7437723"));
+    }
+
+    #[test]
+    fn preflight_joins_multiple_errors() {
+        let items = vec![DEEPLINK_URL.to_string(), HANDOFF_URL.to_string()];
+        let err = preflight_download(&items, None).unwrap_err();
+        assert_eq!(err, format!("{DEEPLINK_ERR}；{HANDOFF_ERR}"));
+    }
+
+    #[test]
+    fn preflight_rejects_empty_target() {
+        assert_eq!(
+            preflight_download(&[], None),
+            Err(EMPTY_TARGET_ERR.to_string())
+        );
+        assert_eq!(
+            preflight_download(&["   ".to_string()], None),
+            Err(EMPTY_TARGET_ERR.to_string())
+        );
+        assert_eq!(
+            preflight_download(&["https://example.com/items/9999999".to_string()], None),
+            Err(EMPTY_TARGET_ERR.to_string())
+        );
+    }
 
     #[test]
     fn file_passthrough_keeps_order() {

@@ -6,6 +6,7 @@ pub mod collections;
 pub mod config;
 pub mod cover;
 pub mod download;
+pub mod download_input;
 pub mod evidence;
 pub mod fetch;
 pub mod http;

@@ -86,7 +86,8 @@ cargo build --release --workspace
 ### CLI
 
 ```bash
-booth download <店铺URL|散链> [--cookie ...] [--out DIR]   # 下载免费商品（需 Cookie）
+booth download [店铺URL|散链] [--items 链接|ID]... [--out DIR] [--dry-run] [--limit N] [--cookie ...]  # 下载免费商品（需 Cookie）
+booth download --shop 店铺URL|子域名 [--items 链接|ID]...  # 与位置参数 SHOP 等价，二选一
 booth intake   <目录...> [--dry-run] [--on-unknown report|move|skip]
                [--on-ambiguous ask|skip|force] [--yes] [--out DIR]  # 混乱目录一键入库
 booth mismatch [--base DIR] [--fix] [--id ID]...           # 错位检测；--fix 强制重归档
@@ -101,6 +102,7 @@ booth update-check [--proxy]                               # 工具自更新检�
 - 全局 `--json`：结构化输出（MCP 依赖）
 - 退出码：`0` 成功 / `1` 有失败项 / `2` 致命错误
 - 每个子命令 `--help` 有详细说明
+- `download`：位置参数 `SHOP` 与 `--shop <SHOP>` 等价、二选一（同时给会被拒绝）；`--items <链接|ID>` 可多次。支持店铺 URL/子域名、BOOTH `/items/<id>` 链接与裸 ID；`/downloadables/<id>/deeplink` 与 `booth-library-manager://` handoff 当前 fail-closed（退出码 `2`、不联网不落盘），暂不支持下载；非 BOOTH 链接忽略。
 
 ### GUI
 
