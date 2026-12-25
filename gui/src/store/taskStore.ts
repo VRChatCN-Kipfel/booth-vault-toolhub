@@ -4,6 +4,7 @@ import { useLibraryStore } from './libraryStore';
 
 export type TaskKind =
   | 'download'
+  | 'deeplink'
   | 'organize'
   | 'search'
   | 'search_archive'

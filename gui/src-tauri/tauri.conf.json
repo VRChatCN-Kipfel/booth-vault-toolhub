@@ -30,6 +30,13 @@
       "csp": null
     }
   },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["booth-vault-toolhub"]
+      }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",

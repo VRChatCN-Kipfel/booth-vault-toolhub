@@ -22,7 +22,7 @@ booth-vault-toolhub/
 
 ## 语言与技术栈
 
-- Rust（MSRV 1.88）+ React/TypeScript + Tauri v2。
+- Rust（MSRV 1.90）+ React/TypeScript + Tauri v2。
 - 三端（CLI/MCP/GUI）共享 `engine` crate，行为一致，避免双引擎漂移。
 - GUI 的 `gui/src-tauri/src/commands.rs` 只做编排（async command + Channel 进度 + 协作式取消），不含业务逻辑。
 

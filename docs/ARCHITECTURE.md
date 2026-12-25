@@ -93,11 +93,18 @@ booth-vault-toolhub/
 - rmcp stdio server，工具与 CLI 命令一一对应，JSON 输入输出与 CLI 一致。
 - 复用 `engine` 全部逻辑，限速策略在 engine 内部保证，MCP 层不绕过。
 
-### GUI（`gui/src-tauri/src/commands.rs` + React 前端）
+### GUI（`gui/src-tauri/src/` + React 前端）
 
 - Tauri command 仅做编排：入参校验 → 调用 engine → 通过 `Channel<ProgressEvent>` 流式回传进度。
 - **长任务模式**：立即返回 `task_id`，工作放入后台线程；前端用 `TaskRegistry` + `AtomicBool` 协作式取消。
-- 前端页面：下载（LinksPage）、整理（DragDropPage）、搜索（SearchPage）、巡检（AuditPage）、设置（SettingsPage）。
+- **单实例与深链启动路由（`lib.rs` / `deeplink.rs` / `protocol_reg.rs`）**：
+  - **插件注册顺序**：`tauri-plugin-single-instance`（启用 `deep-link` feature）必须是第一个插件，其次 `tauri-plugin-deep-link`，再挂其余插件；`register_location()` 移入主实例 `.setup()`，避免二次实例触发冗余副作用；关闭主窗仍走 `app.exit(0)` 以触发 `cleanup_before_exit` 释放单实例锁（严禁改 `std::process::exit`）。
+  - **三路统一收口**：冷启动（`deep_link().get_current()` + Windows 补扫 `std::env::args()` 以承接 opt-in 动态协议）、运行中二次实例转发（`on_open_url` + `single-instance` 回调）、macOS `RunEvent::Opened`，统一进 `PendingDeeplinks` 做 3 秒指纹去重（仅存不可逆哈希，不留原 URL）与前端就绪前队列暂存。
+  - **零密文过 IPC**：壳层 URL 校验完全委托 `engine::deeplink`（默认仅放行 `booth-vault-toolhub://`；`booth-library-manager://` 仅在配置 `allow_official_protocol_takeover = true` 时放行；其余 scheme、控制字符、CR/LF、NUL、私网/localhost 一律脱敏拒绝）。通过校验的 `DeeplinkInput`（含 `SecretUrl`）驻留 Rust 内存并分配单次短生命周期不透明令牌，前端仅收 `DeeplinkSummary` 脱敏摘要并在弹窗确认后调用 `confirm_deeplink_download` 复用 `ProgressEvent` 管线。
+  - **debug 日志防泄漏提醒（SI-2）**：`tauri-plugin-deep-link` 在 debug 构建对未配置 scheme 会 `tracing::warn!` 原文 URL，GUI 侧禁止安装无过滤的 `tracing` 订阅器到 `tauri_plugin_deep_link` target。
+  - **协议注册与清理**：`tauri.conf.json` 仅声明 `booth-vault-toolhub`；严禁调用插件 `unregister()`（会无条件删 HKLM+HKCU）。Windows 运行期 opt-in 接管（官方 `booth-library-manager://` 与便携版 `booth-vault-toolhub://`）由 `protocol_reg.rs` 仅写 `HKCU`，写前原子备份原键值到用户配置目录 `protocol-registry-backup.json`，关闭/反注册时精确恢复或仅在 command 指向本 exe 时清理。MSI `RegisterToolhubLocation` 置 `Permanent="yes"` 并由 `main.wxs` 的 `RemoveToolhubLocation` 按值比对清理 `BOOTHVAULT_TOOLHUB`，与 NSIS 对齐，防止卸载误删便携版路径。
+  - **平台支持边界**：首期支持 Windows（安装版 + 便携版 opt-in）与 macOS（仅通过打包 `Info.plist` 注册自建协议，不支持运行期注册，且 `--no-sign` 未签名包需安装到 `/Applications` 并经系统放行）；Linux 暂不支持。
+- 前端页面：下载（LinksPage）、整理（DragDropPage）、搜索（SearchPage）、库存（LibraryPage）、巡检（AuditPage）、设置（SettingsPage），全局弹窗含 `DialogHost` 与 `DeeplinkDialog`。
 
 ## 五、行为契约（节选自 AGENTS.md，改动须重新验证）
 

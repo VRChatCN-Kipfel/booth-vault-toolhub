@@ -58,9 +58,13 @@ const PopRow = styled.div`
   .meta { flex: none; color: var(--bvt-text2); font-variant-numeric: tabular-nums; }
 `;
 
+function isRetryableTask(t: TaskRecord): boolean {
+  return t.kind !== 'deeplink' && failedItems(t).length > 0;
+}
+
 function statusBarKey(tasks: Record<string, TaskRecord>): string {
   return Object.entries(tasks)
-    .filter(([, t]) => t.status === 'running' || (t.status === 'done' && failedItems(t).length > 0))
+    .filter(([, t]) => t.status === 'running' || (t.status === 'done' && isRetryableTask(t)))
     .map(([id, t]) => `${id}:${t.status}:${t.done}:${t.total}:${t.failed}`)
     .sort()
     .join('|');
@@ -75,7 +79,7 @@ export function StatusBar() {
   const list = useMemo(() => {
     const tasks = useTaskStore.getState().tasks;
     return Object.entries(tasks)
-      .filter(([, t]) => t.status === 'running' || (t.status === 'done' && failedItems(t).length > 0))
+      .filter(([, t]) => t.status === 'running' || (t.status === 'done' && isRetryableTask(t)))
       .sort((a, b) => b[1].startedAt - a[1].startedAt)
       .slice(0, 8);
   }, [key]);

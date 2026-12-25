@@ -42,6 +42,9 @@ pub struct AppConfig {
     /// description 加权：最多计多少个命中词（防长说明文堆词刷分）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desc_max_words: Option<usize>,
+    /// 是否显式允许接管官方 `booth-library-manager://` 协议（ADR-0001 SI-1，缺省关闭）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_official_protocol_takeover: Option<bool>,
 }
 
 /// GUI 设置页载荷（camelCase，与 Tauri invoke 对齐）。
@@ -106,6 +109,11 @@ pub fn resolve_cookie(arg: Option<&str>, config: &AppConfig) -> Option<String> {
 /// 下载失败是否保留临时文件。缺省关闭：失败即清理并上报。
 pub fn keep_failed_downloads(config: &AppConfig) -> bool {
     config.keep_failed_downloads.unwrap_or(false)
+}
+
+/// 是否显式开启官方 `booth-library-manager://` 协议接管（ADR-0001 SI-1，缺省关闭）。
+pub fn allow_official_protocol_takeover(config: &AppConfig) -> bool {
+    config.allow_official_protocol_takeover.unwrap_or(false)
 }
 
 /// description 加权三态：显式参数 > 配置文件 > 关闭。
@@ -197,6 +205,11 @@ pub fn collections_path() -> Option<PathBuf> {
     user_config_dir().map(|d| d.join("collections.json"))
 }
 
+/// Windows 协议注册表接管前的原值备份路径（仅写用户配置目录，绝不写入 BOOTH 库）。
+pub fn protocol_backup_path() -> Option<PathBuf> {
+    user_config_dir().map(|d| d.join("protocol-registry-backup.json"))
+}
+
 /// 用户级配置目录（`dirs::config_dir()/booth-vault-toolhub`）。
 fn user_config_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("booth-vault-toolhub"))
@@ -235,6 +248,9 @@ fn merge_from_file(cfg: &mut AppConfig, path: &Path) {
     }
     if file_cfg.cookie.is_some() {
         cfg.cookie = file_cfg.cookie;
+    }
+    if file_cfg.allow_official_protocol_takeover.is_some() {
+        cfg.allow_official_protocol_takeover = file_cfg.allow_official_protocol_takeover;
     }
 }
 
@@ -507,5 +523,26 @@ mod tests {
         apply_gui_settings(&mut back, &off);
         assert_eq!(back.desc_word_bonus, None);
         assert_eq!(back.desc_max_words, None);
+    }
+
+    #[test]
+    fn official_protocol_takeover_defaults_off_and_survives_gui_settings() {
+        let dir = std::env::temp_dir().join(format!("bvt_proto_optin_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        let mut cfg = AppConfig::default();
+        assert!(!allow_official_protocol_takeover(&cfg));
+
+        cfg.allow_official_protocol_takeover = Some(true);
+        apply_gui_settings(&mut cfg, &GuiSettings::default());
+        assert!(allow_official_protocol_takeover(&cfg));
+
+        save_config_to(&cfg, &path).unwrap();
+        let mut reloaded = AppConfig::default();
+        merge_from_file(&mut reloaded, &path);
+        assert!(allow_official_protocol_takeover(&reloaded));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
