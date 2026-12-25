@@ -1,0 +1,6 @@
+dist/
+*.pem
+*.key
+*.crx
+*.xpi
+*.zip

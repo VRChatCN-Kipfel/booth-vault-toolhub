@@ -1,0 +1,12 @@
+{
+  "name": "booth-vault-toolhub-extension",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Unofficial MV3 helper extension for BOOTH Vault Toolhub (zero dependencies).",
+  "type": "commonjs",
+  "scripts": {
+    "test": "node --test",
+    "pack": "node scripts/pack.mjs"
+  }
+}

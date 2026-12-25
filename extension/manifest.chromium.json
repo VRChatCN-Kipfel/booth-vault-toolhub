@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "BOOTH Vault Toolhub Helper (Unofficial)",
+  "short_name": "BVT Helper",
+  "version": "0.1.0",
+  "description": "Unofficial helper for BOOTH Vault Toolhub (not affiliated with BOOTH or pixiv). Adds a local toolhub deeplink button on BOOTH item pages without reading cookies or modifying official buttons.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": [],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.booth.pm/items/*",
+        "https://*.booth.pm/*/items/*"
+      ],
+      "js": [
+        "src/core.js",
+        "src/content.js"
+      ],
+      "css": [
+        "src/content.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
