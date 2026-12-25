@@ -1,20 +1,41 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 
 mod commands;
+pub mod deeplink;
 pub mod portable;
+pub mod protocol_reg;
 
 use commands::{
-    TaskRegistry, audit, backfill_free, cancel_task, check_cookie, download, fix_mismatch, intake,
-    intake_scan, list_library, load_app_config, mismatch_audit, organize, preview_archives,
-    preview_dir, save_app_config, search, set_app_icon, update_check, version_audit,
+    TaskRegistry, audit, backfill_free, cancel_task, check_cookie, confirm_deeplink_download,
+    dismiss_deeplink, download, fix_mismatch, get_protocol_status, intake, intake_scan,
+    list_library, load_app_config, mismatch_audit, organize, preview_archives, preview_dir,
+    save_app_config, search, set_app_icon, set_official_protocol_takeover,
+    set_portable_protocol_registration, take_pending_deeplinks, update_check, version_audit,
 };
+use deeplink::PendingDeeplinks;
 use tauri::Manager;
+use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 顺序契约：`single-instance` 必须是第一个插件（早于 deep-link 及全部其余插件），
+    // 确保二次实例在任何窗口/副作用初始化前移交参数并退出。
     let builder = tauri::Builder::default()
         .manage(TaskRegistry::default())
+        .manage(PendingDeeplinks::default())
+        .plugin(
+            tauri_plugin_single_instance::Builder::new()
+                .callback(|app, args, _cwd| {
+                    deeplink::focus_main_window(app);
+                    // `deep-link` feature 仅转发 tauri.conf.json 声明的协议；
+                    // 此处统一扫 argv（跳 argv[0]）以承接 opt-in 的 booth-library-manager://，
+                    // 同 URL 由短窗口指纹去重，不会重复触发。
+                    deeplink::handle_incoming_argv(app, args.iter().skip(1));
+                })
+                .build(),
+        )
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::new().build())
@@ -52,8 +73,35 @@ pub fn run() {
             load_app_config,
             save_app_config,
             set_app_icon,
+            take_pending_deeplinks,
+            confirm_deeplink_download,
+            dismiss_deeplink,
+            get_protocol_status,
+            set_official_protocol_takeover,
+            set_portable_protocol_registration,
         ])
         .setup(|app| {
+            // 仅主实例到达 setup：避免被 single-instance 拦截的二次实例重复写环境变量/LaunchAgent。
+            #[cfg(windows)]
+            register_location();
+            #[cfg(target_os = "macos")]
+            register_location_macos();
+
+            // 运行中深链（含 Windows 二次实例转发与 macOS RunEvent::Opened）。
+            let handle_for_open = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                let urls: Vec<String> = event.urls().into_iter().map(String::from).collect();
+                deeplink::handle_incoming_urls(&handle_for_open, urls);
+            });
+
+            // 冷启动深链：先消费插件捕获的已配置协议，Windows 补扫 argv 以承接 opt-in 官方协议。
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                let raw: Vec<String> = urls.into_iter().map(String::from).collect();
+                deeplink::handle_incoming_urls(app.handle(), raw);
+            }
+            #[cfg(windows)]
+            deeplink::handle_incoming_argv(app.handle(), std::env::args().skip(1));
+
             // 启动预热：后台把库存索引刷一遍，用户切到库存页时直接命中缓存。
             // 独立线程，不阻塞窗口创建；未配根目录/目录不存在时静默跳过。
             std::thread::spawn(|| {
@@ -132,9 +180,165 @@ pub fn run() {
                     | StateFlags::MAXIMIZED
                     | StateFlags::FULLSCREEN;
                 let _ = window.app_handle().save_window_state(flags);
+                // 必须走 app.exit(0) 触发 cleanup_before_exit 释放单实例锁，严禁改 std::process::exit。
                 window.app_handle().exit(0);
             }
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// 自注册位置：把当前 exe 目录写入用户级环境变量 BOOTHVAULT_TOOLHUB。
+/// 便携版无安装器记录安装位置，靠 GUI 主实例首次运行自报，agent 读该变量确定性发现工具目录。
+/// 契约：值缺失或与当前目录不同才写；写入后广播 WM_SETTINGCHANGE；失败静默，不阻塞启动。
+#[cfg(windows)]
+fn register_location() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegGetValueW,
+        RegOpenKeyExW, RegSetValueExW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+    };
+    use windows::core::PCWSTR;
+
+    const VAR: &str = "BOOTHVAULT_TOOLHUB";
+    const KEY: &str = "Environment";
+
+    fn wide(s: &str) -> Vec<u16> {
+        let mut v: Vec<u16> = s.encode_utf16().collect();
+        v.push(0);
+        v
+    }
+    fn norm(v: &str) -> &str {
+        v.trim_end_matches(['\\', '/'])
+    }
+
+    let Ok(exe_path) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe_path.parent() else { return };
+    let current = dir.to_string_lossy().into_owned();
+
+    let var_wide = wide(VAR);
+    let key_wide = wide(KEY);
+    let var_pw = PCWSTR(var_wide.as_ptr());
+    let key_pw = PCWSTR(key_wide.as_ptr());
+
+    unsafe {
+        let mut size = 0u32;
+        let existing = if RegGetValueW(
+            HKEY_CURRENT_USER,
+            key_pw,
+            var_pw,
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut size),
+        )
+        .0 == 0
+        {
+            let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+            let mut value_type = REG_SZ;
+            let mut size2 = size;
+            if RegGetValueW(
+                HKEY_CURRENT_USER,
+                key_pw,
+                var_pw,
+                RRF_RT_REG_SZ,
+                Some(&mut value_type),
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut size2),
+            )
+            .0 == 0
+            {
+                String::from_utf16_lossy(&buf)
+                    .trim_end_matches('\0')
+                    .to_owned()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+
+        if norm(&existing) == norm(&current) {
+            return;
+        }
+
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, key_pw, None, KEY_SET_VALUE, &mut hkey).0 != 0 {
+            return;
+        }
+        let data = wide(&current);
+        let bytes = std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), data.len() * 2);
+        let rc = RegSetValueExW(hkey, var_pw, None, REG_SZ, Some(bytes));
+        let _ = RegCloseKey(hkey);
+        if rc.0 != 0 {
+            return;
+        }
+
+        let msg_wide = wide(KEY);
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            WPARAM(0),
+            LPARAM(msg_wide.as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            100,
+            None,
+        );
+    }
+}
+
+/// 自注册位置：写入用户环境变量 BOOTHVAULT_TOOLHUB，并落一份 LaunchAgent 以便登录后仍在。
+#[cfg(target_os = "macos")]
+fn register_location_macos() {
+    const VAR: &str = "BOOTHVAULT_TOOLHUB";
+    let Ok(exe_path) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe_path.parent() else {
+        return;
+    };
+    let current = dir.to_string_lossy().replace('\\', "/");
+    let current = current.trim_end_matches('/').to_string();
+
+    let _ = std::process::Command::new("launchctl")
+        .args(["setenv", VAR, &current])
+        .status();
+
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let agents = home.join("Library/LaunchAgents");
+    let _ = std::fs::create_dir_all(&agents);
+    let plist = agents.join("com.boothvault.toolhub.env.plist");
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.boothvault.toolhub.env</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/launchctl</string>
+    <string>setenv</string>
+    <string>{VAR}</string>
+    <string>{current}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+"#
+    );
+    if std::fs::write(&plist, xml).is_ok() {
+        let _ = std::process::Command::new("launchctl")
+            .args(["load", "-w"])
+            .arg(&plist)
+            .status();
+    }
 }

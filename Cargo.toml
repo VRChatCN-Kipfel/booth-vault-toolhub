@@ -12,6 +12,6 @@ members = [
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.90"
 license = "Apache-2.0"
 authors = ["XChen446", "linnnnnnnnnnnnnnnnnnnnn"]

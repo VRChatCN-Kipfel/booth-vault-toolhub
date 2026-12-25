@@ -1521,6 +1521,114 @@ pub fn set_app_icon(app: AppHandle, id: String) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+pub fn take_pending_deeplinks(
+    pending: State<'_, crate::deeplink::PendingDeeplinks>,
+) -> Vec<crate::deeplink::DeeplinkNotice> {
+    pending.take_pending_notices()
+}
+
+#[tauri::command]
+pub fn dismiss_deeplink(
+    pending: State<'_, crate::deeplink::PendingDeeplinks>,
+    token: String,
+) -> bool {
+    pending.dismiss_token(&token)
+}
+
+#[tauri::command]
+pub fn confirm_deeplink_download(
+    registry: State<'_, TaskRegistry>,
+    pending: State<'_, crate::deeplink::PendingDeeplinks>,
+    token: String,
+    out: Option<String>,
+    dry_run: bool,
+    cookie: Option<String>,
+    on_event: Channel<ProgressEvent>,
+) -> Result<String, String> {
+    let config = load_config();
+    let out_root = resolve_root(&config, out.as_deref())?;
+    let Some(dl) = pending.take_token(&token) else {
+        return Err("该深链下载请求已失效或已处理，请从浏览器重新点击".to_string());
+    };
+    let cookie = resolve_cookie(cookie.as_deref(), &config);
+    let rate_limit = config
+        .rate_limit_secs
+        .unwrap_or_else(default_rate_limit_secs);
+    let keep_failed = engine::config::keep_failed_downloads(&config);
+
+    Ok(spawn_job(&registry, on_event.clone(), move |flag| {
+        let _ = on_event.send(ProgressEvent::TaskStarted { total: 1 });
+        if cancelled(&flag) {
+            let _ = on_event.send(ProgressEvent::Cancelled);
+            return;
+        }
+        let dl_opts = engine::deeplink::DeeplinkDownloadOptions {
+            out_root: &out_root,
+            dry_run,
+            rate_limit,
+            keep_failed,
+        };
+        let (done, failed) = match engine::deeplink::download_deeplink(
+            &config,
+            cookie.as_deref(),
+            &dl,
+            &dl_opts,
+            icon_fn,
+        ) {
+            Ok(outcome) => {
+                let msg = if outcome.dry_run {
+                    format!("[dry-run] {}", outcome.filename)
+                } else if outcome.skipped {
+                    format!("{}（已存在跳过）", outcome.filename)
+                } else {
+                    outcome.filename
+                };
+                let _ = on_event.send(ProgressEvent::ItemDone {
+                    id: outcome.item_id.unwrap_or_else(|| dl.label.clone()),
+                    message: msg,
+                    status: "ok".to_string(),
+                    path: Some(outcome.target_dir.display().to_string()),
+                    price: None,
+                });
+                (1, 0)
+            }
+            Err(e) => {
+                let _ = on_event.send(ProgressEvent::ItemError {
+                    id: dl.label.clone(),
+                    message: e.user_message(),
+                });
+                (0, 1)
+            }
+        };
+        let _ = on_event.send(ProgressEvent::Progress { done: 1, total: 1 });
+        let _ = on_event.send(ProgressEvent::Finished {
+            done,
+            failed,
+            updateable: 0,
+        });
+    }))
+}
+
+#[tauri::command]
+pub fn get_protocol_status() -> crate::protocol_reg::ProtocolStatus {
+    crate::protocol_reg::get_protocol_status()
+}
+
+#[tauri::command]
+pub fn set_official_protocol_takeover(
+    enable: bool,
+) -> Result<crate::protocol_reg::ProtocolStatus, String> {
+    crate::protocol_reg::set_official_protocol_takeover(enable)
+}
+
+#[tauri::command]
+pub fn set_portable_protocol_registration(
+    register: bool,
+) -> Result<crate::protocol_reg::ProtocolStatus, String> {
+    crate::protocol_reg::set_portable_protocol_registration(register)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{expand_directories, preflight_download};

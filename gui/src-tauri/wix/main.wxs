@@ -5,7 +5,10 @@
        (1) UI inserts CustomizeDlg (feature tree) after InstallDirDlg;
        (2) optional components (booth CLI/MCP/Shell + Add to PATH) are defined in
            the build-time generated fragment wix/generated.wxs and referenced via
-           featureRefs under the External feature. -->
+           featureRefs under the External feature;
+       (3) RemoveToolhubLocation removes HKCU\Environment\BOOTHVAULT_TOOLHUB on
+           uninstall only when its normalized value still matches [INSTALLDIR]
+           (aligns with NSIS installer.nsi so portable instances are not clobbered). -->
 
 <?if $(sys.BUILDARCH)="x86"?>
     <?define Win64 = "no" ?>
@@ -247,7 +250,8 @@
                 Absent="disallow">
 
             <ComponentRef Id="RegistryEntries"/>
-            <!-- self-registered location var (installed unconditionally; the GUI also writes it at runtime, removed on uninstall) -->
+            <!-- self-registered location var (installed unconditionally with Permanent="yes";
+                 conditional value-matched cleanup runs in RemoveToolhubLocation on uninstall) -->
             <ComponentRef Id="RegisterToolhubLocation"/>
 
             {{#each resource_file_ids as |resource_file_id| ~}}
@@ -379,7 +383,20 @@
         </InstallExecuteSequence>
         {{/if}}
 
+        <!-- Remove HKCU\Environment\BOOTHVAULT_TOOLHUB on real uninstall only if it still
+             points to this INSTALLDIR (case-insensitive, ignoring trailing slashes), so
+             uninstalling MSI never deletes a value updated by a portable copy. -->
+        <CustomAction
+            Id="RemoveToolhubLocation"
+            Directory="TARGETDIR"
+            Execute="deferred"
+            Impersonate="yes"
+            Return="ignore"
+            ExeCommand='powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "$c=[\[]Environment[\]]::GetEnvironmentVariable(&apos;BOOTHVAULT_TOOLHUB&apos;,&apos;User&apos;); if ($c) [\{] $a=$c.TrimEnd(&apos;\&apos;,&apos;/&apos;); $b=[\[]IO.Path[\]]::GetFullPath(&apos;[INSTALLDIR].&apos;).TrimEnd(&apos;\&apos;,&apos;/&apos;); if ($a -ieq $b) [\{] [\[]Environment[\]]::SetEnvironmentVariable(&apos;BOOTHVAULT_TOOLHUB&apos;,$null,&apos;User&apos;) [\}] [\}]"' />
         <InstallExecuteSequence>
+          <Custom Action="RemoveToolhubLocation" Before="InstallFinalize">
+            (REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE
+          </Custom>
           <Custom Action="LaunchApplication" After="InstallFinalize">AUTOLAUNCHAPP AND NOT Installed</Custom>
         </InstallExecuteSequence>
 

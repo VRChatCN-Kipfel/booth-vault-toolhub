@@ -17,6 +17,7 @@ import { Sidebar, type NavItemDef } from './components/Sidebar';
 import { Titlebar } from './components/Titlebar';
 import { StatusBar } from './components/StatusBar';
 import { confirmation, DialogHost, isDialogOpen } from './components/Dialog';
+import { DeeplinkDialog } from './components/DeeplinkDialog';
 import { useTaskStore } from './store/taskStore';
 import { cancelTask } from './lib/task';
 import { LinksPage } from './pages/LinksPage';
@@ -197,6 +198,7 @@ function App() {
         </div>
       </div>
       <DialogHost />
+      <DeeplinkDialog />
     </ThemeProvider>
   );
 }
