@@ -11,18 +11,23 @@ import {
   DOWNLOADABLE_ID_ATTR,
   LAUNCH_DEBOUNCE_MS,
   MAX_SCHEME_URL_LENGTH,
+  MESSAGES,
   REQUIRED_CLIENT,
   SCHEME,
   SCHEME_PREFIX,
+  SPLIT_PILL_ATTR,
   buildSchemeUrl,
   createActionBar,
   decodeHtmlEntities,
   execCommandCopy,
   extractValidDeeplinks,
+  getMessages,
   injectForContainer,
+  normalizeLocale,
   parseDropdownItems,
   parseSchemeUrl,
   redactDeeplinkForLog,
+  resolveLocale,
   scanAndInject,
   validateBoothDeeplinkUrl,
 } from '../src/core.mjs';
@@ -81,6 +86,16 @@ class StubElement {
     return this.nextSibling;
   }
 
+  get previousSibling() {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.children.indexOf(this);
+    return idx > 0 ? this.parentNode.children[idx - 1] : null;
+  }
+
+  get previousElementSibling() {
+    return this.previousSibling;
+  }
+
   setAttribute(name, value) {
     this.attributes.set(name, String(value));
   }
@@ -90,12 +105,21 @@ class StubElement {
   }
 
   appendChild(child) {
+    if (child.parentNode && child.parentNode !== this) {
+      child.parentNode.removeChild(child);
+    } else if (child.parentNode === this) {
+      const existing = this.children.indexOf(child);
+      if (existing !== -1) this.children.splice(existing, 1);
+    }
     child.parentNode = this;
     this.children.push(child);
     return child;
   }
 
   insertBefore(newNode, refNode) {
+    if (newNode.parentNode) {
+      newNode.parentNode.removeChild(newNode);
+    }
     newNode.parentNode = this;
     if (!refNode) {
       this.children.push(newNode);
@@ -134,6 +158,9 @@ class StubElement {
   querySelector(selector) {
     if (selector === 'a.bvt-launch-btn') {
       return this.findAll((el) => el.tagName === 'A' && el.classList.contains('bvt-launch-btn'))[0] || null;
+    }
+    if (selector === 'a.bvt-split-launch-btn') {
+      return this.findAll((el) => el.tagName === 'A' && el.classList.contains('bvt-split-launch-btn'))[0] || null;
     }
     return null;
   }
@@ -478,6 +505,7 @@ test('launch button uses neutral ADR SI-10 wording, preserves synchronous first 
     'https://booth.pm/downloadables/4444444/deeplink?client=booth-library-manager&variation_id=601'
   );
   const bar = createActionBar(doc, entry, {
+    locale: 'zh',
     now: () => fakeNow,
     setTimeout: (fn, ms) => {
       timers.push({ fn, ms });
@@ -533,6 +561,7 @@ test('launch button uses neutral ADR SI-10 wording, preserves synchronous first 
   };
   const fallbackTimers = [];
   const fallbackBar = createActionBar(fallbackDoc, entry, {
+    locale: 'zh',
     setTimeout: (fn, ms) => {
       fallbackTimers.push({ fn, ms });
       return fallbackTimers.length;
@@ -554,6 +583,7 @@ test('launch button uses neutral ADR SI-10 wording, preserves synchronous first 
   failDoc.execCommand = () => false;
   const failTimers = [];
   const failBar = createActionBar(failDoc, entry, {
+    locale: 'zh',
     setTimeout: (fn, ms) => {
       failTimers.push({ fn, ms });
       return failTimers.length;
@@ -695,5 +725,240 @@ test('browser classic-script execution: core.js + content.js run in isolated wor
   scheduledFn();
   assert.equal(variation2.children.length, 2);
   assert.equal(variation2.children[1].getAttribute(DOWNLOADABLE_ID_ATTR), '7777777');
+});
+
+test('split-pill layout wraps BOOTH official download button without mutating its attributes, stays idempotent, rebuilds on update, and unwraps cleanly on invalidation', () => {
+  const doc = createStubDocument();
+  let fakeNow = 20000;
+  const timers = [];
+  const opts = {
+    locale: 'zh',
+    now: () => fakeNow,
+    setTimeout: (fn, ms) => {
+      timers.push({ fn, ms });
+      return timers.length;
+    },
+  };
+
+  const cartWrap = doc.createElement('div');
+  cartWrap.className = 'cart-button-wrap';
+
+  const officialBtn = doc.createElement('a');
+  officialBtn.className = 'btn rounded-oval add-cart full-length';
+  officialBtn.setAttribute('href', 'https://booth.pm/downloadables/7626680');
+
+  const mtWrap = doc.createElement('div');
+  mtWrap.className = 'mt-[10px]';
+
+  const fileLabel = doc.createElement('div');
+  fileLabel.textContent = 'Sample.zip';
+
+  const dropdown = doc.createElement('div');
+  dropdown.className = 'js-download-free-button w-full';
+  dropdown.setAttribute('data-test', 'other-downloads-button');
+  dropdown.setAttribute(
+    'data-dropdown-items',
+    JSON.stringify([
+      {
+        text: 'BOOTH Library ManagerでDL',
+        deeplinkDownloadableUrl:
+          'https://booth.pm/downloadables/7626680/deeplink?client=booth-library-manager&variation_id=12451400',
+      },
+    ])
+  );
+
+  mtWrap.appendChild(fileLabel);
+  mtWrap.appendChild(dropdown);
+  cartWrap.appendChild(officialBtn);
+  cartWrap.appendChild(mtWrap);
+  doc.body.appendChild(cartWrap);
+
+  const firstRun = scanAndInject(doc, opts);
+  assert.equal(firstRun.containersScanned, 1);
+  assert.equal(firstRun.buttonsInjected, 1);
+
+  assert.equal(cartWrap.children.length, 2);
+  const pill = cartWrap.children[0];
+  assert.equal(cartWrap.children[1], mtWrap);
+  assert.equal(pill.getAttribute(SPLIT_PILL_ATTR), '1');
+  assert.equal(pill.getAttribute(DOWNLOADABLE_ID_ATTR), '7626680');
+  assert.equal(pill.children.length, 2);
+  assert.equal(pill.children[0], officialBtn);
+  assert.deepEqual([...officialBtn.attributes.keys()], ['href']);
+  assert.equal(officialBtn.className, 'btn rounded-oval add-cart full-length');
+  assert.deepEqual([...dropdown.attributes.keys()].sort(), ['data-dropdown-items', 'data-test']);
+
+  const splitLaunch = pill.children[1];
+  assert.equal(splitLaunch.tagName, 'A');
+  assert.equal(splitLaunch.className, 'bvt-split-launch-btn');
+  assert.equal(splitLaunch.getAttribute('rel'), 'noopener noreferrer');
+  assert.equal(parseSchemeUrl(splitLaunch.getAttribute('href')).downloadableId, '7626680');
+  assert.equal(splitLaunch.children[0].textContent, 'BOOTH Vault Toolhub');
+  assert.equal(splitLaunch.children[1].children[0].textContent, 'BVT');
+  assert.equal(splitLaunch.children[1].children[1].textContent, '本地下载');
+  assert.equal(splitLaunch.children[1].children[2].textContent, '非官方');
+
+  // Copy-only bar sits immediately after dropdown inside mtWrap.
+  assert.equal(mtWrap.children.length, 3);
+  const copyOnlyBar = mtWrap.children[2];
+  assert.equal(copyOnlyBar.getAttribute(ACTION_BAR_ATTR), '1');
+  assert.equal(copyOnlyBar.classList.contains('bvt-action-bar--copy-only'), true);
+  assert.equal(copyOnlyBar.getAttribute(DOWNLOADABLE_ID_ATTR), '7626680');
+  assert.equal(copyOnlyBar.children[0].textContent, '复制 Toolhub 链接');
+
+  // Verify neutral SI-10 click & 1.5s debounce on split launch button.
+  const c1 = splitLaunch.dispatchClick();
+  assert.equal(c1.defaultPrevented, false);
+  assert.equal(splitLaunch.classList.contains('bvt-launch-btn--launched'), true);
+  assert.equal(splitLaunch.children[0].textContent, '已发送唤起请求…');
+  fakeNow += 400;
+  const c2 = splitLaunch.dispatchClick();
+  assert.equal(c2.defaultPrevented, true);
+  fakeNow += LAUNCH_DEBOUNCE_MS;
+  timers[0].fn();
+  assert.equal(splitLaunch.classList.contains('bvt-launch-btn--launched'), false);
+  assert.equal(splitLaunch.children[0].textContent, 'BOOTH Vault Toolhub');
+  assert.equal(splitLaunch.children[1].children[0].textContent, 'BVT');
+  assert.equal(splitLaunch.children[1].children[1].textContent, '本地下载');
+  assert.equal(splitLaunch.children[1].children[2].textContent, '非官方');
+
+  // Re-scan must be strictly idempotent.
+  const secondRun = injectForContainer(doc, dropdown, opts);
+  assert.equal(secondRun.skipped, true);
+  assert.equal(secondRun.injected, 0);
+  assert.equal(secondRun.removed, 0);
+
+  // In-place update must rebuild split pill href & copy-only bar cleanly.
+  dropdown.setAttribute(
+    'data-dropdown-items',
+    JSON.stringify([
+      {
+        text: 'BOOTH Library ManagerでDL',
+        deeplinkDownloadableUrl:
+          'https://booth.pm/downloadables/8888888/deeplink?client=booth-library-manager&variation_id=12451499',
+      },
+    ])
+  );
+  const updateRun = injectForContainer(doc, dropdown, opts);
+  assert.equal(updateRun.skipped, false);
+  assert.equal(updateRun.removed, 2);
+  assert.equal(updateRun.injected, 1);
+  assert.equal(cartWrap.children[0].getAttribute(DOWNLOADABLE_ID_ATTR), '8888888');
+  assert.equal(
+    parseSchemeUrl(cartWrap.children[0].children[1].getAttribute('href')).downloadableId,
+    '8888888'
+  );
+  assert.equal(mtWrap.children[2].getAttribute(DOWNLOADABLE_ID_ATTR), '8888888');
+
+  // Invalidating payload must cleanly unwrap officialBtn back to original position and drop own nodes.
+  dropdown.setAttribute(
+    'data-dropdown-items',
+    JSON.stringify([
+      {
+        text: 'VRoid only',
+        deeplinkDownloadableUrl:
+          'https://booth.pm/downloadables/8888888/deeplink?client=vroid&variation_id=12451499',
+      },
+    ])
+  );
+  const clearRun = injectForContainer(doc, dropdown, opts);
+  assert.equal(clearRun.skipped, false);
+  assert.equal(clearRun.removed, 2);
+  assert.equal(clearRun.injected, 0);
+  assert.equal(cartWrap.children.length, 2);
+  assert.equal(cartWrap.children[0], officialBtn);
+  assert.equal(cartWrap.children[1], mtWrap);
+  assert.equal(mtWrap.children.length, 2);
+  assert.equal(mtWrap.children[1], dropdown);
+});
+
+test('i18n resolves zh/ja/en deterministically and localizes split-pill, copy-only, and standalone UI', () => {
+  assert.equal(normalizeLocale('zh-CN'), 'zh');
+  assert.equal(normalizeLocale('zh_TW'), 'zh');
+  assert.equal(normalizeLocale('ja-JP'), 'ja');
+  assert.equal(normalizeLocale('en-US'), 'en');
+  assert.equal(normalizeLocale('ko-KR'), null);
+
+  const jaPageDoc = createStubDocument();
+  jaPageDoc.documentElement = jaPageDoc.createElement('html');
+  jaPageDoc.documentElement.lang = 'ja';
+  jaPageDoc.location = { pathname: '/ja/items/7437723' };
+
+  // Browser UI language takes priority over BOOTH page /ja/ URL & <html lang="ja">.
+  assert.equal(resolveLocale(jaPageDoc, { uiLanguage: 'zh-CN' }), 'zh');
+  assert.equal(resolveLocale(jaPageDoc, { uiLanguage: 'ja' }), 'ja');
+  assert.equal(resolveLocale(jaPageDoc, { uiLanguage: 'en-GB' }), 'en');
+
+  // Unsupported browser UI language falls back to <html lang>, then URL path, then 'en'.
+  assert.equal(resolveLocale(jaPageDoc, { uiLanguage: 'fr-FR' }), 'ja');
+
+  const pathOnlyDoc = createStubDocument();
+  pathOnlyDoc.location = { pathname: '/zh-cn/items/7437723' };
+  assert.equal(resolveLocale(pathOnlyDoc, { uiLanguage: 'fr-FR' }), 'zh');
+
+  const fallbackDoc = createStubDocument();
+  fallbackDoc.location = { pathname: '/items/7437723' };
+  assert.equal(resolveLocale(fallbackDoc, { uiLanguage: 'de-DE' }), 'en');
+
+  const expectedLocales = [
+    ['zh', 'BOOTH Vault Toolhub', '本地下载', '非官方', '复制 Toolhub 链接', 'BOOTH Vault Toolhub 下载', '已发送唤起请求…'],
+    ['ja', 'BOOTH Vault Toolhub', 'ローカルDL', '非公式', 'Toolhub リンクをコピー', 'BOOTH Vault Toolhub でDL', '起動リクエスト送信中…'],
+    ['en', 'BOOTH Vault Toolhub', 'Local DL', 'Unofficial', 'Copy Toolhub link', 'Download in Toolhub', 'Launch requested…'],
+  ];
+
+  for (const [locale, splitMain, splitAction, unofficial, copyOnlyLabel, standaloneLabel, launching] of expectedLocales) {
+    assert.ok(MESSAGES[locale]);
+    assert.equal(getMessages(fallbackDoc, { locale }).splitMain, splitMain);
+
+    const doc = createStubDocument();
+    const cartWrap = doc.createElement('div');
+    const officialBtn = doc.createElement('a');
+    officialBtn.className = 'btn rounded-oval add-cart full-length';
+    const mtWrap = doc.createElement('div');
+    const dropdown = doc.createElement('div');
+    dropdown.setAttribute(
+      'data-dropdown-items',
+      JSON.stringify([
+        {
+          deeplinkDownloadableUrl:
+            'https://booth.pm/downloadables/7626680/deeplink?client=booth-library-manager&variation_id=12451400',
+        },
+      ])
+    );
+    mtWrap.appendChild(dropdown);
+    cartWrap.appendChild(officialBtn);
+    cartWrap.appendChild(mtWrap);
+    doc.body.appendChild(cartWrap);
+
+    let fakeNow = 1000;
+    const timers = [];
+    scanAndInject(doc, {
+      locale,
+      now: () => fakeNow,
+      setTimeout: (fn, ms) => {
+        timers.push({ fn, ms });
+        return timers.length;
+      },
+    });
+
+    const splitLaunch = cartWrap.children[0].children[1];
+    assert.equal(splitLaunch.children[0].textContent, splitMain);
+    assert.equal(splitLaunch.children[1].children[0].textContent, 'BVT');
+    assert.equal(splitLaunch.children[1].children[1].textContent, splitAction);
+    assert.equal(splitLaunch.children[1].children[2].textContent, unofficial);
+    assert.equal(mtWrap.children[1].children[0].textContent, copyOnlyLabel);
+
+    splitLaunch.dispatchClick();
+    assert.equal(splitLaunch.children[0].textContent, launching);
+    timers[0].fn();
+    assert.equal(splitLaunch.children[0].textContent, splitMain);
+
+    const entry = buildSchemeUrl(
+      'https://booth.pm/downloadables/7626680/deeplink?client=booth-library-manager&variation_id=12451400'
+    );
+    const bar = createActionBar(doc, entry, { locale });
+    assert.equal(bar.children[0].children[1].textContent, standaloneLabel);
+    assert.equal(bar.children[0].children[2].textContent, unofficial);
+  }
 });
 

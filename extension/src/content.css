@@ -1,8 +1,8 @@
 .bvt-action-bar {
   display: flex;
   align-items: stretch;
-  gap: 6px;
-  margin-top: 8px;
+  gap: 8px;
+  margin-top: 10px;
   width: 100%;
   box-sizing: border-box;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Meiryo", sans-serif;
@@ -20,14 +20,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 38px;
-  padding: 8px 12px;
-  border-radius: 6px;
+  gap: 5px;
+  min-height: 48px;
+  padding: 10px 10px;
+  border-radius: 10px;
   border: 1px solid #0e7490;
   background: linear-gradient(135deg, #0e7490 0%, #0891b2 100%);
   color: #ffffff;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   text-decoration: none;
   cursor: pointer;
@@ -99,13 +99,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 38px;
-  padding: 8px 10px;
-  border-radius: 6px;
+  min-height: 48px;
+  padding: 10px 12px;
+  border-radius: 10px;
   border: 1px solid #cbd5e1;
   background: #f8fafc;
   color: #334155;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -128,4 +128,115 @@
   background: #fef2f2;
   border-color: #ef4444;
   color: #b91c1c;
+}
+
+.bvt-split-pill {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  border-radius: 9999px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.bvt-split-pill *,
+.bvt-split-pill *::before,
+.bvt-split-pill *::after {
+  box-sizing: border-box;
+}
+
+.bvt-split-pill > a.btn.add-cart {
+  flex: 1.06 1 0 !important;
+  min-width: 0 !important;
+  width: auto !important;
+  margin: 0 !important;
+  border-radius: 9999px 0 0 9999px !important;
+  display: flex !important;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding-left: 12px !important;
+  padding-right: 8px !important;
+}
+
+.bvt-split-pill > a.btn.add-cart .block {
+  white-space: nowrap;
+  font-size: 14px;
+}
+
+.bvt-split-launch-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 10px 10px 10px 8px;
+  border: 0;
+  border-left: 2px solid rgba(255, 255, 255, 0.85);
+  border-radius: 0 9999px 9999px 0;
+  background: linear-gradient(135deg, #0e7490 0%, #0891b2 100%);
+  color: #ffffff;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.bvt-split-launch-btn:hover,
+.bvt-split-launch-btn:focus-visible {
+  background: linear-gradient(135deg, #155e75 0%, #0e7490 100%);
+  color: #ffffff;
+  text-decoration: none;
+}
+
+.bvt-split-launch-btn:focus-visible {
+  outline: 2px solid #fbbf24;
+  outline-offset: -2px;
+}
+
+.bvt-split-launch-btn.bvt-launch-btn--launched {
+  background: linear-gradient(135deg, #475569 0%, #64748b 100%);
+  opacity: 0.88;
+  cursor: progress;
+}
+
+.bvt-split-main {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #ffffff;
+}
+
+.bvt-split-action {
+  font-size: 11px;
+  font-weight: 600;
+  color: #e0f2fe;
+  white-space: nowrap;
+}
+
+.bvt-split-sub {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  line-height: 1;
+}
+
+.bvt-action-bar--copy-only {
+  margin-top: 6px;
+}
+
+.bvt-action-bar--copy-only .bvt-copy-btn {
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 12px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 500;
 }

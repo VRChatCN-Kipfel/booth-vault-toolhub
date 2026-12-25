@@ -104,6 +104,9 @@ test('packExtension produces verified chromium unpacked/zip/crx and firefox unpa
 
     const xpiEntries = parseZipEntries(fs.readFileSync(result.firefoxXpiPath));
     assert.equal(xpiEntries.has('manifest.json'), true);
+    assert.equal(xpiEntries.has('_locales/en/messages.json'), true);
+    assert.equal(xpiEntries.has('_locales/ja/messages.json'), true);
+    assert.equal(xpiEntries.has('_locales/zh_CN/messages.json'), true);
     assert.equal(xpiEntries.has('src/core.js'), true);
     assert.equal(xpiEntries.has('src/content.js'), true);
     assert.equal(xpiEntries.has('src/content.css'), true);

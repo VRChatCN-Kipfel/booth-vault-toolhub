@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { validateManifestSecurity } from '../scripts/pack.mjs';
+import { validateLocales, validateManifestSecurity } from '../scripts/pack.mjs';
 
 const EXTENSION_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -15,7 +15,11 @@ function loadJson(relPath) {
 test('manifest.chromium.json satisfies MV3 minimal-permission and unofficial-branding invariants', () => {
   const manifest = loadJson('manifest.chromium.json');
   assert.deepEqual(validateManifestSecurity(manifest, 'chromium'), []);
+  assert.deepEqual(validateLocales(EXTENSION_DIR), []);
   assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.default_locale, 'en');
+  assert.equal(manifest.name, '__MSG_extName__');
+  assert.equal(manifest.description, '__MSG_extDescription__');
   assert.deepEqual(manifest.permissions, []);
   assert.equal('background' in manifest, false);
   assert.equal('host_permissions' in manifest, false);
@@ -36,6 +40,9 @@ test('manifest.firefox.json satisfies Mozilla 2025-11 requirements and MV3 minim
   const manifest = loadJson('manifest.firefox.json');
   assert.deepEqual(validateManifestSecurity(manifest, 'firefox'), []);
   assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.default_locale, 'en');
+  assert.equal(manifest.name, '__MSG_extName__');
+  assert.equal(manifest.description, '__MSG_extDescription__');
   assert.deepEqual(manifest.permissions, []);
   assert.equal('background' in manifest, false);
   assert.equal('host_permissions' in manifest, false);

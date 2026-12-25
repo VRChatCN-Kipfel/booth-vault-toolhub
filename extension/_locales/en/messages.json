@@ -1,0 +1,11 @@
+{
+  "extName": {
+    "message": "BOOTH Vault Toolhub Helper (Unofficial)"
+  },
+  "extShortName": {
+    "message": "BVT Helper"
+  },
+  "extDescription": {
+    "message": "Unofficial helper for BOOTH Vault Toolhub (not affiliated with BOOTH or pixiv). Adds a local download button on BOOTH item pages without reading cookies or tracking."
+  }
+}
