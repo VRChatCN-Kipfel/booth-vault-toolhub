@@ -633,24 +633,25 @@ fn cmd_download(
             return fail(json, "未指定输出目录：用 --out 或配置文件 download_root");
         }
     };
-    // 联网前统一解析：deeplink/handoff 整单拒绝，非 BOOTH URL 静默忽略。
+    // 联网前统一解析：合法商品/deeplink 分流，非法/越界/付费 order_id 整单 fail-closed。
     let request = match engine::download_input::resolve_non_empty(items, shop) {
         Ok(request) => request,
         Err(engine::download_input::ResolveError::Invalid(errors)) => {
             return fail_input_errors(json, &errors);
         }
         Err(engine::download_input::ResolveError::EmptyTarget) => {
-            return fail(json, "提供店铺 URL/子域名，或用 --items 提供商品链接/ID");
+            return fail(
+                json,
+                "提供店铺 URL/子域名，或用 --items 提供商品链接/ID/deeplink",
+            );
         }
     };
     let mut ids = request.item_ids;
+    let deeplinks = request.deeplinks;
     let shop_id = request.shop;
 
     let cookie = resolve_cookie(cookie, config);
-    let client = make_session(
-        config,
-        engine::config::resolve_cookie(cookie.as_deref(), config).as_deref(),
-    );
+    let client = make_session(config, cookie.as_deref());
     let rate_limit = config
         .rate_limit_secs
         .unwrap_or_else(default_rate_limit_secs);
@@ -686,6 +687,48 @@ fn cmd_download(
             Ok(true) => done += 1,
             Ok(false) => {}
             Err(e) => failures.push(format!("{item_id}: {e}")),
+        }
+    }
+
+    let dl_opts = engine::deeplink::DeeplinkDownloadOptions {
+        out_root: &out_root,
+        dry_run,
+        rate_limit,
+        keep_failed,
+    };
+    for dl in deeplinks {
+        if limit > 0 && done >= limit {
+            break;
+        }
+        match engine::deeplink::download_deeplink(
+            config,
+            cookie.as_deref(),
+            &dl,
+            &dl_opts,
+            engine::organize::default_icon_fn,
+        ) {
+            Ok(outcome) => {
+                done += 1;
+                if !json {
+                    if outcome.dry_run {
+                        println!(
+                            "[dry-run] {} | {} ({})",
+                            outcome.label,
+                            outcome.target_dir.display(),
+                            outcome.filename
+                        );
+                    } else if outcome.skipped {
+                        println!("   = {} (已存在跳过)", outcome.filename);
+                    } else {
+                        println!(
+                            "   -> {} ({})",
+                            outcome.filename,
+                            outcome.target_dir.display()
+                        );
+                    }
+                }
+            }
+            Err(e) => failures.push(format!("{}: {}", dl.label, e.user_message())),
         }
     }
 

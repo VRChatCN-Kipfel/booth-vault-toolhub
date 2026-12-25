@@ -123,6 +123,8 @@ pub struct ImageJson {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct VariationJson {
+    #[serde(deserialize_with = "de_id")]
+    pub id: String,
     pub price: Option<i64>,
     pub downloadable: Option<DownloadableJson>,
 }
@@ -417,6 +419,7 @@ mod tests {
                         }],
                         musics: vec![],
                     }),
+                    ..VariationJson::default()
                 },
                 VariationJson {
                     price: Some(0),
@@ -432,6 +435,7 @@ mod tests {
                             ..DownloadFileJson::default()
                         }],
                     }),
+                    ..VariationJson::default()
                 },
             ],
             ..ItemJson::default()

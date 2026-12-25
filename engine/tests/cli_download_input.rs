@@ -1,12 +1,16 @@
-//! CLI 下载输入预检回归：非法输入必须在联网前以退出码 2 结束，且不落盘、不泄露敏感参数。
+//! CLI 下载输入预检与离线 deeplink 行为回归：非法/越界/付费输入必须在联网前以退出码 2 结束，
+//! 不落盘、不泄露敏感参数；合法但已过期 handoff 在离线 TTL 检查阶段失败且不泄密。
 
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const DEEPLINK: &str = "https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=7654321&X-Amz-Signature=SECRETSIG&X-Amz-Credential=REDACTED";
-const HANDOFF: &str = "booth-library-manager://item-import?dlurl=https%3A%2F%2Fbooth.pm%2Fdownloadables%2F12345678%2Fdeeplink%3FX-Amz-Signature%3DSECRET&item_id=7437723&variation_id=7654321&order_id=ORDER123";
+const BAD_DEEPLINK_MISSING_CLIENT: &str = "https://booth.pm/downloadables/12345678/deeplink?variation_id=7654321&X-Amz-Signature=SECRETSIG&X-Amz-Credential=REDACTED";
+const PAID_HANDOFF: &str = "booth-library-manager://item-import?dlurl=https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Fa.zip%3FX-Amz-Signature%3DSECRETSIG&item_id=7437723&variation_id=7654321&order_id=ORDER123";
+const BAD_HANDOFF_HOST: &str = "booth-library-manager://item-import?dlurl=https%3A%2F%2Fevil.example%2Fa.zip%3FX-Amz-Signature%3DSECRETSIG&item_id=7437723&variation_id=7654321";
+const EXPIRED_HANDOFF: &str = "booth-library-manager://item-import?dlurl=https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Fa.zip%3FX-Amz-Date%3D20200101T000000Z%26X-Amz-Expires%3D180%26X-Amz-Signature%3DSECRETSIG&downloadable_filename=sample.zip&order_id";
+const RECURSIVE_TOOL: &str = "boothvault://deeplink?url=boothvault%3A%2F%2Fdeeplink%3Furl%3Dhttps%253A%252F%252Fbooth.pm%252Fdownloadables%252F12345678%252Fdeeplink%253Fclient%253Dbooth-library-manager%2526X-Amz-Signature%253DSECRETSIG";
 const ITEM: &str = "https://booth.pm/ja/items/7437723";
 
 fn unique_out_dir(tag: &str) -> PathBuf {
@@ -60,7 +64,7 @@ fn assert_out_dir_empty(dir: &PathBuf) {
 }
 
 #[test]
-fn deeplink_fails_before_network_with_json_errors() {
+fn invalid_deeplink_fails_before_network_with_json_errors() {
     let dir = unique_out_dir("deeplink");
     let out = run_booth(&[
         "--json",
@@ -68,7 +72,7 @@ fn deeplink_fails_before_network_with_json_errors() {
         "--out",
         dir.to_str().expect("utf-8 temp path"),
         "--items",
-        DEEPLINK,
+        BAD_DEEPLINK_MISSING_CLIENT,
     ]);
     let (stdout, stderr) = streams(&out);
     assert_eq!(
@@ -79,13 +83,10 @@ fn deeplink_fails_before_network_with_json_errors() {
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("stdout 应是合法 JSON");
     assert_eq!(value["command"], "error");
     let message = value["error"].as_str().expect("error 应为字符串");
-    assert!(
-        message.contains("暂不支持 BOOTH deeplink 下载链接"),
-        "error={message}"
-    );
+    assert!(message.contains("client"), "error={message}");
     let errors = value["errors"].as_array().expect("errors 应为数组");
     assert_eq!(errors.len(), 1, "errors={errors:?}");
-    assert_eq!(errors[0]["kind"], "deeplink_unsupported");
+    assert_eq!(errors[0]["kind"], "invalid_deeplink");
     assert_eq!(
         errors[0]["token"],
         "https://booth.pm/downloadables/12345678/deeplink"
@@ -98,7 +99,7 @@ fn deeplink_fails_before_network_with_json_errors() {
 }
 
 #[test]
-fn mixed_item_and_deeplink_rejects_whole_batch() {
+fn mixed_item_and_bad_deeplink_rejects_whole_batch() {
     let dir = unique_out_dir("mixed");
     let out = run_booth(&[
         "--json",
@@ -108,7 +109,7 @@ fn mixed_item_and_deeplink_rejects_whole_batch() {
         "--items",
         ITEM,
         "--items",
-        DEEPLINK,
+        BAD_DEEPLINK_MISSING_CLIENT,
     ]);
     let (stdout, stderr) = streams(&out);
     assert_eq!(
@@ -120,7 +121,7 @@ fn mixed_item_and_deeplink_rejects_whole_batch() {
     assert_eq!(value["command"], "error");
     let errors = value["errors"].as_array().expect("errors 应为数组");
     assert_eq!(errors.len(), 1, "只应报告 deeplink 错误: {errors:?}");
-    assert_eq!(errors[0]["kind"], "deeplink_unsupported");
+    assert_eq!(errors[0]["kind"], "invalid_deeplink");
     let message = value["error"].as_str().expect("error 应为字符串");
     assert!(
         !message.contains("7437723"),
@@ -133,15 +134,15 @@ fn mixed_item_and_deeplink_rejects_whole_batch() {
 }
 
 #[test]
-fn handoff_in_shop_flag_fails_without_shop_fallback() {
-    let dir = unique_out_dir("handoff");
+fn paid_handoff_in_shop_flag_fails_closed_without_shop_fallback() {
+    let dir = unique_out_dir("paid-handoff");
     let out = run_booth(&[
         "--json",
         "download",
         "--out",
         dir.to_str().expect("utf-8 temp path"),
         "--shop",
-        HANDOFF,
+        PAID_HANDOFF,
     ]);
     let (stdout, stderr) = streams(&out);
     assert_eq!(
@@ -152,13 +153,10 @@ fn handoff_in_shop_flag_fails_without_shop_fallback() {
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("stdout 应是合法 JSON");
     assert_eq!(value["command"], "error");
     let message = value["error"].as_str().expect("error 应为字符串");
-    assert!(
-        message.contains("暂不支持 BOOTH Library Manager 协议链接"),
-        "error={message}"
-    );
+    assert!(message.contains("付费或已购"), "error={message}");
     let errors = value["errors"].as_array().expect("errors 应为数组");
     assert_eq!(errors.len(), 1, "errors={errors:?}");
-    assert_eq!(errors[0]["kind"], "handoff_unsupported");
+    assert_eq!(errors[0]["kind"], "paid_unsupported");
     assert_eq!(errors[0]["token"], "booth-library-manager://item-import");
     let combined = format!("{stdout}{stderr}");
     assert!(
@@ -171,11 +169,11 @@ fn handoff_in_shop_flag_fails_without_shop_fallback() {
 }
 
 #[test]
-fn positional_shop_handoff_reports_on_stderr_without_json() {
-    let dir = unique_out_dir("positional");
+fn bad_host_handoff_and_recursive_tool_scheme_fail_closed() {
+    let dir = unique_out_dir("bad-host");
     let out = run_booth(&[
         "download",
-        HANDOFF,
+        BAD_HANDOFF_HOST,
         "--out",
         dir.to_str().expect("utf-8 temp path"),
     ]);
@@ -185,17 +183,59 @@ fn positional_shop_handoff_reports_on_stderr_without_json() {
         Some(2),
         "stdout={stdout} stderr={stderr}"
     );
-    assert!(
-        stdout.trim().is_empty(),
-        "非 JSON 失败不应写 stdout: {stdout}"
+    assert!(stdout.trim().is_empty(), "stdout={stdout}");
+    assert!(stderr.starts_with("error: "), "stderr={stderr}");
+    assert!(stderr.contains("白名单"), "stderr={stderr}");
+    assert_no_secrets(&format!("{stdout}{stderr}"));
+    assert_out_dir_empty(&dir);
+
+    let out_tool = run_booth(&[
+        "--json",
+        "download",
+        "--out",
+        dir.to_str().expect("utf-8 temp path"),
+        "--items",
+        RECURSIVE_TOOL,
+    ]);
+    let (stdout, stderr) = streams(&out_tool);
+    assert_eq!(
+        out_tool.status.code(),
+        Some(2),
+        "stdout={stdout} stderr={stderr}"
     );
-    assert!(
-        stderr.starts_with("error: "),
-        "stderr 应以 error: 开头: {stderr}"
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("stdout 应是合法 JSON");
+    assert_eq!(value["errors"][0]["kind"], "invalid_deeplink");
+    assert_no_secrets(&format!("{stdout}{stderr}"));
+    assert_out_dir_empty(&dir);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn expired_handoff_passes_preflight_and_reports_expired_without_network() {
+    let dir = unique_out_dir("expired-handoff");
+    let out = run_booth(&[
+        "--json",
+        "download",
+        "--dry-run",
+        "--out",
+        dir.to_str().expect("utf-8 temp path"),
+        "--items",
+        EXPIRED_HANDOFF,
+    ]);
+    let (stdout, stderr) = streams(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stdout={stdout} stderr={stderr}"
     );
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("stdout 应是合法 JSON");
+    assert_eq!(value["command"], "download");
+    assert_eq!(value["done"], 0);
+    let failures = value["failures"].as_array().expect("failures 应为数组");
+    assert_eq!(failures.len(), 1);
     assert!(
-        stderr.contains("暂不支持 BOOTH Library Manager 协议链接"),
-        "stderr={stderr}"
+        failures[0].as_str().unwrap_or("").contains("已过期"),
+        "failures={failures:?}"
     );
     assert_no_secrets(&format!("{stdout}{stderr}"));
     assert_out_dir_empty(&dir);

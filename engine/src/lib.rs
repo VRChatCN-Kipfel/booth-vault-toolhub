@@ -5,6 +5,7 @@ pub mod clean;
 pub mod collections;
 pub mod config;
 pub mod cover;
+pub mod deeplink;
 pub mod download;
 pub mod download_input;
 pub mod evidence;

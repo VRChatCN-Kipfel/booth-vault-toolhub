@@ -121,6 +121,28 @@ pub fn make_session_no_redirect(config: &AppConfig, cookie: Option<&str>) -> Cli
     build_client(config, cookie, false, true)
 }
 
+/// 预签名下载直链专用客户端：不跟随重定向、不设全局总超时、不携带登录 Cookie。
+///
+/// 原因：
+///   - #118 E1-4 实测 `s6.booth.pm` 过期后返回 `301 -> https://booth.pm/downloadables/<id>`，
+///     必须禁止跟随以识别过期并阻止跳向非白名单域；
+///   - 下载链路严禁加 `.timeout()`（避免掐断大文件下载）；
+///   - 预签名 URL 自带签名，无需向 CDN 暴露 BOOTH 会话 Cookie。
+pub(crate) fn make_download_no_redirect(config: &AppConfig) -> Client {
+    let mut builder = Client::builder()
+        .user_agent(UA)
+        .default_headers(default_headers())
+        .redirect(reqwest::redirect::Policy::none());
+    if proxy_disabled(config) {
+        builder = builder.no_proxy();
+    } else if let Some(proxy) = resolve_proxy(config)
+        && let Ok(p) = reqwest::Proxy::all(&proxy)
+    {
+        builder = builder.proxy(p);
+    }
+    builder.build().expect("reqwest download client build")
+}
+
 fn build_client(config: &AppConfig, cookie: Option<&str>, follow: bool, probe: bool) -> Client {
     let mut builder = Client::builder()
         .user_agent(UA)
@@ -524,7 +546,7 @@ fn classify_probe(status: u16, location: &str, has_session: bool) -> (&'static s
 }
 
 /// 响应是否为「被重定向到登录页」——未登录的唯一标志。
-fn is_login_redirect(location: &str) -> bool {
+pub(crate) fn is_login_redirect(location: &str) -> bool {
     location.contains("/users/sign_in")
 }
 

@@ -237,6 +237,7 @@ pub fn download(
     let keep_failed = engine::config::keep_failed_downloads(&config);
     let limit = limit.unwrap_or(0);
     let ids = request.item_ids;
+    let deeplinks = request.deeplinks;
     let shop_id = request.shop;
 
     Ok(spawn_job(&registry, on_event.clone(), move |flag| {
@@ -268,12 +269,13 @@ pub fn download(
                 }
             }
         }
-        let total = ids.len();
+        let total = ids.len() + deeplinks.len();
         let _ = on_event.send(ProgressEvent::TaskStarted { total });
         let mut d = 0usize;
         let mut f = 0usize;
+        let mut processed = 0usize;
         let mut cancelled_now = false;
-        for (processed, item_id) in ids.into_iter().enumerate() {
+        for item_id in ids {
             if cancelled(&flag) {
                 cancelled_now = true;
                 break;
@@ -316,8 +318,61 @@ pub fn download(
                     });
                 }
             }
+            processed += 1;
             let _ = on_event.send(ProgressEvent::Progress {
-                done: processed + 1,
+                done: processed,
+                total,
+            });
+        }
+        let dl_opts = engine::deeplink::DeeplinkDownloadOptions {
+            out_root: &out_root,
+            dry_run,
+            rate_limit,
+            keep_failed,
+        };
+        for dl in deeplinks {
+            if cancelled_now || cancelled(&flag) {
+                cancelled_now = true;
+                break;
+            }
+            if limit > 0 && d >= limit {
+                break;
+            }
+            match engine::deeplink::download_deeplink(
+                &config,
+                cookie.as_deref(),
+                &dl,
+                &dl_opts,
+                icon_fn,
+            ) {
+                Ok(outcome) => {
+                    d += 1;
+                    let msg = if outcome.dry_run {
+                        format!("[dry-run] {}", outcome.filename)
+                    } else if outcome.skipped {
+                        format!("{}（已存在跳过）", outcome.filename)
+                    } else {
+                        outcome.filename
+                    };
+                    let _ = on_event.send(ProgressEvent::ItemDone {
+                        id: outcome.item_id.unwrap_or_else(|| dl.label.clone()),
+                        message: msg,
+                        status: "ok".to_string(),
+                        path: Some(outcome.target_dir.display().to_string()),
+                        price: None,
+                    });
+                }
+                Err(e) => {
+                    f += 1;
+                    let _ = on_event.send(ProgressEvent::ItemError {
+                        id: dl.label.clone(),
+                        message: e.user_message(),
+                    });
+                }
+            }
+            processed += 1;
+            let _ = on_event.send(ProgressEvent::Progress {
+                done: processed,
                 total,
             });
         }
@@ -1471,11 +1526,13 @@ mod tests {
     use super::{expand_directories, preflight_download};
     use std::path::Path;
 
-    const EMPTY_TARGET_ERR: &str = "提供店铺 URL/子域名，或用 items 提供商品链接/ID";
-    const DEEPLINK_URL: &str = "https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=7654321&X-Amz-Signature=REDACTED#frag=REDACTED";
-    const DEEPLINK_ERR: &str = "暂不支持 BOOTH deeplink 下载链接，请改用商品页链接或裸 ID：https://booth.pm/downloadables/12345678/deeplink";
-    const HANDOFF_URL: &str = "booth-library-manager://item-import?dlurl=REDACTED&downloadable_filename=7437723_sample.zip&item_id=7437723&variation_id=7654321";
-    const HANDOFF_ERR: &str = "暂不支持 BOOTH Library Manager 协议链接，请改用商品页链接或裸 ID：booth-library-manager://item-import";
+    const EMPTY_TARGET_ERR: &str = "提供店铺 URL/子域名，或用 items 提供商品链接/ID/deeplink";
+    const VALID_DEEPLINK_URL: &str = "https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=7654321";
+    const VALID_HANDOFF_URL: &str = "booth-library-manager://item-import?dlurl=https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Fsample.zip%3FX-Amz-Date%3D20261224T120000Z%26X-Amz-Expires%3D180%26X-Amz-Signature%3DREDACTED&downloadable_filename=7437723_sample.zip&item_id=7437723&order_id&variation_id=7654321";
+    const VALID_TOOL_URL: &str = "boothvault://deeplink?url=https%3A%2F%2Fbooth.pm%2Fdownloadables%2F12345678%2Fdeeplink%3Fclient%3Dbooth-library-manager%26variation_id%3D7654321";
+    const BAD_DEEPLINK_URL: &str = "https://booth.pm/downloadables/12345678/deeplink?variation_id=7654321&X-Amz-Signature=REDACTED#frag=REDACTED";
+    const PAID_HANDOFF_URL: &str = "booth-library-manager://item-import?dlurl=https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Fsample.zip%3FX-Amz-Signature%3DREDACTED&downloadable_filename=7437723_sample.zip&item_id=7437723&order_id=ORDER123&variation_id=7654321";
+    const BAD_HANDOFF_URL: &str = "booth-library-manager://item-import?dlurl=REDACTED&downloadable_filename=7437723_sample.zip&item_id=7437723&variation_id=7654321";
 
     #[test]
     fn preflight_keeps_items_and_filters_url_query() {
@@ -1489,7 +1546,21 @@ mod tests {
             req.item_ids,
             vec!["7437723".to_string(), "88888".to_string()]
         );
+        assert!(req.deeplinks.is_empty());
         assert_eq!(req.shop.as_deref(), Some("muffin"));
+        assert!(req.errors.is_empty());
+    }
+
+    #[test]
+    fn preflight_accepts_valid_deeplink_handoff_and_tool_scheme() {
+        let req = preflight_download(
+            &[VALID_DEEPLINK_URL.to_string(), VALID_TOOL_URL.to_string()],
+            Some(VALID_HANDOFF_URL),
+        )
+        .expect("valid deeplinks");
+        assert!(req.item_ids.is_empty());
+        assert_eq!(req.shop, None);
+        assert_eq!(req.deeplinks.len(), 3);
         assert!(req.errors.is_empty());
     }
 
@@ -1512,9 +1583,10 @@ mod tests {
     }
 
     #[test]
-    fn preflight_rejects_deeplink_and_redacts_query() {
-        let err = preflight_download(&[DEEPLINK_URL.to_string()], None).unwrap_err();
-        assert_eq!(err, DEEPLINK_ERR);
+    fn preflight_rejects_bad_deeplink_and_redacts_query() {
+        let err = preflight_download(&[BAD_DEEPLINK_URL.to_string()], None).unwrap_err();
+        assert!(err.contains("client"));
+        assert!(err.contains("https://booth.pm/downloadables/12345678/deeplink"));
         assert!(!err.contains("REDACTED"));
         assert!(!err.contains("X-Amz-Signature"));
         assert!(!err.contains("variation_id"));
@@ -1522,20 +1594,27 @@ mod tests {
 
     #[test]
     fn preflight_redacts_userinfo_in_error_token() {
-        let url = "https://user:REDACTED@booth.pm/downloadables/12345678/deeplink?X-Amz-Signature=REDACTED";
+        let url = "https://user:REDACTED@booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&X-Amz-Signature=REDACTED";
         let err = preflight_download(&[url.to_string()], None).unwrap_err();
-        assert_eq!(err, DEEPLINK_ERR);
+        assert!(err.contains("https://booth.pm/downloadables/12345678/deeplink"));
         assert!(!err.contains("REDACTED"));
+        assert!(!err.contains("user"));
     }
 
     #[test]
-    fn preflight_rejects_handoff_shop_without_falling_back_to_crawl() {
-        let err = preflight_download(&[], Some(HANDOFF_URL)).unwrap_err();
-        assert_eq!(err, HANDOFF_ERR);
+    fn preflight_rejects_bad_or_paid_handoff_without_falling_back_to_crawl() {
+        let err = preflight_download(&[], Some(BAD_HANDOFF_URL)).unwrap_err();
+        assert!(err.contains("booth-library-manager://item-import"));
         assert!(!err.contains("dlurl"));
         assert!(!err.contains("REDACTED"));
         assert!(!err.contains("7437723"));
         assert!(!err.contains("variation_id"));
+
+        let paid_err = preflight_download(&[], Some(PAID_HANDOFF_URL)).unwrap_err();
+        assert!(paid_err.contains("付费或已购"));
+        assert!(!paid_err.contains("ORDER123"));
+        assert!(!paid_err.contains("REDACTED"));
+        assert!(!paid_err.contains("7437723"));
     }
 
     #[test]
@@ -1559,21 +1638,23 @@ mod tests {
     }
 
     #[test]
-    fn preflight_rejects_mixed_valid_item_and_deeplink() {
+    fn preflight_rejects_mixed_valid_item_and_bad_deeplink() {
         let items = vec![
             "https://booth.pm/ja/items/7437723".to_string(),
-            DEEPLINK_URL.to_string(),
+            BAD_DEEPLINK_URL.to_string(),
         ];
         let err = preflight_download(&items, Some("https://muffin.booth.pm/")).unwrap_err();
-        assert_eq!(err, DEEPLINK_ERR);
+        assert!(err.contains("client"));
         assert!(!err.contains("7437723"));
     }
 
     #[test]
     fn preflight_joins_multiple_errors() {
-        let items = vec![DEEPLINK_URL.to_string(), HANDOFF_URL.to_string()];
+        let items = vec![BAD_DEEPLINK_URL.to_string(), PAID_HANDOFF_URL.to_string()];
         let err = preflight_download(&items, None).unwrap_err();
-        assert_eq!(err, format!("{DEEPLINK_ERR}；{HANDOFF_ERR}"));
+        assert!(err.contains("；"));
+        assert!(err.contains("client"));
+        assert!(err.contains("付费或已购"));
     }
 
     #[test]

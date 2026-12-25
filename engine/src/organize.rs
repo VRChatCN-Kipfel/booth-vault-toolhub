@@ -871,6 +871,7 @@ mod tests {
                     .collect(),
                 musics: vec![],
             }),
+            ..VariationJson::default()
         }
     }
 

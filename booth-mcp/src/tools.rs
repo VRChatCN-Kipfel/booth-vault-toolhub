@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 struct DownloadParams {
-    /// 散链链接或裸商品 ID（可多个）。
+    /// 散链链接、裸商品 ID 或 BOOTH deeplink（https / boothvault:// / booth-library-manager://，可多个）。
     #[serde(default)]
     items: Vec<String>,
     /// 店铺 URL 或子域名。
@@ -382,9 +382,9 @@ impl BoothServer {
 
 #[tool_router(server_handler)]
 impl BoothServer {
-    /// 下载 BOOTH 免费商品（散链/整店）。
+    /// 下载 BOOTH 免费商品（散链/整店/deeplink 单文件）。
     #[tool(
-        description = "下载 BOOTH 免费商品：接受商品链接/裸 ID 或店铺，按分类归档到本地。免费文件下载需要 --cookie（BOOTH 免费文件也要登录）。"
+        description = "下载 BOOTH 免费商品：接受商品链接/裸 ID、店铺或 BOOTH deeplink（https / boothvault:// / booth-library-manager:// 单文件），按分类归档到本地。常规下载与 https/boothvault deeplink 需 Cookie；付费或已购 deeplink 在核验前 fail-closed。"
     )]
     async fn download(&self, Parameters(params): Parameters<DownloadParams>) -> CallToolResult {
         let config = load_config();
@@ -398,10 +398,8 @@ impl BoothServer {
             Ok(request) => request,
             Err(message) => return tool_error(&message),
         };
-        let client = make_session(
-            &config,
-            engine::config::resolve_cookie(params.cookie.as_deref(), &config).as_deref(),
-        );
+        let cookie = engine::config::resolve_cookie(params.cookie.as_deref(), &config);
+        let client = make_session(&config, cookie.as_deref());
         let rate_limit = config
             .rate_limit_secs
             .unwrap_or_else(default_rate_limit_secs);
@@ -411,6 +409,7 @@ impl BoothServer {
             .unwrap_or_else(|| engine::config::keep_failed_downloads(&config));
 
         let mut ids = request.item_ids;
+        let deeplinks = request.deeplinks;
         let shop_id = request.shop;
 
         let mut done = 0usize;
@@ -444,6 +443,28 @@ impl BoothServer {
                 Ok(true) => done += 1,
                 Ok(false) => {}
                 Err(e) => failures.push(format!("{item_id}: {e}")),
+            }
+        }
+
+        let dl_opts = engine::deeplink::DeeplinkDownloadOptions {
+            out_root: &out_root,
+            dry_run: params.dry_run,
+            rate_limit,
+            keep_failed,
+        };
+        for dl in deeplinks {
+            if params.limit > 0 && done >= params.limit {
+                break;
+            }
+            match engine::deeplink::download_deeplink(
+                &config,
+                cookie.as_deref(),
+                &dl,
+                &dl_opts,
+                icon_fn,
+            ) {
+                Ok(_) => done += 1,
+                Err(e) => failures.push(format!("{}: {}", dl.label, e.user_message())),
             }
         }
 
@@ -1481,24 +1502,43 @@ mod tests {
     }
 
     #[test]
-    fn download_preflight_rejects_bad_inputs_before_session() {
-        let deeplink = "https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=7654321&X-Amz-Signature=SECRET";
-        let err = preflight_download_inputs(&[deeplink.to_string()], None)
-            .expect_err("deeplink 应被拒绝");
-        assert!(err.contains("暂不支持 BOOTH deeplink 下载链接"));
+    fn download_preflight_accepts_valid_deeplinks_and_rejects_bad_inputs() {
+        let valid_dl = "https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=7654321";
+        let req = preflight_download_inputs(&[valid_dl.to_string()], None)
+            .expect("合法 https deeplink 应通过预检");
+        assert!(req.item_ids.is_empty());
+        assert_eq!(req.deeplinks.len(), 1);
+
+        let valid_handoff = "booth-library-manager://item-import?dlurl=https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Fa.zip%3FX-Amz-Expires%3D180%26X-Amz-Signature%3DSECRET&downloadable_filename=a.zip&item_id=7437723&order_id&variation_id=7654321";
+        let req_h = preflight_download_inputs(&[], Some(valid_handoff))
+            .expect("合法 handoff 应通过预检且不当店铺");
+        assert!(req_h.item_ids.is_empty());
+        assert_eq!(req_h.shop, None);
+        assert_eq!(req_h.deeplinks.len(), 1);
+
+        let valid_tool = "boothvault://deeplink?url=https%3A%2F%2Fbooth.pm%2Fdownloadables%2F12345678%2Fdeeplink%3Fclient%3Dbooth-library-manager";
+        let req_t = preflight_download_inputs(&[valid_tool.to_string()], None)
+            .expect("合法 boothvault 应通过预检");
+        assert_eq!(req_t.deeplinks.len(), 1);
+
+        let bad_deeplink = "https://booth.pm/downloadables/12345678/deeplink?variation_id=7654321&X-Amz-Signature=SECRET";
+        let err = preflight_download_inputs(&[bad_deeplink.to_string()], None)
+            .expect_err("缺 client 的 deeplink 应被拒绝");
+        assert!(err.contains("client"));
         assert!(!err.contains("SECRET"));
         assert!(!err.contains("X-Amz-Signature"));
 
-        let handoff = "booth-library-manager://item-import?dlurl=REDACTED&item_id=7437723&variation_id=7654321";
-        let err = preflight_download_inputs(&[], Some(handoff)).expect_err("handoff 应被拒绝");
-        assert!(err.contains("暂不支持 BOOTH Library Manager 协议链接"));
-        assert!(!err.contains("REDACTED"));
-        assert!(!err.contains("dlurl"));
+        let paid_handoff = "booth-library-manager://item-import?dlurl=https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Fa.zip%3FX-Amz-Signature%3DSECRET&item_id=7437723&order_id=ORDER999&variation_id=7654321";
+        let err =
+            preflight_download_inputs(&[], Some(paid_handoff)).expect_err("付费 handoff 应被拒绝");
+        assert!(err.contains("付费或已购"));
+        assert!(!err.contains("SECRET"));
+        assert!(!err.contains("ORDER999"));
         assert!(!err.contains("7437723"));
 
-        let mixed = format!("https://booth.pm/ja/items/7437723 {deeplink}");
-        let err = preflight_download_inputs(&[mixed], None).expect_err("混合输入应整体拒绝");
-        assert!(err.contains("deeplink"));
+        let mixed = format!("https://booth.pm/ja/items/7437723 {bad_deeplink}");
+        let err = preflight_download_inputs(&[mixed], None).expect_err("混合非法输入应整体拒绝");
+        assert!(err.contains("client"));
         assert!(!err.contains("7437723"));
 
         let err =
