@@ -180,6 +180,7 @@ type ProtocolStatus = {
   officialTakeoverEnabled: boolean;
   officialSchemeRegistered: boolean;
   platformNote: string;
+  registryChanged?: boolean | null;
 };
 
 export function SettingsPage() {
@@ -224,7 +225,9 @@ export function SettingsPage() {
         next ? '已开启官方协议接管' : '已关闭官方协议接管',
         next
           ? '已备份原 HKCU 注册表项并将 booth-library-manager:// 指向本工具。'
-          : '已按备份恢复原 HKCU 协议设置。',
+          : updated.registryChanged === false
+            ? '已关闭接管开关。检测到当前 HKCU 协议项已指向其他程序，未改动注册表，原备份已保留。'
+            : '已按备份恢复原 HKCU 协议设置。',
       );
     } catch (e) {
       await error('协议设置失败', String(e));
@@ -251,7 +254,9 @@ export function SettingsPage() {
         next ? '已注册便携版协议' : '已取消便携版协议注册',
         next
           ? '已将当前用户（HKCU）的 booth-vault-toolhub:// 指向本便携版。'
-          : '已恢复或清理当前用户（HKCU）的自建协议项。',
+          : updated.registryChanged === false
+            ? '检测到当前 HKCU 自建协议项已指向其他程序，未改动注册表，原备份已保留。'
+            : '已恢复或清理当前用户（HKCU）的自建协议项。',
       );
     } catch (e) {
       await error('便携版协议操作失败', String(e));

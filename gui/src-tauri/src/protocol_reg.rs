@@ -41,6 +41,8 @@ pub struct SchemeSnapshot {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProtocolBackupStore {
     pub schemes: BTreeMap<String, SchemeSnapshot>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub written_commands: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +65,8 @@ pub struct ProtocolStatus {
     pub official_takeover_enabled: bool,
     pub official_scheme_registered: bool,
     pub platform_note: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registry_changed: Option<bool>,
 }
 
 pub trait RegistryBackend {
@@ -93,14 +97,18 @@ pub fn build_write_spec(exe: &Path) -> SchemeWriteSpec {
     }
 }
 
-pub fn command_matches_exe(cmd: &str, exe: &Path) -> bool {
+pub fn commands_match(a: &str, b: &str) -> bool {
     fn norm(s: &str) -> String {
         s.trim()
             .replace('/', "\\")
             .replace(r"\\?\", "")
             .to_ascii_lowercase()
     }
-    norm(cmd) == norm(&expected_command(exe))
+    norm(a) == norm(b)
+}
+
+pub fn command_matches_exe(cmd: &str, exe: &Path) -> bool {
+    commands_match(cmd, &expected_command(exe))
 }
 
 pub fn load_backup_store(path: &Path) -> Result<ProtocolBackupStore, String> {
@@ -136,41 +144,51 @@ pub fn enable_scheme_with_backup<B: RegistryBackend>(
     if !store.schemes.contains_key(scheme) {
         let snapshot = backend.read_hkcu_scheme(scheme)?;
         store.schemes.insert(scheme.to_string(), snapshot);
-        save_backup_store(backup_path, &store)?;
     }
     let spec = build_write_spec(exe);
+    // 记录本次写入的命令行：便携版挪目录后仍可凭记录值识别归属并精确恢复/清理。
+    store
+        .written_commands
+        .insert(scheme.to_string(), spec.open_command.clone());
+    save_backup_store(backup_path, &store)?;
     backend.write_hkcu_scheme(scheme, &spec)
 }
 
+/// 关闭/取消指定 scheme 的 HKCU 注册。
+/// 返回 `Ok(true)` 表示已按备份恢复或清理 HKCU；返回 `Ok(false)` 表示当前 HKCU 已归属其他程序，
+/// 本次未改动注册表且保留原备份记录。
 pub fn disable_scheme_with_backup<B: RegistryBackend>(
     backend: &B,
     backup_path: &Path,
     scheme: &str,
     exe: &Path,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let mut store = load_backup_store(backup_path)?;
     let backup = store.schemes.get(scheme).cloned();
-    // 仅当当前 HKCU 仍指向本 exe 时才恢复快照或清理：若接管期间被新装/升级的官方 BLM 覆写，
-    // 绝不把旧快照写回覆盖对方的新路径。
+    let recorded_cmd = store.written_commands.get(scheme).map(String::as_str);
+    // 仅当当前 HKCU 仍指向本 exe 或上次写入记录值时才恢复快照或清理；
+    // 若接管期间被新装/升级的其他程序覆写，不动注册表且保留备份记录不丢弃。
     let current = backend.read_hkcu_scheme(scheme)?;
-    let still_ours = current
-        .open_command
-        .as_deref()
-        .is_some_and(|cmd| command_matches_exe(cmd, exe));
-    if still_ours {
-        match backup {
-            Some(snapshot) if snapshot.existed => {
-                backend.restore_hkcu_scheme(scheme, &snapshot)?;
-            }
-            Some(_) | None => {
-                backend.delete_hkcu_scheme_tree(scheme)?;
-            }
+    let still_ours = current.open_command.as_deref().is_some_and(|cmd| {
+        command_matches_exe(cmd, exe) || recorded_cmd.is_some_and(|rec| commands_match(cmd, rec))
+    });
+    if !still_ours {
+        return Ok(false);
+    }
+    match backup {
+        Some(snapshot) if snapshot.existed => {
+            backend.restore_hkcu_scheme(scheme, &snapshot)?;
+        }
+        Some(_) | None => {
+            backend.delete_hkcu_scheme_tree(scheme)?;
         }
     }
-    if store.schemes.remove(scheme).is_some() {
+    let mut changed_store = store.schemes.remove(scheme).is_some();
+    changed_store |= store.written_commands.remove(scheme).is_some();
+    if changed_store {
         save_backup_store(backup_path, &store)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 pub fn is_macos_app_bundle_exe(exe: &Path) -> bool {
@@ -477,12 +495,21 @@ pub fn get_protocol_status() -> ProtocolStatus {
                 .flatten()
                 .is_some_and(|cmd| command_matches_exe(&cmd, e))
         });
+        let recorded_tool_cmd = resolve_backup_path()
+            .ok()
+            .and_then(|p| load_backup_store(&p).ok())
+            .and_then(|s| s.written_commands.get(TOOL_SCHEME).cloned());
         let tool_hkcu = exe.as_ref().is_some_and(|e| {
             backend
                 .read_hkcu_scheme(TOOL_SCHEME)
                 .ok()
                 .and_then(|s| s.open_command)
-                .is_some_and(|cmd| command_matches_exe(&cmd, e))
+                .is_some_and(|cmd| {
+                    command_matches_exe(&cmd, e)
+                        || recorded_tool_cmd
+                            .as_deref()
+                            .is_some_and(|rec| commands_match(&cmd, rec))
+                })
         });
         let official_effective = exe.as_ref().is_some_and(|e| {
             backend
@@ -507,6 +534,7 @@ pub fn get_protocol_status() -> ProtocolStatus {
             official_takeover_enabled,
             official_scheme_registered: official_effective,
             platform_note,
+            registry_changed: None,
         }
     }
 
@@ -526,6 +554,7 @@ pub fn get_protocol_status() -> ProtocolStatus {
             official_takeover_enabled: false,
             official_scheme_registered: false,
             platform_note: "macOS 仅通过打包产物 Info.plist 支持自建协议 booth-vault-toolhub://（请安装到 /Applications；未签名包首次运行需系统放行），不支持运行期动态注册或接管官方协议。".to_string(),
+            registry_changed: None,
         }
     }
 
@@ -544,6 +573,7 @@ pub fn get_protocol_status() -> ProtocolStatus {
             platform_note:
                 "当前版本暂不支持该平台的协议注册与深链路由（仅首期支持 Windows 与 macOS）。"
                     .to_string(),
+            registry_changed: None,
         }
     }
 }
@@ -554,15 +584,18 @@ pub fn set_official_protocol_takeover(enable: bool) -> Result<ProtocolStatus, St
         let backend = win_backend::WinRegistryBackend;
         let exe = current_exe_path()?;
         let backup = resolve_backup_path()?;
-        if enable {
+        let changed = if enable {
             enable_scheme_with_backup(&backend, &backup, OFFICIAL_HANDOFF_SCHEME, &exe)?;
+            true
         } else {
-            disable_scheme_with_backup(&backend, &backup, OFFICIAL_HANDOFF_SCHEME, &exe)?;
-        }
+            disable_scheme_with_backup(&backend, &backup, OFFICIAL_HANDOFF_SCHEME, &exe)?
+        };
         let mut cfg = load_config();
         cfg.allow_official_protocol_takeover = Some(enable);
         save_user_config(&cfg)?;
-        Ok(get_protocol_status())
+        let mut status = get_protocol_status();
+        status.registry_changed = Some(changed);
+        Ok(status)
     }
 
     #[cfg(target_os = "macos")]
@@ -590,12 +623,15 @@ pub fn set_portable_protocol_registration(register: bool) -> Result<ProtocolStat
         let backend = win_backend::WinRegistryBackend;
         let exe = current_exe_path()?;
         let backup = resolve_backup_path()?;
-        if register {
+        let changed = if register {
             enable_scheme_with_backup(&backend, &backup, TOOL_SCHEME, &exe)?;
+            true
         } else {
-            disable_scheme_with_backup(&backend, &backup, TOOL_SCHEME, &exe)?;
-        }
-        Ok(get_protocol_status())
+            disable_scheme_with_backup(&backend, &backup, TOOL_SCHEME, &exe)?
+        };
+        let mut status = get_protocol_status();
+        status.registry_changed = Some(changed);
+        Ok(status)
     }
 
     #[cfg(target_os = "macos")]
@@ -791,7 +827,10 @@ mod tests {
             .unwrap()
             .open_command = Some(blm_cmd.to_string());
 
-        disable_scheme_with_backup(&backend, &backup, OFFICIAL_HANDOFF_SCHEME, our_exe).unwrap();
+        let changed =
+            disable_scheme_with_backup(&backend, &backup, OFFICIAL_HANDOFF_SCHEME, our_exe)
+                .unwrap();
+        assert!(!changed);
         assert_eq!(
             backend
                 .read_hkcu_scheme(OFFICIAL_HANDOFF_SCHEME)
@@ -799,6 +838,13 @@ mod tests {
                 .open_command
                 .as_deref(),
             Some(blm_cmd)
+        );
+        // 未改写注册表时必须保留原备份记录，不静默丢弃。
+        assert!(
+            load_backup_store(&backup)
+                .unwrap()
+                .schemes
+                .contains_key(OFFICIAL_HANDOFF_SCHEME)
         );
         let _ = std::fs::remove_dir_all(backup.parent().unwrap());
     }
@@ -832,7 +878,10 @@ mod tests {
             .unwrap()
             .open_command = Some(new_blm_cmd.to_string());
 
-        disable_scheme_with_backup(&backend, &backup, OFFICIAL_HANDOFF_SCHEME, our_exe).unwrap();
+        let changed =
+            disable_scheme_with_backup(&backend, &backup, OFFICIAL_HANDOFF_SCHEME, our_exe)
+                .unwrap();
+        assert!(!changed);
         assert_eq!(
             backend
                 .read_hkcu_scheme(OFFICIAL_HANDOFF_SCHEME)
@@ -842,11 +891,46 @@ mod tests {
             Some(new_blm_cmd)
         );
         assert!(
-            !load_backup_store(&backup)
+            load_backup_store(&backup)
                 .unwrap()
                 .schemes
                 .contains_key(OFFICIAL_HANDOFF_SCHEME)
         );
+        let _ = std::fs::remove_dir_all(backup.parent().unwrap());
+    }
+
+    #[test]
+    fn portable_moved_to_new_dir_still_restores_or_cleans_via_recorded_command() {
+        let backend = MemoryRegistryBackend::default();
+        let backup = temp_backup_file("portable-moved");
+        let old_portable = Path::new(r"D:\OldPortable\booth-vault-toolhub.exe");
+        let new_portable = Path::new(r"E:\NewPortable\booth-vault-toolhub.exe");
+
+        // 场景 1：原无 HKCU 键，便携版注册后挪目录，新路径下仍可清理指向旧路径的悬空键。
+        enable_scheme_with_backup(&backend, &backup, TOOL_SCHEME, old_portable).unwrap();
+        assert!(disable_scheme_with_backup(&backend, &backup, TOOL_SCHEME, new_portable).unwrap());
+        assert!(!backend.read_hkcu_scheme(TOOL_SCHEME).unwrap().existed);
+        let store = load_backup_store(&backup).unwrap();
+        assert!(!store.schemes.contains_key(TOOL_SCHEME));
+        assert!(!store.written_commands.contains_key(TOOL_SCHEME));
+
+        // 场景 2：原有 NSIS HKCU 键，便携版注册后挪目录，新路径下仍可精确恢复原 NSIS 键。
+        let nsis = SchemeSnapshot {
+            existed: true,
+            root_default: Some("URL:com.boothvault.toolhub protocol".to_string()),
+            url_protocol: Some(String::new()),
+            default_icon_key_existed: true,
+            default_icon: Some(r#""C:\NSIS\booth-vault-toolhub.exe",0"#.to_string()),
+            command_key_existed: true,
+            open_command: Some(r#""C:\NSIS\booth-vault-toolhub.exe" "%1""#.to_string()),
+        };
+        backend
+            .hkcu
+            .borrow_mut()
+            .insert(TOOL_SCHEME.to_string(), nsis.clone());
+        enable_scheme_with_backup(&backend, &backup, TOOL_SCHEME, old_portable).unwrap();
+        assert!(disable_scheme_with_backup(&backend, &backup, TOOL_SCHEME, new_portable).unwrap());
+        assert_eq!(backend.read_hkcu_scheme(TOOL_SCHEME).unwrap(), nsis);
         let _ = std::fs::remove_dir_all(backup.parent().unwrap());
     }
 
