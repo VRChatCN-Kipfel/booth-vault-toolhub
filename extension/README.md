@@ -127,15 +127,60 @@ node extension/scripts/pack.mjs --key /path/to/release-signing-key.pem
 
 # 方式 B：环境变量
 EXTENSION_CRX_KEY_PATH=/path/to/release-signing-key.pem node extension/scripts/pack.mjs
+
+# 方式 C：CI / 发布常用参数（仅覆写输出产物中的 manifest version，不改动仓库源文件）
+node extension/scripts/pack.mjs --key /path/to/release-signing-key.pem --require-key --version 1.2.3 --json
+
+# 方式 D：跳过 .crx 签名，仅产出 chromium-unpacked.zip 与 firefox.xpi（与 --require-key 互斥）
+node extension/scripts/pack.mjs --skip-crx --version 1.2.3 --json
 ```
+
+`pack.mjs` 支持的主要参数：
+
+- `--version <x.y.z>`：校验合法纯数字点分版本号（`^\d+(\.\d+){0,3}$`，每段 `0..65535`，拒绝 `v` 前缀与 `-rc.1` 等后缀），仅写入打包输出（unpacked、ZIP、CRX3、XPI），不修改 `manifest.chromium.json` / `manifest.firefox.json`；未传时保留 manifest 原始版本。
+- `--require-key`：强制要求提供 `--key` 或 `EXTENSION_CRX_KEY_PATH`，缺失时直接非零退出，防止发布误产临时随机 ID 的 `.crx`。
+- `--skip-crx`：跳过 `.crx` 生成，仅产出 `chromium-unpacked.zip` 与 `firefox.xpi`（以及 unpacked 目录）；与 `--require-key` 互斥。
+- `--json`：以规范 JSON 输出 `version`、`extensionId`（`--skip-crx` 时为 `null`）、`ephemeralKey` 及各产物路径。
 
 产物输出到 `extension/dist/`（已被 `extension/.gitignore` 忽略）：
 
 - `extension/dist/chromium-unpacked/`
 - `extension/dist/booth-vault-toolhub-extension-chromium-unpacked.zip`
-- `extension/dist/booth-vault-toolhub-extension-chromium.crx`
+- `extension/dist/booth-vault-toolhub-extension-chromium.crx`（仅未传入 `--skip-crx` 时生成）
 - `extension/dist/firefox-unpacked/`
 - `extension/dist/booth-vault-toolhub-extension-firefox.xpi`
+
+---
+
+## CI / Release 自动打包工作流
+
+- **CI 门控（`.github/workflows/ci.yml` 的 `extension` job）**：在 `encoding` 门控通过后，使用 Node.js 24 在 `extension/` 下运行 `node --test`，并执行 `node extension/scripts/pack.mjs --out "$RUNNER_TEMP/ext-dist" --json` 验证清单安全策略、多语言、ZIP/XPI 与 CRX3 RSA-SHA256 自检。
+- **Release 自动打包（`.github/workflows/release.yml` 的 `extension` job）**：
+  - 仅在上游 CI 成功且为 `push` 触发，或手动 `workflow_dispatch` 时运行；
+  - 若存在 `v*` 发布 tag（或手动输入 tag），自动剥离前导 `v` 与 `-prerelease` 后缀得到纯数字版本作为 `--version` 注入打包产物（日常非 tag push 沿用 manifest 默认版本）；
+  - 当仓库已配置 Secret `EXTENSION_CRX_PRIVATE_KEY` 时：写入临时文件（权限 `600`）并传 `--require-key` 签发固定 Extension ID 的 `.crx`，在 `if: always()` 步骤强制删除临时私钥；
+  - 当未配置 `EXTENSION_CRX_PRIVATE_KEY` 时：输出警告并改用 `--skip-crx`，**绝不向 Release 发布临时随机 ID 的 `.crx`**。
+
+### 维护者配置固定签名私钥（`EXTENSION_CRX_PRIVATE_KEY`）
+
+1. 在安全本地环境生成 RSA-2048 私钥（**严禁将 `.pem` 提交至 git、写入工单或公开分享**）：
+
+```bash
+openssl genrsa -out release-signing-key.pem 2048
+chmod 600 release-signing-key.pem
+```
+
+2. 打开仓库 **Settings → Secrets and variables → Actions → New repository secret**：
+   - Name：`EXTENSION_CRX_PRIVATE_KEY`
+   - Secret：粘贴 `release-signing-key.pem` 完整 PEM 内容（包含 `BEGIN`/`END` 行）。
+3. 离线妥善备份该私钥：丢失或更换私钥会导致 Chromium Extension ID 变更，已有用户的 `HKCU` 白名单与扩展数据将无法延续升级。
+
+### Release 附件清单说明
+
+- `booth-vault-toolhub-extension-chromium-unpacked.zip`：Chromium 开发者模式免注册表加载包（始终产出）。
+- `booth-vault-toolhub-extension-firefox.xpi`：Firefox 扩展包（始终产出；**当前 CI 产出的 `.xpi` 为未签名包，仅限测试/开发通道，Firefox Release 正式版永久安装仍需提交 AMO Unlisted 完成 Mozilla 签名**）。
+- `booth-vault-toolhub-extension-chromium.crx`：固定私钥签名的 Chromium 离线安装包（**仅在已配置 `EXTENSION_CRX_PRIVATE_KEY` 时产出**）。
+- `booth-vault-toolhub-extension-info.txt`：本次产物的版本号、Chromium Extension ID（或未签发说明）及各附件 SHA-256 校验值。
 
 ---
 

@@ -86,6 +86,23 @@ jobs:
         shell: bash
         run: bash .github/scripts/check-tauri-versions.sh Cargo.lock gui/package-lock.json
 
+  extension:
+    needs: [encoding]
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Test extension
+        working-directory: extension
+        run: node --test
+      - name: Verify extension packaging
+        shell: bash
+        run: node extension/scripts/pack.mjs --out "$RUNNER_TEMP/ext-dist" --json
+
   # Windows 主目标：三架构（x64/x86/arm64）全量构建 + 测试 + 上传产物。
   # 产物（booth 三二进制 + tauri bundle + 便携版）供 release 聚合发布。
   windows:

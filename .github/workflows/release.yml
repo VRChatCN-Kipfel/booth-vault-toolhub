@@ -396,6 +396,111 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  extension:
+    if: >-
+      (github.event_name == 'workflow_run'
+        && github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.event == 'push')
+      || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Test extension
+        working-directory: extension
+        run: node --test
+      - name: Resolve extension version
+        id: ext-version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          raw=""
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            raw="$INPUT_TAG"
+          elif [ "$EVENT_NAME" = "workflow_run" ] && [[ "$HEAD_BRANCH" == v* ]]; then
+            raw="$HEAD_BRANCH"
+          fi
+          ver=""
+          if [ -n "$raw" ]; then
+            ver="${raw#v}"
+            ver="${ver%%-*}"
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "raw_ref=$raw" >> "$GITHUB_OUTPUT"
+      - name: Pack extension artifacts
+        shell: bash
+        env:
+          EXTENSION_CRX_PRIVATE_KEY: ${{ secrets.EXTENSION_CRX_PRIVATE_KEY }}
+          EXT_VER: ${{ steps.ext-version.outputs.version }}
+          EXT_RAW_REF: ${{ steps.ext-version.outputs.raw_ref }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$RUNNER_TEMP/ext-dist"
+          KEY_FILE="$RUNNER_TEMP/extension-crx.pem"
+          mkdir -p "$OUT_DIR"
+          if [ -n "$EXTENSION_CRX_PRIVATE_KEY" ]; then
+            umask 077
+            printf '%s\n' "$EXTENSION_CRX_PRIVATE_KEY" > "$KEY_FILE"
+            chmod 600 "$KEY_FILE"
+            args=(--key "$KEY_FILE" --require-key --out "$OUT_DIR" --json)
+            [ -z "$EXT_VER" ] || args+=(--version "$EXT_VER")
+            pack_json=$(node extension/scripts/pack.mjs "${args[@]}")
+            version=$(printf '%s' "$pack_json" | jq -r '.version')
+            ext_id=$(printf '%s' "$pack_json" | jq -r '.extensionId')
+            {
+              echo "BOOTH Vault Toolhub Helper (Unofficial) - Release Artifacts"
+              echo "Version: $version"
+              [ -z "$EXT_RAW_REF" ] || echo "Ref: $EXT_RAW_REF"
+              echo "Chromium Extension ID: $ext_id"
+              echo "CRX Signing: fixed RSA key (EXTENSION_CRX_PRIVATE_KEY)"
+              echo "Firefox XPI Signing: unsigned (AMO Unlisted signing required for Firefox Release)"
+              echo ""
+              echo "SHA-256:"
+              (cd "$OUT_DIR" && sha256sum booth-vault-toolhub-extension-chromium.crx booth-vault-toolhub-extension-chromium-unpacked.zip booth-vault-toolhub-extension-firefox.xpi)
+            } > "$OUT_DIR/booth-vault-toolhub-extension-info.txt"
+          else
+            echo "::warning::未配置固定私钥 EXTENSION_CRX_PRIVATE_KEY，跳过 .crx 签名（绝不发布临时随机 ID 的 .crx），仅打包 chromium-unpacked.zip 与 firefox.xpi。"
+            args=(--skip-crx --out "$OUT_DIR" --json)
+            [ -z "$EXT_VER" ] || args+=(--version "$EXT_VER")
+            pack_json=$(node extension/scripts/pack.mjs "${args[@]}")
+            version=$(printf '%s' "$pack_json" | jq -r '.version')
+            {
+              echo "BOOTH Vault Toolhub Helper (Unofficial) - Release Artifacts"
+              echo "Version: $version"
+              [ -z "$EXT_RAW_REF" ] || echo "Ref: $EXT_RAW_REF"
+              echo "Chromium Extension ID: (not emitted; EXTENSION_CRX_PRIVATE_KEY not configured, .crx skipped)"
+              echo "CRX Signing: skipped (ephemeral-key .crx is never published to Release)"
+              echo "Firefox XPI Signing: unsigned (AMO Unlisted signing required for Firefox Release)"
+              echo ""
+              echo "SHA-256:"
+              (cd "$OUT_DIR" && sha256sum booth-vault-toolhub-extension-chromium-unpacked.zip booth-vault-toolhub-extension-firefox.xpi)
+            } > "$OUT_DIR/booth-vault-toolhub-extension-info.txt"
+          fi
+          cat "$OUT_DIR/booth-vault-toolhub-extension-info.txt"
+      - name: Cleanup CRX signing key
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/extension-crx.pem"
+      - name: Upload extension artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: booth-vault-toolhub-extension
+          path: |
+            ${{ runner.temp }}/ext-dist/*.crx
+            ${{ runner.temp }}/ext-dist/*.zip
+            ${{ runner.temp }}/ext-dist/*.xpi
+            ${{ runner.temp }}/ext-dist/booth-vault-toolhub-extension-info.txt
+          if-no-files-found: error
+          retention-days: 30
+
   # 聚合发布：下载三架构全部产物，统一创建 GitHub Release
   # 注意：tag 推送时上游 CI 的 workflow_run.head_branch 是 **tag 名**（如 v1.0.0），
   # 并非空字符串；旧写法 `head_branch == ''` 恒为假，导致 tag 推送后本 job 永远被跳过、
@@ -403,7 +508,7 @@ jobs:
   # 分支推送（master / dependabot/* 等）不进入本 job。
   # 是否真正创建 Release 仍由下方 should_release（读 version.txt 的 v* 前缀）二次把关。
   release:
-    needs: package
+    needs: [package, extension]
     runs-on: ubuntu-slim
     permissions:
       contents: write
@@ -498,6 +603,26 @@ jobs:
           find binaries -type f -name version.txt -delete
           find binaries -type f | sort
 
+      - name: Download extension artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: booth-vault-toolhub-extension
+          path: extension-dist
+
+      - name: Verify extension artifacts present
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in \
+            extension-dist/booth-vault-toolhub-extension-chromium-unpacked.zip \
+            extension-dist/booth-vault-toolhub-extension-firefox.xpi; do
+            if [ ! -f "$f" ]; then
+              echo "::error::缺少扩展发布附件: $f"
+              exit 1
+            fi
+          done
+          ls -la extension-dist
+
       - name: Create GitHub Release
         if: steps.flags.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v3
@@ -513,3 +638,4 @@ jobs:
             packages/*-full.zip
             packages/*.dmg
             binaries/**/*
+            extension-dist/*

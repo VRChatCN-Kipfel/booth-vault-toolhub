@@ -623,11 +623,49 @@ function writeUnpackedDir(targetDir, manifestText, assetEntries) {
   }
 }
 
+const VERSION_RE = /^\d+(\.\d+){0,3}$/;
+
+export function validateExtensionVersion(version) {
+  if (typeof version !== 'string' || !VERSION_RE.test(version)) {
+    throw new Error(
+      `Invalid extension version "${version}": must match ^\\d+(\\.\\d+){0,3}$ (pure numeric segments)`
+    );
+  }
+  for (const segment of version.split('.')) {
+    const value = Number(segment);
+    if (!Number.isInteger(value) || value < 0 || value > 65535) {
+      throw new Error(
+        `Invalid extension version "${version}": segment "${segment}" must be in range 0..65535`
+      );
+    }
+  }
+  return version;
+}
+
 export function packExtension(options = {}) {
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
   const extensionDir = path.resolve(options.extensionDir || path.resolve(scriptDir, '..'));
   const outDir = assertSafeOutDir(options.outDir || path.join(extensionDir, 'dist'), extensionDir);
   const keyPath = options.keyPath || process.env.EXTENSION_CRX_KEY_PATH || null;
+  const requireKey = Boolean(options.requireKey);
+  const skipCrx = Boolean(options.skipCrx);
+
+  if (requireKey && skipCrx) {
+    throw new Error('Cannot combine --require-key and --skip-crx');
+  }
+
+  const overrideVersion =
+    options.version !== undefined && options.version !== null
+      ? validateExtensionVersion(options.version)
+      : null;
+
+  let privateKeyPem = options.privateKeyPem || null;
+  if (!skipCrx && !privateKeyPem && keyPath) {
+    privateKeyPem = fs.readFileSync(keyPath, 'utf8');
+  }
+  if (requireKey && !privateKeyPem) {
+    throw new Error('Missing required CRX signing key (--key or EXTENSION_CRX_KEY_PATH)');
+  }
 
   const chromiumManifestPath = path.join(extensionDir, 'manifest.chromium.json');
   const firefoxManifestPath = path.join(extensionDir, 'manifest.firefox.json');
@@ -650,6 +688,19 @@ export function packExtension(options = {}) {
     throw new Error(`Locale validation failed: ${localeErrors.join('; ')}`);
   }
 
+  const outputChromiumManifest = overrideVersion
+    ? { ...chromiumManifest, version: overrideVersion }
+    : chromiumManifest;
+  const outputFirefoxManifest = overrideVersion
+    ? { ...firefoxManifest, version: overrideVersion }
+    : firefoxManifest;
+  const outputChromiumManifestText = overrideVersion
+    ? `${JSON.stringify(outputChromiumManifest, null, 2)}\n`
+    : chromiumManifestText;
+  const outputFirefoxManifestText = overrideVersion
+    ? `${JSON.stringify(outputFirefoxManifest, null, 2)}\n`
+    : firefoxManifestText;
+
   const assets = PACKAGED_RELATIVE_FILES.map((relPath) => {
     const fullPath = path.join(extensionDir, relPath);
     if (!fs.existsSync(fullPath)) {
@@ -662,44 +713,51 @@ export function packExtension(options = {}) {
 
   const chromiumUnpackedDir = path.join(outDir, 'chromium-unpacked');
   const firefoxUnpackedDir = path.join(outDir, 'firefox-unpacked');
-  writeUnpackedDir(chromiumUnpackedDir, chromiumManifestText, assets);
-  writeUnpackedDir(firefoxUnpackedDir, firefoxManifestText, assets);
+  writeUnpackedDir(chromiumUnpackedDir, outputChromiumManifestText, assets);
+  writeUnpackedDir(firefoxUnpackedDir, outputFirefoxManifestText, assets);
 
   const chromiumZipBuf = createZipBuffer([
-    { name: 'manifest.json', data: Buffer.from(chromiumManifestText, 'utf8') },
+    { name: 'manifest.json', data: Buffer.from(outputChromiumManifestText, 'utf8') },
     ...assets,
   ]);
   const firefoxXpiBuf = createZipBuffer([
-    { name: 'manifest.json', data: Buffer.from(firefoxManifestText, 'utf8') },
+    { name: 'manifest.json', data: Buffer.from(outputFirefoxManifestText, 'utf8') },
     ...assets,
   ]);
 
-  let privateKeyPem = options.privateKeyPem || null;
-  if (!privateKeyPem && keyPath) {
-    privateKeyPem = fs.readFileSync(keyPath, 'utf8');
-  }
-
-  const crxResult = buildCrx3Buffer(chromiumZipBuf, privateKeyPem);
-  const crxVerification = verifyCrx3Buffer(crxResult.crxBuffer);
+  parseZipEntries(chromiumZipBuf);
   const xpiEntries = parseZipEntries(firefoxXpiBuf);
 
   const chromiumZipPath = path.join(outDir, 'booth-vault-toolhub-extension-chromium-unpacked.zip');
-  const chromiumCrxPath = path.join(outDir, 'booth-vault-toolhub-extension-chromium.crx');
   const firefoxXpiPath = path.join(outDir, 'booth-vault-toolhub-extension-firefox.xpi');
 
   fs.writeFileSync(chromiumZipPath, chromiumZipBuf);
-  fs.writeFileSync(chromiumCrxPath, crxResult.crxBuffer);
   fs.writeFileSync(firefoxXpiPath, firefoxXpiBuf);
 
+  let chromiumCrxPath = null;
+  let extensionId = null;
+  let ephemeralKey = false;
+  let crxVerification = null;
+
+  if (!skipCrx) {
+    const crxResult = buildCrx3Buffer(chromiumZipBuf, privateKeyPem);
+    crxVerification = verifyCrx3Buffer(crxResult.crxBuffer);
+    chromiumCrxPath = path.join(outDir, 'booth-vault-toolhub-extension-chromium.crx');
+    fs.writeFileSync(chromiumCrxPath, crxResult.crxBuffer);
+    extensionId = crxResult.extensionId;
+    ephemeralKey = crxResult.ephemeral;
+  }
+
   return {
+    version: outputChromiumManifest.version,
     outDir,
     chromiumUnpackedDir,
     firefoxUnpackedDir,
     chromiumZipPath,
     chromiumCrxPath,
     firefoxXpiPath,
-    extensionId: crxResult.extensionId,
-    ephemeralKey: crxResult.ephemeral,
+    extensionId,
+    ephemeralKey,
     crxVerification,
     xpiEntriesCount: xpiEntries.size,
   };
@@ -709,12 +767,30 @@ function parseCliArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--key' && i + 1 < argv.length) {
+    if (arg === '--key') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --key');
+      }
       opts.keyPath = argv[i + 1];
       i += 1;
-    } else if (arg === '--out' && i + 1 < argv.length) {
+    } else if (arg === '--out') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --out');
+      }
       opts.outDir = path.resolve(argv[i + 1]);
       i += 1;
+    } else if (arg === '--version') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --version');
+      }
+      opts.version = argv[i + 1];
+      i += 1;
+    } else if (arg === '--require-key') {
+      opts.requireKey = true;
+    } else if (arg === '--skip-crx') {
+      opts.skipCrx = true;
+    } else if (arg === '--json') {
+      opts.json = true;
     } else if (arg === '--help' || arg === '-h') {
       opts.help = true;
     } else {
@@ -731,27 +807,54 @@ if (isDirectRun) {
   const args = parseCliArgs(process.argv.slice(2));
   if (args.help) {
     console.log(
-      'Usage: node extension/scripts/pack.mjs [--key <rsa-2048-private.pem>] [--out <dir>]\n' +
+      'Usage: node extension/scripts/pack.mjs [--key <rsa-2048-private.pem>] [--out <dir>] [--version <x.y.z>] [--require-key | --skip-crx] [--json]\n' +
         'Env:   EXTENSION_CRX_KEY_PATH=<path-to-pem>'
     );
     process.exit(0);
   }
 
   const result = packExtension(args);
-  console.log('Packed BOOTH Vault Toolhub Helper (Unofficial):');
-  console.log(`  Chromium unpacked: ${result.chromiumUnpackedDir}`);
-  console.log(`  Chromium ZIP:      ${result.chromiumZipPath}`);
-  console.log(`  Chromium CRX3:     ${result.chromiumCrxPath}`);
-  console.log(`  Firefox unpacked:  ${result.firefoxUnpackedDir}`);
-  console.log(`  Firefox XPI:       ${result.firefoxXpiPath}`);
-  console.log(`  Chromium Ext ID:   ${result.extensionId}`);
-  console.log(
-    `  CRX3 self-check:   OK (v${result.crxVerification.version}, ${result.crxVerification.zipEntriesCount} ZIP entries, RSA-SHA256 verified)`
-  );
-  console.log(`  XPI self-check:    OK (${result.xpiEntriesCount} ZIP entries)`);
-  if (result.ephemeralKey) {
-    console.warn(
-      'WARNING: 未提供固定私钥（--key 或 EXTENSION_CRX_KEY_PATH），本次使用临时内存密钥签名——仅用于本地测试，勿用于正式发布！'
+  if (args.json) {
+    console.log(
+      JSON.stringify(
+        {
+          version: result.version,
+          extensionId: result.extensionId,
+          ephemeralKey: result.ephemeralKey,
+          outDir: result.outDir,
+          chromiumUnpackedDir: result.chromiumUnpackedDir,
+          firefoxUnpackedDir: result.firefoxUnpackedDir,
+          chromiumZipPath: result.chromiumZipPath,
+          chromiumCrxPath: result.chromiumCrxPath,
+          firefoxXpiPath: result.firefoxXpiPath,
+          crxVerification: result.crxVerification,
+          xpiEntriesCount: result.xpiEntriesCount,
+        },
+        null,
+        2
+      )
     );
+  } else {
+    console.log('Packed BOOTH Vault Toolhub Helper (Unofficial):');
+    console.log(`  Version:           ${result.version}`);
+    console.log(`  Chromium unpacked: ${result.chromiumUnpackedDir}`);
+    console.log(`  Chromium ZIP:      ${result.chromiumZipPath}`);
+    if (result.chromiumCrxPath) {
+      console.log(`  Chromium CRX3:     ${result.chromiumCrxPath}`);
+      console.log(`  Chromium Ext ID:   ${result.extensionId}`);
+      console.log(
+        `  CRX3 self-check:   OK (v${result.crxVerification.version}, ${result.crxVerification.zipEntriesCount} ZIP entries, RSA-SHA256 verified)`
+      );
+    } else {
+      console.log('  Chromium CRX3:     (skipped via --skip-crx)');
+    }
+    console.log(`  Firefox unpacked:  ${result.firefoxUnpackedDir}`);
+    console.log(`  Firefox XPI:       ${result.firefoxXpiPath}`);
+    console.log(`  XPI self-check:    OK (${result.xpiEntriesCount} ZIP entries)`);
+    if (result.ephemeralKey) {
+      console.warn(
+        'WARNING: 未提供固定私钥（--key 或 EXTENSION_CRX_KEY_PATH），本次使用临时内存密钥签名——仅用于本地测试，勿用于正式发布！'
+      );
+    }
   }
 }
