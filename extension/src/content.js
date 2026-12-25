@@ -15,6 +15,85 @@
   const OBSERVER_COALESCE_MS = 60;
   let scheduledTimer = null;
 
+  function sendRuntimeMessage(payload) {
+    const extApi =
+      typeof browser !== 'undefined' && browser && browser.runtime && browser.runtime.sendMessage
+        ? browser
+        : typeof chrome !== 'undefined' && chrome && chrome.runtime && chrome.runtime.sendMessage
+        ? chrome
+        : null;
+    if (!extApi) {
+      return Promise.resolve({ ok: false, result: { status: 'fallback' } });
+    }
+    return new Promise(function (resolve) {
+      try {
+        const maybePromise = extApi.runtime.sendMessage(payload, function (resp) {
+          if (extApi.runtime.lastError) {
+            resolve({ ok: false, result: { status: 'fallback' } });
+            return;
+          }
+          resolve(resp || { ok: false, result: { status: 'fallback' } });
+        });
+        if (maybePromise && typeof maybePromise.then === 'function') {
+          maybePromise.then(
+            function (resp) {
+              resolve(resp || { ok: false, result: { status: 'fallback' } });
+            },
+            function () {
+              resolve({ ok: false, result: { status: 'fallback' } });
+            }
+          );
+        }
+      } catch (_) {
+        resolve({ ok: false, result: { status: 'fallback' } });
+      }
+    });
+  }
+
+  function exchangeAndLaunch(entry) {
+    const url = entry && entry.httpsDeeplink;
+    if (!url) {
+      return Promise.resolve({ status: 'fallback' });
+    }
+    const isMainOrigin =
+      typeof window !== 'undefined' &&
+      window.location &&
+      window.location.hostname === 'booth.pm';
+
+    if (!isMainOrigin) {
+      return sendRuntimeMessage({ type: 'bvt_sw_exchange', url: url }).then(function (resp) {
+        return resp && resp.result ? resp.result : { status: 'fallback' };
+      });
+    }
+
+    return sendRuntimeMessage({ type: 'bvt_arm_exchange', url: url })
+      .then(function () {
+        if (typeof fetch !== 'function') {
+          return null;
+        }
+        return fetch(url, { credentials: 'include', redirect: 'manual' }).catch(function () {
+          // Expected TypeError on custom-scheme 302 redirect; bg.js webRequest captures Location.
+        });
+      })
+      .then(function () {
+        return sendRuntimeMessage({ type: 'bvt_collect_exchange', url: url });
+      })
+      .then(function (collected) {
+        const res = collected && collected.result ? collected.result : { status: 'fallback' };
+        if (res.status === 'handoff' || res.status === 'login_required') {
+          return res;
+        }
+        return sendRuntimeMessage({ type: 'bvt_sw_exchange', url: url }).then(function (swResp) {
+          return swResp && swResp.result ? swResp.result : { status: 'fallback' };
+        });
+      })
+      .catch(function () {
+        return { status: 'fallback' };
+      });
+  }
+
+  const INJECT_OPTIONS = { exchangeAndLaunch: exchangeAndLaunch };
+
   function isOwnNode(node) {
     return Boolean(
       node &&
@@ -53,12 +132,12 @@
     }
     scheduledTimer = setTimeout(function () {
       scheduledTimer = null;
-      core.scanAndInject(document);
+      core.scanAndInject(document, INJECT_OPTIONS);
     }, OBSERVER_COALESCE_MS);
   }
 
   function init() {
-    core.scanAndInject(document);
+    core.scanAndInject(document, INJECT_OPTIONS);
 
     if (typeof MutationObserver !== 'function') {
       return;

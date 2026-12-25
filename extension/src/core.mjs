@@ -3,7 +3,9 @@ import core from './core.js';
 export const {
   SCHEME,
   SCHEME_PREFIX,
+  HANDOFF_PREFIX,
   MAX_SCHEME_URL_LENGTH,
+  MAX_HANDOFF_URL_LENGTH,
   REQUIRED_CLIENT,
   DROPDOWN_SELECTOR,
   ACTION_BAR_ATTR,
@@ -20,6 +22,7 @@ export const {
   parseDropdownItems,
   validateBoothDeeplinkUrl,
   buildSchemeUrl,
+  buildToolHandoffFromLocation,
   parseSchemeUrl,
   extractValidDeeplinks,
   redactDeeplinkForLog,

@@ -10,7 +10,11 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-  "permissions": [],
+  "permissions": ["webRequest"],
+  "host_permissions": ["https://booth.pm/*"],
+  "background": {
+    "scripts": ["src/bg.js"]
+  },
   "content_scripts": [
     {
       "matches": [
