@@ -2,7 +2,7 @@
  * 设置页：主题三选 + 明暗 + 归档根目录 + 代理 + Cookie + 保存。
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import styled from 'styled-components';
 import { open } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
@@ -20,7 +20,7 @@ import { useUpdateStore } from '../store/updateStore';
 import { brandMark } from '../theme/chrome';
 import { APP_ICON_NAMES, APP_ICON_ORDER, APP_ICON_SRC, FONTS, motifSidebarSrc, THEME_HINTS, THEME_NAMES, THEME_ORDER, THEMES } from '../theme/themes';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { error, information } from '../components/Dialog';
+import { confirmation, error, information } from '../components/Dialog';
 
 /** Cookie 获取说明：多行、可读性优先；代码字样等宽突出。 */
 const CookieHelp = styled.div`
@@ -169,6 +169,20 @@ type CookieCheck = {
   has_session: boolean;
 };
 
+type ProtocolStatus = {
+  platform: string;
+  runtimeRegistrationSupported: boolean;
+  isPortable: boolean;
+  toolScheme: string;
+  officialScheme: string;
+  toolSchemeRegistered: boolean;
+  toolSchemeHkcuRegistered: boolean;
+  officialTakeoverEnabled: boolean;
+  officialSchemeRegistered: boolean;
+  platformNote: string;
+  registryChanged?: boolean | null;
+};
+
 export function SettingsPage() {
   const { theme, mode, systemTheme, appIcon, setTheme, setMode, setAppIcon } = useThemeStore();
   const {
@@ -182,6 +196,74 @@ export function SettingsPage() {
   const { checking, info, check } = useUpdateStore();
   const [ck, setCk] = useState<CookieCheck | null>(null);
   const [ckBusy, setCkBusy] = useState(false);
+  const [proto, setProto] = useState<ProtocolStatus | null>(null);
+  const [protoBusy, setProtoBusy] = useState(false);
+
+  useEffect(() => {
+    void invoke<ProtocolStatus>('get_protocol_status')
+      .then(setProto)
+      .catch(() => {
+        // 非 Tauri 环境跳过
+      });
+  }, []);
+
+  async function toggleOfficialTakeover(next: boolean) {
+    if (next) {
+      const ok = await confirmation(
+        '开启官方协议接管',
+        '开启后 BOOTH 页面官方 BLM 按钮将由本工具打开，关闭后恢复原设置。\n\n开启前会备份当前用户（HKCU）原协议键值，是否继续？',
+      );
+      if (!ok) return;
+    }
+    setProtoBusy(true);
+    try {
+      const updated = await invoke<ProtocolStatus>('set_official_protocol_takeover', {
+        enable: next,
+      });
+      setProto(updated);
+      await information(
+        next ? '已开启官方协议接管' : '已关闭官方协议接管',
+        next
+          ? '已备份原 HKCU 注册表项并将 booth-library-manager:// 指向本工具。'
+          : updated.registryChanged === false
+            ? '已关闭接管开关。检测到当前 HKCU 协议项已指向其他程序，未改动注册表，原备份已保留。'
+            : '已按备份恢复原 HKCU 协议设置。',
+      );
+    } catch (e) {
+      await error('协议设置失败', String(e));
+    } finally {
+      setProtoBusy(false);
+    }
+  }
+
+  async function togglePortableToolScheme(next: boolean) {
+    if (next) {
+      const ok = await confirmation(
+        '注册便携版自建协议',
+        '将仅在当前用户（HKCU）注册 booth-vault-toolhub:// 指向当前便携版程序，并备份原值；取消注册时仅清理本便携版写入的项，不影响安装版。是否继续？',
+      );
+      if (!ok) return;
+    }
+    setProtoBusy(true);
+    try {
+      const updated = await invoke<ProtocolStatus>('set_portable_protocol_registration', {
+        register: next,
+      });
+      setProto(updated);
+      await information(
+        next ? '已注册便携版协议' : '已取消便携版协议注册',
+        next
+          ? '已将当前用户（HKCU）的 booth-vault-toolhub:// 指向本便携版。'
+          : updated.registryChanged === false
+            ? '检测到当前 HKCU 自建协议项已指向其他程序，未改动注册表，原备份已保留。'
+            : '已恢复或清理当前用户（HKCU）的自建协议项。',
+      );
+    } catch (e) {
+      await error('便携版协议操作失败', String(e));
+    } finally {
+      setProtoBusy(false);
+    }
+  }
 
   const resolved = resolveMode(mode, systemTheme);
   const pal = THEMES[theme][resolved];
@@ -406,6 +488,53 @@ export function SettingsPage() {
         <Muted>
           均为 0 = 不参与评分（默认）。开启后说明文中命中的检索词参与选优；加分 × 词数不得超过 100。
         </Muted>
+      </Section>
+
+      <Section>
+        <PanelLabel>协议关联与深链</PanelLabel>
+        {proto ? (
+          <>
+            <Muted>{proto.platformNote}</Muted>
+            <Row style={{ marginTop: 'var(--bvt-s2)', flexWrap: 'wrap', gap: 'var(--bvt-s3)' }}>
+              <Muted>
+                自建协议 <code>{proto.toolScheme}://</code>：
+                {proto.runtimeRegistrationSupported
+                  ? proto.toolSchemeRegistered
+                    ? '已关联到当前程序'
+                    : '未关联'
+                  : proto.platform === 'macos'
+                    ? proto.toolSchemeRegistered
+                      ? '由打包产物 Info.plist 提供，未在运行期校验'
+                      : '由打包产物 Info.plist 提供，未在运行期校验（当前非 .app 路径）'
+                    : '当前平台暂不支持'}
+              </Muted>
+              {proto.runtimeRegistrationSupported && proto.isPortable && (
+                <SecondaryButton
+                  disabled={protoBusy}
+                  onClick={() => void togglePortableToolScheme(!proto.toolSchemeHkcuRegistered)}
+                >
+                  {proto.toolSchemeHkcuRegistered
+                    ? '取消便携版协议注册'
+                    : '注册便携版自建协议（HKCU）'}
+                </SecondaryButton>
+              )}
+            </Row>
+            {proto.runtimeRegistrationSupported && (
+              <Row style={{ marginTop: 'var(--bvt-s2)', flexWrap: 'wrap', gap: 'var(--bvt-s3)' }}>
+                <CheckLabel>
+                  <Checkbox
+                    checked={proto.officialTakeoverEnabled}
+                    disabled={protoBusy}
+                    onChange={(e) => void toggleOfficialTakeover(e.target.checked)}
+                  />
+                  接管官方协议 <code>{proto.officialScheme}://</code>（默认关闭，免应用 Cookie）
+                </CheckLabel>
+              </Row>
+            )}
+          </>
+        ) : (
+          <Muted>正在读取协议关联状态…</Muted>
+        )}
       </Section>
 
       <Section>

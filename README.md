@@ -2,7 +2,7 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/VRChatCN-Kipfel/booth-vault-toolhub/ci.yml?branch=master&label=CI)](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/actions)
 [![Release](https://img.shields.io/github/actions/workflow/status/VRChatCN-Kipfel/booth-vault-toolhub/release.yml?branch=master&label=Release%20Workflow)](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/actions)
-[![Rust](https://img.shields.io/badge/Rust-1.88+-orange.svg)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/Rust-1.90+-orange.svg)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
 [![Version](https://img.shields.io/github/v/release/VRChatCN-Kipfel/booth-vault-toolhub?label=Release)](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/releases)
@@ -78,10 +78,29 @@ cargo build --release --workspace
 >
 > MSI/NSIS 安装器均带可选组件页（booth CLI / booth MCP / booth Shell / Add to user PATH，
 > 默认全勾选）：默认把安装目录加入当前用户 PATH（幂等，卸载自动移除）。
-> **主程序每次启动会把自身目录写入用户环境变量 `BOOTHVAULT_TOOLHUB`**（便携版同样生效），
-> agent 定位工具目录优先读该变量（验证路径存在），再回退 PATH / 常规位置。
+> **主程序每次启动会把自身目录写入用户环境变量 `BOOTHVAULT_TOOLHUB`**（便携版同样生效，仅主实例写入），
+> agent 定位工具目录优先读该变量（验证路径存在），再回退 PATH / 常规位置。MSI 与 NSIS 卸载时均按值比对，仅当该变量仍指向当前安装目录时才清理，避免误删便携版路径。
 > macOS：写入 `launchctl setenv` + `~/Library/LaunchAgents/com.boothvault.toolhub.env.plist`，
 > 工具在 `.app/Contents/MacOS/`。
+
+### 协议注册与深链路由
+
+- **支持平台**：首期支持 **Windows + macOS**；**Linux 暂不支持**协议注册与深链路由。
+- **自建协议 `booth-vault-toolhub://`**：
+  - Windows 安装版（MSI 写 `HKLM`，NSIS 写 `HKCU`）由安装程序注册，卸载时自动清理。
+  - Windows 便携版（`portable.txt`）**默认不写协议注册表**；可在「设置 → 协议关联与深链」中手动开启/取消当前用户（`HKCU`）注册，取消时按备份恢复或仅清自身键值，不误删安装版。
+  - macOS 通过打包产物 `Info.plist` 注册自建协议，需安装到 `/Applications`；由于发布构建使用 `--no-sign`，未签名应用首次打开或唤起深链需在系统安全设置中手动放行，且 macOS **不支持运行期动态注册或接管官方协议**。
+- **官方协议 `booth-library-manager://` opt-in 接管（Windows，默认关闭）**：
+  - 默认绝不注册或修改官方协议；仅在 Windows 设置页经用户主动启用并二次确认后写入 `HKCU`，写入前自动备份原 `HKCU` 键值到用户配置目录，关闭时按备份精确恢复。
+- **安全与单实例**：应用采用单实例模式，重复点击链接自动拉起并聚焦已有窗口且短窗口去重；外部 URL 在 Rust 侧由 `engine::deeplink` 统一校验，预签名直链不经 IPC 回传前端，前端仅展示脱敏摘要并待用户确认后下载。
+
+#### 真机手工验收清单
+
+- [ ] Windows MSI / NSIS 安装后校验 `booth-vault-toolhub://` 注册表项与冷启动/运行中唤起聚焦及去重；
+- [ ] Windows 便携版（含 `portable.txt`）确认首次启动不写协议注册表，手动注册/取消 `HKCU` 不影响已安装版；
+- [ ] Windows 官方协议 `booth-library-manager://` 开启前存在旧键值时，开启接管→触发→关闭后原键值完整恢复；
+- [ ] 便携版更新 `BOOTHVAULT_TOOLHUB` 后卸载 MSI / NSIS，确认便携版路径未被误删；同时覆盖 `INSTALLDIR` 含空格/中文路径以及 PowerShell 受限语言模式（CLM）下的卸载清理行为；
+- [ ] macOS 将打包 `.app` 移入 `/Applications` 后完成未签名放行，验证 `booth-vault-toolhub://` 冷启动与运行中唤起。
 
 ### CLI
 

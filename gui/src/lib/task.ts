@@ -16,6 +16,7 @@ export type { ProgressEvt, TaskKind };
 
 const KIND_LABEL: Partial<Record<TaskKind, string>> = {
   download: '批量下载',
+  deeplink: '深链下载',
   organize: '拖拽归档',
   search: '实验检索',
   search_archive: '检索归档',
