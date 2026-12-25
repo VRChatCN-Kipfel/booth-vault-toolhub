@@ -46,14 +46,18 @@ export function LinksPage() {
     setStarting(true);
     try {
       const n = Number(limit);
-      await runTask('download', {
-        items: text.trim() ? [text] : [],
-        shop: shop.trim() || null,
-        out: boothRoot || null,
-        limit: Number.isFinite(n) && n > 0 ? n : null,
-        dryRun,
-        cookie: cookie || null,
-      });
+      await runTask(
+        'download',
+        {
+          items: text.trim() ? [text] : [],
+          shop: shop.trim() || null,
+          out: boothRoot || null,
+          limit: Number.isFinite(n) && n > 0 ? n : null,
+          dryRun,
+          cookie: cookie || null,
+        },
+        { sourceTag: shop.trim() ? '店铺批量' : '批量链接' },
+      );
     } catch (e) {
       setHint(String(e));
     } finally {
@@ -128,7 +132,7 @@ export function LinksPage() {
               <Badge kind={badgeKind(it.status)}>{badgeLabel(it.status)}</Badge>
               <span>{it.id}</span>
               <span className="msg">{it.message}</span>
-              <QueueActions id={it.id} />
+              <QueueActions id={it.id} path={it.path} />
             </ListRow>
           ))}
           {queue.length === 0 && (

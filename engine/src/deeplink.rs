@@ -9,8 +9,9 @@
 //!   - 付费/已购路径在 #118 E1-6 核验前保持 fail-closed（`order_id` 非空、元数据不可得或非确定免费即拒）。
 
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::Url;
@@ -20,7 +21,9 @@ use serde::Serialize;
 use crate::clean::sanitize_filename;
 use crate::config::AppConfig;
 use crate::cover::{COVER_FILENAME, download_cover, looks_html};
-use crate::download::{self, part_path, sleep_rate_limit};
+use crate::download::{
+    self, DownloadError, TransferProgress, part_path, sleep_rate_limit, stream_response_to_part,
+};
 use crate::fetch::{ItemJson, fetch_item, parse_price, thumb_from_json};
 use crate::http::{cf_mitigation, collect_diag_headers};
 use crate::integrity::{PackageHealth, package_health_of};
@@ -38,7 +41,6 @@ pub const DEFAULT_TTL_SECS: u64 = 180;
 pub const TTL_SAFETY_MARGIN_SECS: u64 = 10;
 pub const MAX_EXCHANGE_RETRIES_ON_EXPIRED: usize = 1;
 
-const CHUNK: usize = 1 << 16;
 const MAX_DIAG_BODY_BYTES: usize = 8192;
 
 const RESERVED_WIN_NAMES: &[&str] = &[
@@ -192,6 +194,7 @@ pub enum DeeplinkError {
     Network(String),
     Io(String),
     CorruptDownload(String),
+    Cancelled,
 }
 
 impl DeeplinkError {
@@ -239,6 +242,7 @@ impl DeeplinkError {
             Self::Network(detail) => format!("网络请求失败（请检查网络或代理）：{detail}"),
             Self::Io(detail) => format!("本地文件操作失败：{detail}"),
             Self::CorruptDownload(detail) => detail.clone(),
+            Self::Cancelled => "已取消下载".to_string(),
         }
     }
 }
@@ -943,36 +947,53 @@ pub fn download_deeplink(
     opts: &DeeplinkDownloadOptions<'_>,
     icon_fn: impl Fn(&Path, &Path) -> Result<(), String>,
 ) -> Result<DeeplinkOutcome, DeeplinkError> {
+    let cancel = AtomicBool::new(false);
+    download_deeplink_with_progress(config, cookie, input, opts, icon_fn, &cancel, |_, _| {})
+}
+
+pub fn download_deeplink_with_progress(
+    config: &AppConfig,
+    cookie: Option<&str>,
+    input: &DeeplinkInput,
+    opts: &DeeplinkDownloadOptions<'_>,
+    icon_fn: impl Fn(&Path, &Path) -> Result<(), String>,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(&str, TransferProgress),
+) -> Result<DeeplinkOutcome, DeeplinkError> {
     let exchange_client = make_session_no_redirect(config, cookie);
     let dl_client = make_download_no_redirect(config);
     let meta_client = make_session(config, cookie);
-    download_deeplink_with(
+    download_deeplink_with_inner(
         input,
         opts,
         |link| exchange_deeplink(&exchange_client, link),
-        |dlurl, dest, can_retry| {
-            download_presigned_at(
+        |dlurl, dest, filename, can_retry| {
+            download_presigned_at_with(
                 &dl_client,
                 dlurl.expose(),
                 dest,
                 opts.keep_failed,
                 can_retry,
+                cancel,
+                &mut |p| on_progress(filename, p),
             )
         },
         |item_id| fetch_item(&meta_client, item_id),
         |thumb, folder| download_cover(&meta_client, thumb, folder).map(|_| ()),
         icon_fn,
         SystemTime::now,
+        cancel,
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn download_deeplink_with<FEx, FDl, FMeta, FCover, FIcon, FNow>(
     input: &DeeplinkInput,
     opts: &DeeplinkDownloadOptions<'_>,
-    mut exchange_fn: FEx,
+    exchange_fn: FEx,
     mut download_fn: FDl,
-    mut fetch_meta_fn: FMeta,
+    fetch_meta_fn: FMeta,
     cover_fn: FCover,
     icon_fn: FIcon,
     now_fn: FNow,
@@ -985,6 +1006,43 @@ where
     FIcon: Fn(&Path, &Path) -> Result<(), String>,
     FNow: Fn() -> SystemTime,
 {
+    let cancel = AtomicBool::new(false);
+    download_deeplink_with_inner(
+        input,
+        opts,
+        exchange_fn,
+        |dlurl, dest, _filename, can_retry| download_fn(dlurl, dest, can_retry),
+        fetch_meta_fn,
+        cover_fn,
+        icon_fn,
+        now_fn,
+        &cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn download_deeplink_with_inner<FEx, FDl, FMeta, FCover, FIcon, FNow>(
+    input: &DeeplinkInput,
+    opts: &DeeplinkDownloadOptions<'_>,
+    mut exchange_fn: FEx,
+    mut download_fn: FDl,
+    mut fetch_meta_fn: FMeta,
+    cover_fn: FCover,
+    icon_fn: FIcon,
+    now_fn: FNow,
+    cancel: &AtomicBool,
+) -> Result<DeeplinkOutcome, DeeplinkError>
+where
+    FEx: FnMut(&HttpsDeeplink) -> Result<ExchangeOutcome, DeeplinkError>,
+    FDl: FnMut(&SecretUrl, &Path, &str, bool) -> Result<(), DeeplinkError>,
+    FMeta: FnMut(&str) -> Result<ItemJson, String>,
+    FCover: Fn(&str, &Path) -> Result<(), String>,
+    FIcon: Fn(&Path, &Path) -> Result<(), String>,
+    FNow: Fn() -> SystemTime,
+{
+    if cancel.load(Ordering::Acquire) {
+        return Err(DeeplinkError::Cancelled);
+    }
     let can_reexchange = matches!(input.target, DeeplinkTarget::Https(_));
 
     if let DeeplinkTarget::Handoff(payload) = &input.target {
@@ -999,6 +1057,9 @@ where
         DeeplinkTarget::Handoff(payload) => payload.clone(),
     };
 
+    if cancel.load(Ordering::Acquire) {
+        return Err(DeeplinkError::Cancelled);
+    }
     // ADR-0001 D3/D7/SI-9：元数据缺失或不可得时默认拒绝，不得跳过付费守卫降级落盘。
     let Some(item_id) = resolved.item_id.clone() else {
         return Err(DeeplinkError::MetadataMissing);
@@ -1023,6 +1084,9 @@ where
         });
     }
 
+    if cancel.load(Ordering::Acquire) {
+        return Err(DeeplinkError::Cancelled);
+    }
     std::fs::create_dir_all(&target_dir)
         .map_err(|e| DeeplinkError::Io(format!("创建目录失败 {}: {e}", target_dir.display())))?;
     write_booth_txt(&target_dir, &item);
@@ -1038,6 +1102,9 @@ where
         true
     } else {
         loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err(DeeplinkError::Cancelled);
+            }
             let now = now_fn();
             if TtlBudget::from_dlurl(&resolved.dlurl, now).is_expired(now) {
                 if retries < max_retries
@@ -1052,8 +1119,9 @@ where
             }
 
             let can_retry_after = retries < max_retries;
-            match download_fn(&resolved.dlurl, &dest_file, can_retry_after) {
+            match download_fn(&resolved.dlurl, &dest_file, &filename, can_retry_after) {
                 Ok(()) => break,
+                Err(DeeplinkError::Cancelled) => return Err(DeeplinkError::Cancelled),
                 Err(DeeplinkError::Expired { .. }) if can_retry_after => {
                     if let DeeplinkTarget::Https(link) = &input.target {
                         retries += 1;
@@ -1072,6 +1140,9 @@ where
         false
     };
 
+    if cancel.load(Ordering::Acquire) {
+        return Err(DeeplinkError::Cancelled);
+    }
     let thumb = thumb_from_json(&item);
     let cover = target_dir.join(COVER_FILENAME);
     if !thumb.is_empty() && !cover.exists() {
@@ -1081,7 +1152,7 @@ where
         let _ = icon_fn(&cover, &target_dir);
     }
 
-    if !skipped {
+    if !skipped && !cancel.load(Ordering::Acquire) {
         sleep_rate_limit(opts.rate_limit);
     }
 
@@ -1137,6 +1208,7 @@ fn resolve_filename(payload: &HandoffPayload) -> String {
     }
 }
 
+#[cfg(test)]
 fn download_presigned_at(
     client_no_redirect: &Client,
     request_url: &str,
@@ -1144,6 +1216,31 @@ fn download_presigned_at(
     keep_failed: bool,
     can_retry: bool,
 ) -> Result<(), DeeplinkError> {
+    let cancel = AtomicBool::new(false);
+    let mut noop = |_| {};
+    download_presigned_at_with(
+        client_no_redirect,
+        request_url,
+        dest,
+        keep_failed,
+        can_retry,
+        &cancel,
+        &mut noop,
+    )
+}
+
+fn download_presigned_at_with(
+    client_no_redirect: &Client,
+    request_url: &str,
+    dest: &Path,
+    keep_failed: bool,
+    can_retry: bool,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(TransferProgress),
+) -> Result<(), DeeplinkError> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(DeeplinkError::Cancelled);
+    }
     let tmp = part_path(dest);
     let mut resp = client_no_redirect
         .get(request_url)
@@ -1168,10 +1265,21 @@ fn download_presigned_at(
         return classify_download_status(status, location.as_deref(), &diag, &body, can_retry);
     }
 
-    if let Err(e) = write_streamed(&mut resp, &tmp) {
-        return Err(DeeplinkError::Io(download::fail(&tmp, keep_failed, e)));
+    match stream_response_to_part(&mut resp, &tmp, Some(cancel), Some(on_progress)) {
+        Ok(()) => {}
+        Err(DownloadError::Cancelled) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(DeeplinkError::Cancelled);
+        }
+        Err(DownloadError::Failed(e)) => {
+            return Err(DeeplinkError::Io(download::fail(&tmp, keep_failed, e)));
+        }
     }
 
+    if cancel.load(Ordering::Acquire) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(DeeplinkError::Cancelled);
+    }
     let mut head = [0u8; 256];
     let head_len = std::fs::File::open(&tmp)
         .ok()
@@ -1193,6 +1301,10 @@ fn download_presigned_at(
         )));
     }
 
+    if cancel.load(Ordering::Acquire) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(DeeplinkError::Cancelled);
+    }
     if let Err(e) = std::fs::rename(&tmp, dest) {
         return Err(DeeplinkError::Io(download::fail(
             &tmp,
@@ -1200,23 +1312,6 @@ fn download_presigned_at(
             format!("落盘失败 {}: {e}", dest.display()),
         )));
     }
-    Ok(())
-}
-
-fn write_streamed(resp: &mut Response, tmp: &Path) -> Result<(), String> {
-    let mut fh =
-        std::fs::File::create(tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
-    let mut buf = [0u8; CHUNK];
-    loop {
-        let n = resp
-            .read(&mut buf)
-            .map_err(|e| format!("stream read: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        fh.write_all(&buf[..n]).map_err(|e| format!("write: {e}"))?;
-    }
-    fh.flush().map_err(|e| format!("flush: {e}"))?;
     Ok(())
 }
 
@@ -2279,6 +2374,58 @@ mod tests {
         .unwrap_err();
         assert!(!exchange_called);
         assert_eq!(err, DeeplinkError::Expired { can_retry: false });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_deeplink_with_progress_cancels_and_cleans_part() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let total_len: usize = 512 * 1024;
+        std::thread::spawn(move || {
+            let Ok((mut s, _)) = listener.accept() else {
+                return;
+            };
+            let mut req = [0u8; 2048];
+            let _ = s.read(&mut req);
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\n\
+                 Content-Length: {total_len}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = s.write_all(hdr.as_bytes());
+            let chunk = vec![0x33u8; 64 * 1024];
+            for _ in 0..8 {
+                if s.write_all(&chunk).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        });
+        let dir = tmpdir("dl_cancel_mid");
+        let dest = dir.join("item.zip");
+        let dl_client = make_download_no_redirect(&AppConfig::default());
+        let cancel = AtomicBool::new(false);
+        let mut seen = 0usize;
+        let err = download_presigned_at_with(
+            &dl_client,
+            &format!("http://127.0.0.1:{port}/item.zip?X-Amz-Signature=TOPSECRET"),
+            &dest,
+            true,
+            false,
+            &cancel,
+            &mut |p| {
+                seen += 1;
+                if p.downloaded > 0 {
+                    cancel.store(true, Ordering::Release);
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, DeeplinkError::Cancelled);
+        assert!(!err.user_message().contains("TOPSECRET"));
+        assert!(seen >= 2);
+        assert!(!dest.exists());
+        assert!(!part_path(&dest).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

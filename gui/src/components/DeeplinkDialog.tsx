@@ -140,8 +140,13 @@ export function DeeplinkDialog() {
   useEffect(() => {
     if (!latestDeeplink) return;
     const { id, task } = latestDeeplink;
-    if (task.status !== 'done' || reportedTaskRef.current === id) return;
+    if (task.status !== 'done' && task.status !== 'cancelled') return;
+    if (reportedTaskRef.current === id) return;
     reportedTaskRef.current = id;
+    if (task.status === 'cancelled') {
+      setStatus('已取消深链下载');
+      return;
+    }
     const errs = failedItems(task);
     if (errs.length > 0) {
       setStatus(`深链下载失败：${errs[0].message}`);
@@ -185,6 +190,12 @@ export function DeeplinkDialog() {
 
   async function onConfirm() {
     setBusy(true);
+    const sourceTag =
+      summary.kind === 'official_handoff'
+        ? '官方协议 · 免 Cookie'
+        : !summary.requiresCookie && summary.kind === 'tool_scheme'
+          ? '深链 · 免 Cookie'
+          : '深链';
     try {
       await runTask(
         'confirm_deeplink_download',
@@ -197,9 +208,15 @@ export function DeeplinkDialog() {
         {
           kind: 'deeplink',
           label: `深链下载 · ${summary.filename || summary.downloadableId || summary.itemId || '文件'}`,
+          sourceTag,
+          meta: {
+            itemId: summary.itemId ?? undefined,
+            filename: summary.filename ?? undefined,
+          },
         },
       );
       setStatus(`已开始深链下载：${summary.label}`);
+      useUiStore.getState().goTo('downloads');
       shift();
     } catch (e) {
       const msg = String(e);
@@ -249,7 +266,9 @@ export function DeeplinkDialog() {
         <Note>
           {summary.requiresCookie
             ? '将使用本地配置的 BOOTH Cookie 兑换预签名直链并归档到当前库目录。'
-            : '将使用官方协议传入的预签名直链直接下载（免应用 Cookie；若已过期请回浏览器重按）。'}
+            : summary.kind === 'official_handoff'
+              ? '将使用官方协议传入的预签名直链直接下载（免应用 Cookie；若已过期请回浏览器重按）。'
+              : '将使用浏览器扩展兑换的预签名直链直接下载（免应用 Cookie；若已过期请回浏览器重按）。'}
           {queue.length > 1 ? `\n另有 ${queue.length - 1} 条待确认请求。` : ''}
         </Note>
         <Buttons>

@@ -2,14 +2,16 @@
  * 应用根组件：主题注入 + 布局 + 页面导航。
  */
 
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import styled, { ThemeProvider } from 'styled-components';
 import { useThemeStore, resolveMode } from './store/themeStore';
 import { useAppConfigStore } from './store/appConfigStore';
 import { useUpdateStore } from './store/updateStore';
 import { useUiStore } from './store/uiStore';
 import { useSystemTheme } from './hooks/useSystemTheme';
-import { Link2, MousePointerSquareDashed, Search, Archive, ClipboardCheck, Settings2 } from 'lucide-react';
+import {
+  Link2, Download, MousePointerSquareDashed, Search, Archive, ClipboardCheck, Settings2,
+} from 'lucide-react';
 import { applyAppIcon } from './theme/appIcon';
 import { THEMES } from './theme/themes';
 import { GlobalStyle, paletteToVars } from './theme/global';
@@ -18,9 +20,10 @@ import { Titlebar } from './components/Titlebar';
 import { StatusBar } from './components/StatusBar';
 import { confirmation, DialogHost, isDialogOpen } from './components/Dialog';
 import { DeeplinkDialog } from './components/DeeplinkDialog';
-import { useTaskStore } from './store/taskStore';
+import { isDownloadKind, useTaskStore } from './store/taskStore';
 import { cancelTask } from './lib/task';
 import { LinksPage } from './pages/LinksPage';
+import { DownloadsPage } from './pages/DownloadsPage';
 import { DragDropPage } from './pages/DragDropPage';
 import { SearchPage } from './pages/SearchPage';
 import { AuditPage } from './pages/AuditPage';
@@ -29,6 +32,7 @@ import { SettingsPage } from './pages/SettingsPage';
 
 const NAV_ITEMS: NavItemDef[] = [
   { key: 'links', label: '批量链接', icon: Link2 },
+  { key: 'downloads', label: '下载管理', icon: Download },
   { key: 'drag', label: '拖拽分类', icon: MousePointerSquareDashed },
   { key: 'search', label: '实验检索', icon: Search },
   { key: 'library', label: '库存', icon: Archive },
@@ -103,6 +107,20 @@ function App() {
   const checkUpdate = useUpdateStore((s) => s.check);
   const pendingPage = useUiStore((s) => s.pendingPage);
   const consumePage = useUiStore((s) => s.consumePage);
+  const activeDownloadCount = useTaskStore((s) => {
+    let n = 0;
+    for (const t of Object.values(s.tasks)) {
+      if (isDownloadKind(t.kind) && t.status === 'running') n += 1;
+    }
+    return n;
+  });
+  const navItems = useMemo(
+    () =>
+      NAV_ITEMS.map((it) =>
+        it.key === 'downloads' ? { ...it, badge: activeDownloadCount } : it,
+      ),
+    [activeDownloadCount],
+  );
   const [page, setPage] = useState('links');
   const sysTheme = useSystemTheme();
 
@@ -126,7 +144,7 @@ function App() {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.target instanceof Element && e.target.closest('[role=dialog]')) return;
       if (isEditableTarget(e.target)) return;
-      if ((e.metaKey || e.ctrlKey) && e.key >= '1' && e.key <= '6') {
+      if ((e.metaKey || e.ctrlKey) && e.key >= '1' && e.key <= String(NAV_ITEMS.length)) {
         const item = NAV_ITEMS[Number(e.key) - 1];
         if (!item) return;
         e.preventDefault();
@@ -181,11 +199,12 @@ function App() {
       <div style={ROOT_STYLE}>
         <Titlebar />
         <div style={BODY_STYLE}>
-          <Sidebar items={NAV_ITEMS} active={page} onNavigate={setPage} />
+          <Sidebar items={navItems} active={page} onNavigate={setPage} />
           <ContentWrap>
             <Content>
               <PageWrap key={page}>
                 {page === 'links' && <LinksPage />}
+                {page === 'downloads' && <DownloadsPage />}
                 {page === 'drag' && <DragDropPage />}
                 {page === 'search' && <SearchPage />}
                 {page === 'library' && <LibraryPage />}
