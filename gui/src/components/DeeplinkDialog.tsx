@@ -106,30 +106,30 @@ export function DeeplinkDialog() {
     let cancelled = false;
     let unlisten: (() => void) | null = null;
 
-    void listen<DeeplinkNotice>('deeplink://notice', (evt) => {
-      if (!cancelled && evt.payload) {
-        enqueue([evt.payload]);
-      }
-    }).then((fn) => {
-      if (cancelled) {
-        fn();
-      } else {
+    const setup = async () => {
+      try {
+        const fn = await listen<DeeplinkNotice>('deeplink://notice', (evt) => {
+          if (!cancelled && evt.payload) {
+            enqueue([evt.payload]);
+          }
+        });
+        if (cancelled) {
+          fn();
+          return;
+        }
         unlisten = fn;
-      }
-    });
-
-    if (!coldStartDrained) {
-      coldStartDrained = true;
-      void invoke<DeeplinkNotice[]>('take_pending_deeplinks')
-        .then((items) => {
+        if (!coldStartDrained) {
+          coldStartDrained = true;
+          const items = await invoke<DeeplinkNotice[]>('take_pending_deeplinks');
           if (Array.isArray(items) && items.length > 0) {
             enqueue(items);
           }
-        })
-        .catch(() => {
-          coldStartDrained = false;
-        });
-    }
+        }
+      } catch {
+        coldStartDrained = false;
+      }
+    };
+    void setup();
 
     return () => {
       cancelled = true;

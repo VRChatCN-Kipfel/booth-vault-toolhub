@@ -9,10 +9,13 @@
 //!   - 非 Windows 平台优雅返回不支持与清晰说明（macOS 仅通过打包 `Info.plist` 注册自建协议）。
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(windows, test))]
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(windows)]
 use engine::config::{
     allow_official_protocol_takeover, load_config, protocol_backup_path, save_user_config,
 };
@@ -147,17 +150,19 @@ pub fn disable_scheme_with_backup<B: RegistryBackend>(
 ) -> Result<(), String> {
     let mut store = load_backup_store(backup_path)?;
     let backup = store.schemes.get(scheme).cloned();
-    match backup {
-        Some(snapshot) if snapshot.existed => {
-            backend.restore_hkcu_scheme(scheme, &snapshot)?;
-        }
-        Some(_) | None => {
-            let current = backend.read_hkcu_scheme(scheme)?;
-            if current
-                .open_command
-                .as_deref()
-                .is_some_and(|cmd| command_matches_exe(cmd, exe))
-            {
+    // 仅当当前 HKCU 仍指向本 exe 时才恢复快照或清理：若接管期间被新装/升级的官方 BLM 覆写，
+    // 绝不把旧快照写回覆盖对方的新路径。
+    let current = backend.read_hkcu_scheme(scheme)?;
+    let still_ours = current
+        .open_command
+        .as_deref()
+        .is_some_and(|cmd| command_matches_exe(cmd, exe));
+    if still_ours {
+        match backup {
+            Some(snapshot) if snapshot.existed => {
+                backend.restore_hkcu_scheme(scheme, &snapshot)?;
+            }
+            Some(_) | None => {
                 backend.delete_hkcu_scheme_tree(scheme)?;
             }
         }
@@ -166,6 +171,26 @@ pub fn disable_scheme_with_backup<B: RegistryBackend>(
         save_backup_store(backup_path, &store)?;
     }
     Ok(())
+}
+
+pub fn is_macos_app_bundle_exe(exe: &Path) -> bool {
+    let Some(macos_dir) = exe.parent() else {
+        return false;
+    };
+    if macos_dir.file_name().and_then(|s| s.to_str()) != Some("MacOS") {
+        return false;
+    }
+    let Some(contents_dir) = macos_dir.parent() else {
+        return false;
+    };
+    if contents_dir.file_name().and_then(|s| s.to_str()) != Some("Contents") {
+        return false;
+    }
+    contents_dir
+        .parent()
+        .and_then(|app_dir| app_dir.file_name())
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| name.ends_with(".app"))
 }
 
 #[cfg(windows)]
@@ -426,21 +451,23 @@ mod win_backend {
     }
 }
 
+#[cfg(windows)]
 fn current_exe_path() -> Result<PathBuf, String> {
     std::env::current_exe().map_err(|e| format!("无法获取当前可执行文件路径: {e}"))
 }
 
+#[cfg(windows)]
 fn resolve_backup_path() -> Result<PathBuf, String> {
     protocol_backup_path().ok_or_else(|| "无法定位用户配置目录以保存协议备份".to_string())
 }
 
 pub fn get_protocol_status() -> ProtocolStatus {
-    let cfg = load_config();
-    let official_takeover_enabled = allow_official_protocol_takeover(&cfg);
     let is_portable = portable::is_portable();
 
     #[cfg(windows)]
     {
+        let cfg = load_config();
+        let official_takeover_enabled = allow_official_protocol_takeover(&cfg);
         let backend = win_backend::WinRegistryBackend;
         let exe = current_exe_path().ok();
         let tool_effective = exe.as_ref().is_some_and(|e| {
@@ -485,13 +512,16 @@ pub fn get_protocol_status() -> ProtocolStatus {
 
     #[cfg(target_os = "macos")]
     {
+        let in_app_bundle = std::env::current_exe()
+            .ok()
+            .is_some_and(|p| is_macos_app_bundle_exe(&p));
         ProtocolStatus {
             platform: "macos".to_string(),
             runtime_registration_supported: false,
             is_portable,
             tool_scheme: TOOL_SCHEME.to_string(),
             official_scheme: OFFICIAL_HANDOFF_SCHEME.to_string(),
-            tool_scheme_registered: true,
+            tool_scheme_registered: in_app_bundle,
             tool_scheme_hkcu_registered: false,
             official_takeover_enabled: false,
             official_scheme_registered: false,
@@ -771,6 +801,66 @@ mod tests {
             Some(blm_cmd)
         );
         let _ = std::fs::remove_dir_all(backup.parent().unwrap());
+    }
+
+    #[test]
+    fn disable_does_not_overwrite_reinstalled_blm_even_when_backup_existed() {
+        let backend = MemoryRegistryBackend::default();
+        let old_blm = SchemeSnapshot {
+            existed: true,
+            root_default: Some("URL:BOOTH Library Manager".to_string()),
+            url_protocol: Some(String::new()),
+            default_icon_key_existed: true,
+            default_icon: Some(r#""C:\OldBLM\blm.exe",0"#.to_string()),
+            command_key_existed: true,
+            open_command: Some(r#""C:\OldBLM\blm.exe" "%1""#.to_string()),
+        };
+        backend
+            .hkcu
+            .borrow_mut()
+            .insert(OFFICIAL_HANDOFF_SCHEME.to_string(), old_blm);
+
+        let backup = temp_backup_file("reinstalled-blm-safe");
+        let our_exe = Path::new(r"C:\Tools\booth-vault-toolhub.exe");
+        enable_scheme_with_backup(&backend, &backup, OFFICIAL_HANDOFF_SCHEME, our_exe).unwrap();
+
+        let new_blm_cmd = r#""C:\Program Files\NewBLM\blm.exe" "%1""#;
+        backend
+            .hkcu
+            .borrow_mut()
+            .get_mut(OFFICIAL_HANDOFF_SCHEME)
+            .unwrap()
+            .open_command = Some(new_blm_cmd.to_string());
+
+        disable_scheme_with_backup(&backend, &backup, OFFICIAL_HANDOFF_SCHEME, our_exe).unwrap();
+        assert_eq!(
+            backend
+                .read_hkcu_scheme(OFFICIAL_HANDOFF_SCHEME)
+                .unwrap()
+                .open_command
+                .as_deref(),
+            Some(new_blm_cmd)
+        );
+        assert!(
+            !load_backup_store(&backup)
+                .unwrap()
+                .schemes
+                .contains_key(OFFICIAL_HANDOFF_SCHEME)
+        );
+        let _ = std::fs::remove_dir_all(backup.parent().unwrap());
+    }
+
+    #[test]
+    fn macos_app_bundle_exe_detection() {
+        assert!(is_macos_app_bundle_exe(Path::new(
+            "/Applications/booth-vault-toolhub.app/Contents/MacOS/booth-vault-toolhub"
+        )));
+        assert!(!is_macos_app_bundle_exe(Path::new(
+            "/Users/dev/repo/target/debug/booth-vault-toolhub"
+        )));
+        assert!(!is_macos_app_bundle_exe(Path::new(
+            "/Applications/booth-vault-toolhub/Contents/MacOS/booth-vault-toolhub"
+        )));
     }
 
     #[test]

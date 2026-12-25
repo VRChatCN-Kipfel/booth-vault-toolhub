@@ -493,7 +493,15 @@ export function SettingsPage() {
             <Row style={{ marginTop: 'var(--bvt-s2)', flexWrap: 'wrap', gap: 'var(--bvt-s3)' }}>
               <Muted>
                 自建协议 <code>{proto.toolScheme}://</code>：
-                {proto.toolSchemeRegistered ? '已关联到当前程序' : '未关联'}
+                {proto.runtimeRegistrationSupported
+                  ? proto.toolSchemeRegistered
+                    ? '已关联到当前程序'
+                    : '未关联'
+                  : proto.platform === 'macos'
+                    ? proto.toolSchemeRegistered
+                      ? '由打包产物 Info.plist 提供，未在运行期校验'
+                      : '由打包产物 Info.plist 提供，未在运行期校验（当前非 .app 路径）'
+                    : '当前平台暂不支持'}
               </Muted>
               {proto.runtimeRegistrationSupported && proto.isPortable && (
                 <SecondaryButton

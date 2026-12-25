@@ -94,13 +94,15 @@ pub fn run() {
                 deeplink::handle_incoming_urls(&handle_for_open, urls);
             });
 
-            // 冷启动深链：先消费插件捕获的已配置协议，Windows 补扫 argv 以承接 opt-in 官方协议。
+            // 冷启动深链：Windows 直接扫 argv 统一承接自建协议与 opt-in 官方协议（避免与 get_current 重复喂入）；
+            // macOS 通过 get_current() 承接冷启动前已触发的 RunEvent::Opened。
+            #[cfg(windows)]
+            deeplink::handle_incoming_argv(app.handle(), std::env::args().skip(1));
+            #[cfg(not(windows))]
             if let Ok(Some(urls)) = app.deep_link().get_current() {
                 let raw: Vec<String> = urls.into_iter().map(String::from).collect();
                 deeplink::handle_incoming_urls(app.handle(), raw);
             }
-            #[cfg(windows)]
-            deeplink::handle_incoming_argv(app.handle(), std::env::args().skip(1));
 
             // 启动预热：后台把库存索引刷一遍，用户切到库存页时直接命中缓存。
             // 独立线程，不阻塞窗口创建；未配根目录/目录不存在时静默跳过。

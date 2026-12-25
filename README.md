@@ -99,7 +99,7 @@ cargo build --release --workspace
 - [ ] Windows MSI / NSIS 安装后校验 `booth-vault-toolhub://` 注册表项与冷启动/运行中唤起聚焦及去重；
 - [ ] Windows 便携版（含 `portable.txt`）确认首次启动不写协议注册表，手动注册/取消 `HKCU` 不影响已安装版；
 - [ ] Windows 官方协议 `booth-library-manager://` 开启前存在旧键值时，开启接管→触发→关闭后原键值完整恢复；
-- [ ] 便携版更新 `BOOTHVAULT_TOOLHUB` 后卸载 MSI / NSIS，确认便携版路径未被误删；
+- [ ] 便携版更新 `BOOTHVAULT_TOOLHUB` 后卸载 MSI / NSIS，确认便携版路径未被误删；同时覆盖 `INSTALLDIR` 含空格/中文路径以及 PowerShell 受限语言模式（CLM）下的卸载清理行为；
 - [ ] macOS 将打包 `.app` 移入 `/Applications` 后完成未签名放行，验证 `booth-vault-toolhub://` 冷启动与运行中唤起。
 
 ### CLI

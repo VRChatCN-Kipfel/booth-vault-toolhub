@@ -56,6 +56,8 @@ fn find_fixed_runtime(dir: &PathBuf) -> Option<PathBuf> {
 }
 
 fn main() {
+    // 契约：必须在 gui_lib::run()（WebView2 初始化）之前设置固定运行时环境变量；
+    // 非便携版仅扫描一次目录，便携版 ACL 检查先查后设且幂等。
     #[cfg(windows)]
     setup_webview2();
     gui_lib::run()

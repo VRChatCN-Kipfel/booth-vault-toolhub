@@ -128,7 +128,7 @@ impl PendingDeeplinks {
         let mut inner = self.lock();
         prune_state(&mut inner, now);
 
-        let fp = fingerprint(raw);
+        let fp = fingerprint(&canonical_dedup_key(raw));
         if inner.recent.iter().any(|(seen, _)| *seen == fp) {
             return IngestOutcome::Duplicate;
         }
@@ -169,6 +169,7 @@ impl PendingDeeplinks {
 
     pub fn requeue_notice(&self, notice: DeeplinkNotice) {
         let mut inner = self.lock();
+        inner.frontend_ready = false;
         push_capped(&mut inner.pending_notices, notice, MAX_PENDING_NOTICES);
     }
 
@@ -238,6 +239,16 @@ fn next_opaque_token() -> String {
         .as_nanos();
     let mix = fingerprint(&format!("{seq}:{nanos}:{}", std::process::id()));
     format!("dl-{seq}-{mix:016x}")
+}
+
+fn canonical_dedup_key(raw: &str) -> String {
+    if let Ok(parsed) = tauri::Url::parse(raw) {
+        return parsed.into();
+    }
+    if let Some((scheme, rest)) = raw.split_once(':') {
+        return format!("{}:{rest}", scheme.to_ascii_lowercase());
+    }
+    raw.to_string()
 }
 
 fn fingerprint(raw: &str) -> u128 {
@@ -561,6 +572,49 @@ mod tests {
             after,
             IngestOutcome::Emit(DeeplinkNotice::Pending { .. })
         ));
+    }
+
+    #[test]
+    fn dedup_treats_uppercase_scheme_and_url_normalized_form_as_duplicate() {
+        let store = PendingDeeplinks::default();
+        let t0 = Instant::now();
+        let _ = store.take_pending_notices_at(t0);
+
+        let upper = VALID_TOOL_URL.replacen(
+            "booth-vault-toolhub://deeplink",
+            "BOOTH-VAULT-TOOLHUB://DEEPLINK",
+            1,
+        );
+        let normalized: String = tauri::Url::parse(&upper).unwrap().into();
+        assert_ne!(upper, normalized);
+
+        let first = store.ingest_at(&normalized, false, t0);
+        assert!(matches!(
+            first,
+            IngestOutcome::Emit(DeeplinkNotice::Pending { .. })
+        ));
+        let second = store.ingest_at(&upper, false, t0 + Duration::from_millis(200));
+        assert_eq!(second, IngestOutcome::Duplicate);
+    }
+
+    #[test]
+    fn requeue_notice_resets_frontend_ready_for_redelivery() {
+        let store = PendingDeeplinks::default();
+        let t0 = Instant::now();
+        let _ = store.take_pending_notices_at(t0);
+
+        let IngestOutcome::Emit(notice) = store.ingest_at(VALID_TOOL_URL, false, t0) else {
+            panic!("expected emit");
+        };
+        store.requeue_notice(notice.clone());
+
+        assert_eq!(
+            store.ingest_at(VALID_HANDOFF_URL, true, t0 + Duration::from_millis(10)),
+            IngestOutcome::Queued
+        );
+        let drained = store.take_pending_notices_at(t0 + Duration::from_millis(20));
+        assert_eq!(drained.len(), 2);
+        assert_eq!(drained[0], notice);
     }
 
     #[test]
