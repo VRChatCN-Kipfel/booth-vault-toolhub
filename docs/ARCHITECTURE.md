@@ -66,7 +66,7 @@ booth-vault-toolhub/
 | `http` | HTTP 封装：403/429 指数退避、重试上限 | `get`（退避逻辑，封顶 `MAX_BACKOFF_SECS`） |
 | `download` | 免费商品下载：断点续传、假文件校验、限速 | `download_one` |
 | `deeplink` | BOOTH deeplink 单文件下载：模型 B Cookie 兑换（302 handoff/`dlurl`）、`*.booth.pm` 白名单、`301` 过期重取（最多 1 次）、付费守卫与确定性归档 | `parse_deeplink` / `validate_download_url` / `exchange_deeplink` / `download_deeplink` |
-| `download_input` | 下载输入解析（CLI/MCP/GUI 共用）：`items`/`shop` → 商品 ID、合法 deeplink（https / `boothvault://` / handoff）与店铺；非法/越界/付费 `order_id` fail-closed | `parse_download_input` / `resolve_download_request` / `resolve_or_message` |
+| `download_input` | 下载输入解析（CLI/MCP/GUI 共用）：`items`/`shop` → 商品 ID、合法 deeplink（https / `booth-vault-toolhub://` / handoff）与店铺；非法/越界/付费 `order_id` fail-closed | `parse_download_input` / `resolve_download_request` / `resolve_or_message` |
 | `id` | 商品 ID 与店铺子域解析（文件名 7 位 ID / 文本散链）；`parse_discrete` 委托 `download_input`（URL 按 BOOTH path、裸 ID 只扫 URL span 外） | `parse_discrete` / `extract_id` / `shop_subdomain` |
 | `organize` | 归档整理：压缩包 → 按 ID 分类目录 + 封面/图标 | `organize_archive` / `default_icon_fn` |
 | `search` | 按名搜索 BOOTH + 店铺翻页抓取 ID | `search_booth` / `crawl_item_ids` |
@@ -122,7 +122,7 @@ booth-vault-toolhub/
 | 6 | 评分不偏置免费（除非 `prefer_free`） | 免费偏置会把付费商品错配到同名免费兄弟 |
 | 7 | 三二进制不挂 `bundle.externalBin`，由 `stage-cli.mjs` 钩子生成安装器片段 | 规避编译期 sidecar 强制存在与 stage-cli 时序冲突 |
 | 8 | 无 manifest，纯文件系统推导归档状态 | 存在+非空+非 HTML 伪装即有效，扫描幂等 |
-| 9 | BOOTH deeplink 采用模型 B 主路径（离线扩展 + `boothvault://`）+ 官方 BLM 协议 opt-in 接管，MSRV 升至 `1.90`（[ADR-0001](./adr/0001-deeplink-credential-model.md)） | E4-3 实测最小权限 `fetch` 撞 `ERR_UNSAFE_REDIRECT` 排除模型 A；E1 实测 `302` 直出 handoff/`dlurl`、`301` 判过期、重取全通；唯一真源见 [docs/adr/README.md](./adr/README.md) |
+| 9 | BOOTH deeplink 采用模型 B 主路径（离线扩展 + `booth-vault-toolhub://`）+ 官方 BLM 协议 opt-in 接管，MSRV 升至 `1.90`（[ADR-0001](./adr/0001-deeplink-credential-model.md)） | E4-3 实测最小权限 `fetch` 撞 `ERR_UNSAFE_REDIRECT` 排除模型 A；E1 实测 `302` 直出 handoff/`dlurl`、`301` 判过期、重取全通；v1.1 修订自建 scheme 为全名 `booth-vault-toolhub://`；唯一真源见 [docs/adr/README.md](./adr/README.md) |
 
 ## 七、开发工作流
 

@@ -2,7 +2,7 @@
 //!
 //! 规则：
 //!   - URL 只按 BOOTH path 解析；URL span 内绝不回退到裸数字；
-//!   - 合法 https deeplink / `booth-library-manager://` handoff / `boothvault://` 进入 `deeplinks`
+//!   - 合法 https deeplink / `booth-library-manager://` handoff / `booth-vault-toolhub://` 进入 `deeplinks`
 //!     （绝不进入 `targets`，确保 `id::parse_discrete` 对 deeplink/handoff 永远返回空）；
 //!   - 非法/缺失 `client`/非白名单/`order_id` 非空/越界一律 fail-closed 进 `errors` 且脱敏。
 
@@ -59,7 +59,7 @@ pub enum ResolveError {
 }
 
 const SCHEME_URL_RE: &str = r"[A-Za-z][A-Za-z0-9+.\-]*://[A-Za-z0-9\-._~:/?#\[\]@!$&()*+;=%]+";
-const OPAQUE_URL_RE: &str = r"(?i)(?<![A-Za-z0-9+.\-])(?:booth-library-manager|boothvault|javascript|file|data|vbscript|blob|mailto|tel|magnet|about|ftp|ws|wss|urn|view-source|ms-settings|ms-msdt|smb|news|irc|sip|skype|steam|chrome|edge|vscode|obsidian|discord|vrchat):[A-Za-z0-9\-._~:/?#\[\]@!$&()*+;=%]+";
+const OPAQUE_URL_RE: &str = r"(?i)(?<![A-Za-z0-9+.\-])(?:booth-library-manager|booth-vault-toolhub|javascript|file|data|vbscript|blob|mailto|tel|magnet|about|ftp|ws|wss|urn|view-source|ms-settings|ms-msdt|smb|news|irc|sip|skype|steam|chrome|edge|vscode|obsidian|discord|vrchat):[A-Za-z0-9\-._~:/?#\[\]@!$&()*+;=%]+";
 const HOST_URL_RE: &str = r"(?<![A-Za-z0-9_@.\-])(?:[A-Za-z0-9\-._~%!$&()*+;=:]+@)?(?:[A-Za-z][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}(?::[0-9]+)?(?:[/?#][A-Za-z0-9\-._~:/?#\[\]@!$&()*+;=%]*)?";
 const BOOTH_HOST_URL_RE: &str = r"(?i)(?<![A-Za-z0-9_@.\-])(?:[A-Za-z0-9_][A-Za-z0-9_\-]*\.)+booth\.pm(?::[0-9]+)?(?:[/?#][A-Za-z0-9\-._~:/?#\[\]@!$&()*+;=%]*)?";
 const RELATIVE_URL_RE: &str = r"(?i)(?<![A-Za-z0-9_@.\-])/(?:items|downloadables)(?![A-Za-z0-9\-_])[A-Za-z0-9\-._~:/?#\[\]@!$&()*+;=%]*";
@@ -285,7 +285,7 @@ fn classify_span(raw: &str) -> Outcome {
             if !has_slashes {
                 return map_deeplink_err(
                     DeeplinkError::InvalidUrl(
-                        "boothvault 链接必须使用 boothvault://deeplink?url=... 形式",
+                        "booth-vault-toolhub 链接必须使用 booth-vault-toolhub://deeplink?url=... 形式",
                     ),
                     InputErrorKind::InvalidDeeplink,
                 );
@@ -681,7 +681,7 @@ mod tests {
             "parse_discrete 对 handoff 必须返回空"
         );
 
-        let tool = "boothvault://deeplink?url=https%3A%2F%2Fbooth.pm%2Fdownloadables%2F12345678%2Fdeeplink%3Fclient%3Dbooth-library-manager%26variation_id%3D7654321";
+        let tool = "booth-vault-toolhub://deeplink?url=https%3A%2F%2Fbooth.pm%2Fdownloadables%2F12345678%2Fdeeplink%3Fclient%3Dbooth-library-manager%26variation_id%3D7654321";
         let got_t = parse(tool);
         assert!(got_t.targets.is_empty());
         assert!(got_t.errors.is_empty());
@@ -823,10 +823,10 @@ mod tests {
         assert_eq!(err.token, "BOOTH-LIBRARY-MANAGER://item-import");
         assert_no_leak(&err, &["REDACTED", "dlurl", "7437723"]);
 
-        let recursive_tool = "boothvault://deeplink?url=boothvault%3A%2F%2Fdeeplink%3Furl%3Dhttps%253A%252F%252Fbooth.pm%252Fdownloadables%252F1%252Fdeeplink%253Fclient%253Dbooth-library-manager";
+        let recursive_tool = "booth-vault-toolhub://deeplink?url=booth-vault-toolhub%3A%2F%2Fdeeplink%3Furl%3Dhttps%253A%252F%252Fbooth.pm%252Fdownloadables%252F1%252Fdeeplink%253Fclient%253Dbooth-library-manager";
         let err = single_error(recursive_tool);
         assert_eq!(err.kind, InputErrorKind::InvalidDeeplink);
-        assert_eq!(err.token, "boothvault://deeplink");
+        assert_eq!(err.token, "booth-vault-toolhub://deeplink");
     }
 
     #[test]

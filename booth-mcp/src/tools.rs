@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 struct DownloadParams {
-    /// 散链链接、裸商品 ID 或 BOOTH deeplink（https / boothvault:// / booth-library-manager://，可多个）。
+    /// 散链链接、裸商品 ID 或 BOOTH deeplink（https / booth-vault-toolhub:// / booth-library-manager://，可多个）。
     #[serde(default)]
     items: Vec<String>,
     /// 店铺 URL 或子域名。
@@ -384,7 +384,7 @@ impl BoothServer {
 impl BoothServer {
     /// 下载 BOOTH 免费商品（散链/整店/deeplink 单文件）。
     #[tool(
-        description = "下载 BOOTH 免费商品：接受商品链接/裸 ID、店铺或 BOOTH deeplink（https / boothvault:// / booth-library-manager:// 单文件），按分类归档到本地。常规下载与 https/boothvault deeplink 需 Cookie；付费或已购 deeplink 在核验前 fail-closed。"
+        description = "下载 BOOTH 免费商品：接受商品链接/裸 ID、店铺或 BOOTH deeplink（https / booth-vault-toolhub:// / booth-library-manager:// 单文件），按分类归档到本地。常规下载与 https/booth-vault-toolhub deeplink 需 Cookie；付费或已购 deeplink 在核验前 fail-closed。"
     )]
     async fn download(&self, Parameters(params): Parameters<DownloadParams>) -> CallToolResult {
         let config = load_config();
@@ -1516,9 +1516,9 @@ mod tests {
         assert_eq!(req_h.shop, None);
         assert_eq!(req_h.deeplinks.len(), 1);
 
-        let valid_tool = "boothvault://deeplink?url=https%3A%2F%2Fbooth.pm%2Fdownloadables%2F12345678%2Fdeeplink%3Fclient%3Dbooth-library-manager";
+        let valid_tool = "booth-vault-toolhub://deeplink?url=https%3A%2F%2Fbooth.pm%2Fdownloadables%2F12345678%2Fdeeplink%3Fclient%3Dbooth-library-manager";
         let req_t = preflight_download_inputs(&[valid_tool.to_string()], None)
-            .expect("合法 boothvault 应通过预检");
+            .expect("合法 booth-vault-toolhub 应通过预检");
         assert_eq!(req_t.deeplinks.len(), 1);
 
         let bad_deeplink = "https://booth.pm/downloadables/12345678/deeplink?variation_id=7654321&X-Amz-Signature=SECRET";

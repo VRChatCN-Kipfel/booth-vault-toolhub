@@ -102,7 +102,7 @@ booth update-check [--proxy]                               # 工具自更新检�
 - 全局 `--json`：结构化输出（MCP 依赖）
 - 退出码：`0` 成功 / `1` 有失败项 / `2` 致命错误
 - 每个子命令 `--help` 有详细说明
-- `download`：位置参数 `SHOP` 与 `--shop <SHOP>` 等价、二选一（同时给会被拒绝）；`--items <链接|ID>` 可多次。支持店铺 URL/子域名、BOOTH `/items/<id>` 链接、裸 ID 以及单文件 BOOTH deeplink（`https://<booth>/downloadables/<id>/deeplink?client=...`、`boothvault://deeplink?url=...` 与 `booth-library-manager://item-import?...`）。模型 B（https / `boothvault://`）依赖应用 Cookie 兑换；`booth-library-manager://` 直下预签名 `dlurl`（仅 `*.booth.pm` 白名单，过期不重取）；付费/已购（含 `order_id` 非空）与非法链接保持 fail-closed（退出码 `2`、不联网不落盘）；非 BOOTH 链接忽略。
+- `download`：位置参数 `SHOP` 与 `--shop <SHOP>` 等价、二选一（同时给会被拒绝）；`--items <链接|ID>` 可多次。支持店铺 URL/子域名、BOOTH `/items/<id>` 链接、裸 ID 以及单文件 BOOTH deeplink（`https://<booth>/downloadables/<id>/deeplink?client=...`、`booth-vault-toolhub://deeplink?url=...` 与 `booth-library-manager://item-import?...`）。模型 B（https / `booth-vault-toolhub://`）依赖应用 Cookie 兑换；`booth-library-manager://` 直下预签名 `dlurl`（仅 `*.booth.pm` 白名单，过期不重取）；付费/已购（含 `order_id` 非空）与非法链接保持 fail-closed（退出码 `2`、不联网不落盘）；非 BOOTH 链接忽略。
 
 ### GUI
 

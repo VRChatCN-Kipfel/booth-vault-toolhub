@@ -108,7 +108,7 @@ enum Command {
         /// 店铺 URL/子域名（等价于位置参数，二者二选一）。
         #[arg(long = "shop", value_name = "SHOP", conflicts_with = "shop")]
         shop_option: Option<String>,
-        /// 散链链接/裸 ID/BOOTH deeplink（https / boothvault:// / booth-library-manager://）。
+        /// 散链链接/裸 ID/BOOTH deeplink（https / booth-vault-toolhub:// / booth-library-manager://）。
         #[arg(long)]
         items: Vec<String>,
         /// 输出根目录（默认读配置 download_root）。

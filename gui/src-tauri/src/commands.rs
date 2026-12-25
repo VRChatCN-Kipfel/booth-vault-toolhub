@@ -1529,7 +1529,7 @@ mod tests {
     const EMPTY_TARGET_ERR: &str = "提供店铺 URL/子域名，或用 items 提供商品链接/ID/deeplink";
     const VALID_DEEPLINK_URL: &str = "https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=7654321";
     const VALID_HANDOFF_URL: &str = "booth-library-manager://item-import?dlurl=https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Fsample.zip%3FX-Amz-Date%3D20261224T120000Z%26X-Amz-Expires%3D180%26X-Amz-Signature%3DREDACTED&downloadable_filename=7437723_sample.zip&item_id=7437723&order_id&variation_id=7654321";
-    const VALID_TOOL_URL: &str = "boothvault://deeplink?url=https%3A%2F%2Fbooth.pm%2Fdownloadables%2F12345678%2Fdeeplink%3Fclient%3Dbooth-library-manager%26variation_id%3D7654321";
+    const VALID_TOOL_URL: &str = "booth-vault-toolhub://deeplink?url=https%3A%2F%2Fbooth.pm%2Fdownloadables%2F12345678%2Fdeeplink%3Fclient%3Dbooth-library-manager%26variation_id%3D7654321";
     const BAD_DEEPLINK_URL: &str = "https://booth.pm/downloadables/12345678/deeplink?variation_id=7654321&X-Amz-Signature=REDACTED#frag=REDACTED";
     const PAID_HANDOFF_URL: &str = "booth-library-manager://item-import?dlurl=https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Fsample.zip%3FX-Amz-Signature%3DREDACTED&downloadable_filename=7437723_sample.zip&item_id=7437723&order_id=ORDER123&variation_id=7654321";
     const BAD_HANDOFF_URL: &str = "booth-library-manager://item-import?dlurl=REDACTED&downloadable_filename=7437723_sample.zip&item_id=7437723&variation_id=7654321";

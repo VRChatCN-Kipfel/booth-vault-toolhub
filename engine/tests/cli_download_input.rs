@@ -10,7 +10,7 @@ const BAD_DEEPLINK_MISSING_CLIENT: &str = "https://booth.pm/downloadables/123456
 const PAID_HANDOFF: &str = "booth-library-manager://item-import?dlurl=https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Fa.zip%3FX-Amz-Signature%3DSECRETSIG&item_id=7437723&variation_id=7654321&order_id=ORDER123";
 const BAD_HANDOFF_HOST: &str = "booth-library-manager://item-import?dlurl=https%3A%2F%2Fevil.example%2Fa.zip%3FX-Amz-Signature%3DSECRETSIG&item_id=7437723&variation_id=7654321";
 const EXPIRED_HANDOFF: &str = "booth-library-manager://item-import?dlurl=https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Fa.zip%3FX-Amz-Date%3D20200101T000000Z%26X-Amz-Expires%3D180%26X-Amz-Signature%3DSECRETSIG&downloadable_filename=sample.zip&order_id";
-const RECURSIVE_TOOL: &str = "boothvault://deeplink?url=boothvault%3A%2F%2Fdeeplink%3Furl%3Dhttps%253A%252F%252Fbooth.pm%252Fdownloadables%252F12345678%252Fdeeplink%253Fclient%253Dbooth-library-manager%2526X-Amz-Signature%253DSECRETSIG";
+const RECURSIVE_TOOL: &str = "booth-vault-toolhub://deeplink?url=booth-vault-toolhub%3A%2F%2Fdeeplink%3Furl%3Dhttps%253A%252F%252Fbooth.pm%252Fdownloadables%252F12345678%252Fdeeplink%253Fclient%253Dbooth-library-manager%2526X-Amz-Signature%253DSECRETSIG";
 const ITEM: &str = "https://booth.pm/ja/items/7437723";
 
 fn unique_out_dir(tag: &str) -> PathBuf {
@@ -186,7 +186,7 @@ fn bad_host_handoff_and_recursive_tool_scheme_fail_closed() {
     assert_eq!(
         out_tool.status.code(),
         Some(2),
-        "递归 boothvault 应返回退出码 2"
+        "递归 booth-vault-toolhub 应返回退出码 2"
     );
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("stdout 应是合法 JSON");
     assert_eq!(value["errors"][0]["kind"], "invalid_deeplink");

@@ -30,7 +30,7 @@ use crate::session::{
     make_session_no_redirect,
 };
 
-pub const TOOL_SCHEME: &str = "boothvault";
+pub const TOOL_SCHEME: &str = "booth-vault-toolhub";
 pub const OFFICIAL_HANDOFF_SCHEME: &str = "booth-library-manager";
 pub const MAX_DEEPLINK_URL_LEN: usize = 2048;
 pub const MAX_HANDOFF_URL_LEN: usize = 4096;
@@ -512,21 +512,22 @@ pub fn parse_official_handoff(raw: &str) -> Result<HandoffPayload, DeeplinkError
 pub fn parse_tool_scheme(raw: &str) -> Result<DeeplinkInput, DeeplinkError> {
     if raw.is_empty() || raw.len() > MAX_DEEPLINK_URL_LEN || has_control_or_whitespace(raw) {
         return Err(DeeplinkError::InvalidUrl(
-            "boothvault 链接为空、超过 2048 字符上限或包含非法字符",
+            "booth-vault-toolhub 链接为空、超过 2048 字符上限或包含非法字符",
         ));
     }
     let Some((scheme, rest)) = raw.split_once("://") else {
         return Err(DeeplinkError::InvalidUrl(
-            "boothvault 链接必须使用 boothvault://deeplink?url=... 形式",
+            "booth-vault-toolhub 链接必须使用 booth-vault-toolhub://deeplink?url=... 形式",
         ));
     };
     if !scheme.eq_ignore_ascii_case(TOOL_SCHEME) || rest.is_empty() {
-        return Err(DeeplinkError::InvalidUrl("非 boothvault 协议"));
+        return Err(DeeplinkError::InvalidUrl("非 booth-vault-toolhub 协议"));
     }
-    let url = Url::parse(raw).map_err(|_| DeeplinkError::InvalidUrl("boothvault 链接格式无效"))?;
+    let url = Url::parse(raw)
+        .map_err(|_| DeeplinkError::InvalidUrl("booth-vault-toolhub 链接格式无效"))?;
     if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
         return Err(DeeplinkError::InvalidUrl(
-            "boothvault 链接不允许认证信息或端口",
+            "booth-vault-toolhub 链接不允许认证信息或端口",
         ));
     }
     let host_ok = url
@@ -535,7 +536,7 @@ pub fn parse_tool_scheme(raw: &str) -> Result<DeeplinkInput, DeeplinkError> {
     let path_ok = url.path().is_empty() || url.path() == "/";
     if !host_ok || !path_ok {
         return Err(DeeplinkError::InvalidUrl(
-            "boothvault 仅支持 boothvault://deeplink?url=...",
+            "booth-vault-toolhub 仅支持 booth-vault-toolhub://deeplink?url=...",
         ));
     }
 
@@ -544,14 +545,16 @@ pub fn parse_tool_scheme(raw: &str) -> Result<DeeplinkInput, DeeplinkError> {
         if k == "url" {
             if embedded.is_some() {
                 return Err(DeeplinkError::InvalidUrl(
-                    "boothvault 链接重复包含 url 参数",
+                    "booth-vault-toolhub 链接重复包含 url 参数",
                 ));
             }
             embedded = Some(v.into_owned());
         }
     }
     let Some(inner_raw) = embedded.filter(|s| !s.is_empty()) else {
-        return Err(DeeplinkError::InvalidUrl("boothvault 链接缺少 url 参数"));
+        return Err(DeeplinkError::InvalidUrl(
+            "booth-vault-toolhub 链接缺少 url 参数",
+        ));
     };
     if inner_raw
         .get(..TOOL_SCHEME.len())
@@ -560,7 +563,9 @@ pub fn parse_tool_scheme(raw: &str) -> Result<DeeplinkInput, DeeplinkError> {
             .get(..OFFICIAL_HANDOFF_SCHEME.len())
             .is_some_and(|p| p.eq_ignore_ascii_case(OFFICIAL_HANDOFF_SCHEME))
     {
-        return Err(DeeplinkError::InvalidUrl("boothvault 不允许嵌套协议链接"));
+        return Err(DeeplinkError::InvalidUrl(
+            "booth-vault-toolhub 不允许嵌套协议链接",
+        ));
     }
     let inner = parse_https_deeplink(&inner_raw)?;
     Ok(DeeplinkInput {
@@ -1479,7 +1484,7 @@ mod tests {
     #[test]
     fn parse_tool_scheme_enforces_length_and_blocks_recursion() {
         let encoded = "https%3A%2F%2Fbooth.pm%2Fdownloadables%2F12345678%2Fdeeplink%3Fclient%3Dbooth-library-manager%26variation_id%3D7654321";
-        let raw = format!("boothvault://deeplink?url={encoded}");
+        let raw = format!("booth-vault-toolhub://deeplink?url={encoded}");
         let parsed = parse_deeplink(&raw).unwrap();
         assert_eq!(parsed.kind, DeeplinkKind::ToolScheme);
         assert_eq!(
@@ -1487,20 +1492,20 @@ mod tests {
             "https://booth.pm/downloadables/12345678/deeplink"
         );
 
-        let nested = "boothvault://deeplink?url=boothvault%3A%2F%2Fdeeplink%3Furl%3Dhttps%253A%252F%252Fbooth.pm%252Fdownloadables%252F1%252Fdeeplink%253Fclient%253Dbooth-library-manager";
+        let nested = "booth-vault-toolhub://deeplink?url=booth-vault-toolhub%3A%2F%2Fdeeplink%3Furl%3Dhttps%253A%252F%252Fbooth.pm%252Fdownloadables%252F1%252Fdeeplink%253Fclient%253Dbooth-library-manager";
         assert!(matches!(
             parse_tool_scheme(nested),
             Err(DeeplinkError::InvalidUrl(_))
         ));
 
-        let nested_handoff = "boothvault://deeplink?url=booth-library-manager%3A%2F%2Fitem-import%3Fdlurl%3Dhttps%253A%252F%252Fs6.booth.pm%252Fa.zip";
+        let nested_handoff = "booth-vault-toolhub://deeplink?url=booth-library-manager%3A%2F%2Fitem-import%3Fdlurl%3Dhttps%253A%252F%252Fs6.booth.pm%252Fa.zip";
         assert!(matches!(
             parse_tool_scheme(nested_handoff),
             Err(DeeplinkError::InvalidUrl(_))
         ));
 
         let too_long = format!(
-            "boothvault://deeplink?url={encoded}&pad={}",
+            "booth-vault-toolhub://deeplink?url={encoded}&pad={}",
             "a".repeat(MAX_DEEPLINK_URL_LEN)
         );
         assert!(matches!(
