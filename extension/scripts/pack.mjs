@@ -23,6 +23,9 @@ const REQUIRED_MATCHES = [
 ];
 
 const PACKAGED_RELATIVE_FILES = [
+  '_locales/en/messages.json',
+  '_locales/ja/messages.json',
+  '_locales/zh_CN/messages.json',
   'icons/icon-16.png',
   'icons/icon-48.png',
   'icons/icon-128.png',
@@ -30,6 +33,45 @@ const PACKAGED_RELATIVE_FILES = [
   'src/content.js',
   'src/content.css',
 ];
+
+const LOCALE_SPECS = [
+  { file: '_locales/en/messages.json', unofficialRe: /unofficial/i },
+  { file: '_locales/ja/messages.json', unofficialRe: /非公式/ },
+  { file: '_locales/zh_CN/messages.json', unofficialRe: /非官方/ },
+];
+
+export function validateLocales(extensionDir) {
+  const errors = [];
+  for (const spec of LOCALE_SPECS) {
+    const fullPath = path.join(extensionDir, spec.file);
+    if (!fs.existsSync(fullPath)) {
+      errors.push(`missing locale file: ${spec.file}`);
+      continue;
+    }
+    let data;
+    try {
+      data = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+    } catch (err) {
+      errors.push(`invalid JSON in ${spec.file}: ${err.message}`);
+      continue;
+    }
+    for (const key of ['extName', 'extShortName', 'extDescription']) {
+      const msg = data?.[key]?.message;
+      if (typeof msg !== 'string' || msg.trim().length === 0) {
+        errors.push(`${spec.file} missing non-empty ${key}.message`);
+      }
+    }
+    const extName = data?.extName?.message || '';
+    const extDesc = data?.extDescription?.message || '';
+    if (!spec.unofficialRe.test(extName)) {
+      errors.push(`${spec.file} extName.message must mark unofficial status`);
+    }
+    if (!spec.unofficialRe.test(extDesc)) {
+      errors.push(`${spec.file} extDescription.message must mark unofficial status`);
+    }
+  }
+  return errors;
+}
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -478,11 +520,22 @@ export function validateManifestSecurity(manifest, target) {
     }
   }
 
-  if (typeof manifest.name !== 'string' || !/unofficial/i.test(manifest.name)) {
-    errors.push('name must clearly state Unofficial');
+  const hasDefaultLocale =
+    typeof manifest.default_locale === 'string' && manifest.default_locale.trim().length > 0;
+  const nameOk =
+    typeof manifest.name === 'string' &&
+    (/unofficial/i.test(manifest.name) || (hasDefaultLocale && manifest.name === '__MSG_extName__'));
+  if (!nameOk) {
+    errors.push('name must clearly state Unofficial (or __MSG_extName__ with default_locale)');
   }
-  if (typeof manifest.description !== 'string' || !/unofficial/i.test(manifest.description)) {
-    errors.push('description must clearly state unofficial status');
+  const descOk =
+    typeof manifest.description === 'string' &&
+    (/unofficial/i.test(manifest.description) ||
+      (hasDefaultLocale && manifest.description === '__MSG_extDescription__'));
+  if (!descOk) {
+    errors.push(
+      'description must clearly state unofficial status (or __MSG_extDescription__ with default_locale)'
+    );
   }
 
   if (target === 'firefox') {
@@ -580,6 +633,10 @@ export function packExtension(options = {}) {
   const firefoxErrors = validateManifestSecurity(firefoxManifest, 'firefox');
   if (firefoxErrors.length > 0) {
     throw new Error(`Firefox manifest security check failed: ${firefoxErrors.join('; ')}`);
+  }
+  const localeErrors = validateLocales(extensionDir);
+  if (localeErrors.length > 0) {
+    throw new Error(`Locale validation failed: ${localeErrors.join('; ')}`);
   }
 
   const assets = PACKAGED_RELATIVE_FILES.map((relPath) => {

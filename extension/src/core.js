@@ -15,10 +15,158 @@
   const REQUIRED_CLIENT = 'booth-library-manager';
   const DROPDOWN_SELECTOR = '[data-dropdown-items]';
   const ACTION_BAR_ATTR = 'data-bvt-action-bar';
+  const SPLIT_PILL_ATTR = 'data-bvt-split-pill';
   const DOWNLOADABLE_ID_ATTR = 'data-bvt-downloadable-id';
   const LAUNCH_DEBOUNCE_MS = 1500;
   const COPY_FEEDBACK_MS = 1800;
   const COPY_ERROR_FEEDBACK_MS = 2500;
+
+  const MESSAGES = {
+    zh: {
+      splitMain: 'BOOTH Vault Toolhub',
+      splitAction: '本地下载',
+      standaloneLabel: 'BOOTH Vault Toolhub 下载',
+      unofficial: '非官方',
+      launching: '已发送唤起请求…',
+      launchTitle: '使用 BOOTH Vault Toolhub（非官方工具）打开此单文件下载链接',
+      copyLabel: '复制链接',
+      copyOnlyLabel: '复制 Toolhub 链接',
+      copyTitle: '复制此文件的 BOOTH deeplink 链接（未注册协议时可手动粘贴到 CLI / GUI）',
+      copyAriaLabel: '复制 deeplink 链接',
+      copied: '已复制',
+      copyError: '复制失败，请检查剪贴板权限',
+    },
+    ja: {
+      splitMain: 'BOOTH Vault Toolhub',
+      splitAction: 'ローカルDL',
+      standaloneLabel: 'BOOTH Vault Toolhub でDL',
+      unofficial: '非公式',
+      launching: '起動リクエスト送信中…',
+      launchTitle: 'BOOTH Vault Toolhub（非公式ツール）でこの単一ファイルのダウンロードリンクを開きます',
+      copyLabel: 'リンクをコピー',
+      copyOnlyLabel: 'Toolhub リンクをコピー',
+      copyTitle: 'このファイルの BOOTH deeplink をコピー（プロトコル未登録時は CLI / GUI に手動貼り付け可）',
+      copyAriaLabel: 'deeplink リンクをコピー',
+      copied: 'コピー済み',
+      copyError: 'コピー失敗：クリップボード権限を確認してください',
+    },
+    en: {
+      splitMain: 'BOOTH Vault Toolhub',
+      splitAction: 'Local DL',
+      standaloneLabel: 'Download in Toolhub',
+      unofficial: 'Unofficial',
+      launching: 'Launch requested…',
+      launchTitle: 'Open this single-file download link in BOOTH Vault Toolhub (unofficial tool)',
+      copyLabel: 'Copy link',
+      copyOnlyLabel: 'Copy Toolhub link',
+      copyTitle: 'Copy this BOOTH deeplink URL (paste manually into CLI / GUI if protocol is not registered)',
+      copyAriaLabel: 'Copy deeplink URL',
+      copied: 'Copied',
+      copyError: 'Copy failed — check clipboard permission',
+    },
+  };
+
+  function normalizeLocale(tag) {
+    if (typeof tag !== 'string') {
+      return null;
+    }
+    const lower = tag.trim().toLowerCase().replace(/_/g, '-');
+    if (!lower) {
+      return null;
+    }
+    if (lower === 'zh' || lower.startsWith('zh-')) {
+      return 'zh';
+    }
+    if (lower === 'ja' || lower.startsWith('ja-')) {
+      return 'ja';
+    }
+    if (lower === 'en' || lower.startsWith('en-')) {
+      return 'en';
+    }
+    return null;
+  }
+
+  function getExtensionUiLanguage() {
+    try {
+      if (typeof chrome !== 'undefined' && chrome && chrome.i18n && typeof chrome.i18n.getUILanguage === 'function') {
+        const lang = chrome.i18n.getUILanguage();
+        if (lang) {
+          return lang;
+        }
+      }
+    } catch (_) {
+      // Ignore unavailable extension i18n API in isolated tests.
+    }
+    try {
+      if (typeof browser !== 'undefined' && browser && browser.i18n && typeof browser.i18n.getUILanguage === 'function') {
+        const lang = browser.i18n.getUILanguage();
+        if (lang) {
+          return lang;
+        }
+      }
+    } catch (_) {
+      // Ignore unavailable browser i18n API in isolated tests.
+    }
+    return null;
+  }
+
+  function resolveLocale(doc, options) {
+    const opts = options || {};
+    const explicit = normalizeLocale(opts.locale);
+    if (explicit) {
+      return explicit;
+    }
+
+    if (opts.uiLanguage !== undefined) {
+      const injectedUi = normalizeLocale(opts.uiLanguage);
+      if (injectedUi) {
+        return injectedUi;
+      }
+    } else {
+      const extUiLang = normalizeLocale(getExtensionUiLanguage());
+      if (extUiLang) {
+        return extUiLang;
+      }
+      if (typeof navigator !== 'undefined' && navigator && typeof navigator.language === 'string') {
+        const navLang = normalizeLocale(navigator.language);
+        if (navLang) {
+          return navLang;
+        }
+      }
+    }
+
+    if (doc && doc.documentElement) {
+      const rawHtmlLang =
+        (typeof doc.documentElement.lang === 'string' && doc.documentElement.lang) ||
+        (typeof doc.documentElement.getAttribute === 'function'
+          ? doc.documentElement.getAttribute('lang')
+          : '');
+      const htmlLang = normalizeLocale(rawHtmlLang);
+      if (htmlLang) {
+        return htmlLang;
+      }
+    }
+
+    const pathname =
+      typeof opts.pathname === 'string'
+        ? opts.pathname
+        : doc && doc.location && typeof doc.location.pathname === 'string'
+        ? doc.location.pathname
+        : '';
+    const pathMatch = /^\/(zh-cn|zh-tw|ja|en)(?:\/|$)/i.exec(pathname);
+    if (pathMatch) {
+      const fromPath = normalizeLocale(pathMatch[1]);
+      if (fromPath) {
+        return fromPath;
+      }
+    }
+
+    return 'en';
+  }
+
+  function getMessages(doc, options) {
+    return MESSAGES[resolveLocale(doc, options)];
+  }
 
   const CONTROL_OR_WHITESPACE_RE = /[\u0000-\u001f\u007f\s]/;
   const DOWNLOADABLE_PATH_RE = /^\/downloadables\/([0-9]+)\/deeplink$/;
@@ -268,49 +416,11 @@
     }
   }
 
-  function createActionBar(doc, entry, options) {
+  function attachLaunchClickHandler(launchLink, labelEl, defaultLabel, messages, options) {
     const opts = options || {};
     const nowFn = typeof opts.now === 'function' ? opts.now : Date.now;
     const setTimeoutFn = typeof opts.setTimeout === 'function' ? opts.setTimeout : setTimeout;
-    const copyTextFn = typeof opts.copyText === 'function' ? opts.copyText : null;
     const debounceMs = typeof opts.debounceMs === 'number' ? opts.debounceMs : LAUNCH_DEBOUNCE_MS;
-    const copyFeedbackMs = typeof opts.copyFeedbackMs === 'number' ? opts.copyFeedbackMs : COPY_FEEDBACK_MS;
-    const copyErrorFeedbackMs =
-      typeof opts.copyErrorFeedbackMs === 'number'
-        ? opts.copyErrorFeedbackMs
-        : COPY_ERROR_FEEDBACK_MS;
-
-    const bar = doc.createElement('div');
-    bar.className = 'bvt-action-bar';
-    bar.setAttribute(ACTION_BAR_ATTR, '1');
-    bar.setAttribute(DOWNLOADABLE_ID_ATTR, entry.downloadableId);
-
-    // Native <a href> preserves the synchronous user gesture required by custom protocol handlers.
-    const launchLink = doc.createElement('a');
-    launchLink.className = 'bvt-launch-btn';
-    launchLink.setAttribute('href', entry.schemeUrl);
-    launchLink.setAttribute('rel', 'noopener noreferrer');
-    launchLink.setAttribute(
-      'title',
-      '使用 BOOTH Vault Toolhub（非官方工具）打开此单文件下载链接'
-    );
-
-    const badge = doc.createElement('span');
-    badge.className = 'bvt-badge';
-    badge.setAttribute('aria-hidden', 'true');
-    badge.textContent = 'BVT';
-
-    const label = doc.createElement('span');
-    label.className = 'bvt-label';
-    label.textContent = 'BOOTH Vault Toolhub 下载';
-
-    const unofficialTag = doc.createElement('span');
-    unofficialTag.className = 'bvt-unofficial';
-    unofficialTag.textContent = '非官方';
-
-    launchLink.appendChild(badge);
-    launchLink.appendChild(label);
-    launchLink.appendChild(unofficialTag);
 
     let lastLaunchAt = -Infinity;
     launchLink.addEventListener('click', function (event) {
@@ -327,25 +437,35 @@
       }
       launchLink.setAttribute('aria-busy', 'true');
       // ADR SI-10: content script cannot observe OS protocol launch outcome; keep wording neutral.
-      label.textContent = '已发送唤起请求…';
+      labelEl.textContent = messages.launching;
       setTimeoutFn(function () {
         if (launchLink.classList && typeof launchLink.classList.remove === 'function') {
           launchLink.classList.remove('bvt-launch-btn--launched');
         }
         launchLink.setAttribute('aria-busy', 'false');
-        label.textContent = 'BOOTH Vault Toolhub 下载';
+        labelEl.textContent = defaultLabel;
       }, debounceMs);
     });
+  }
+
+  function createCopyButton(doc, entry, options, buttonLabel, messages) {
+    const opts = options || {};
+    const msg = messages || getMessages(doc, opts);
+    const setTimeoutFn = typeof opts.setTimeout === 'function' ? opts.setTimeout : setTimeout;
+    const copyTextFn = typeof opts.copyText === 'function' ? opts.copyText : null;
+    const copyFeedbackMs = typeof opts.copyFeedbackMs === 'number' ? opts.copyFeedbackMs : COPY_FEEDBACK_MS;
+    const copyErrorFeedbackMs =
+      typeof opts.copyErrorFeedbackMs === 'number'
+        ? opts.copyErrorFeedbackMs
+        : COPY_ERROR_FEEDBACK_MS;
+    const defaultText = buttonLabel || msg.copyLabel;
 
     const copyBtn = doc.createElement('button');
     copyBtn.className = 'bvt-copy-btn';
     copyBtn.setAttribute('type', 'button');
-    copyBtn.setAttribute(
-      'title',
-      '复制此文件的 BOOTH deeplink 链接（未注册协议时可手动粘贴到 CLI / GUI）'
-    );
-    copyBtn.setAttribute('aria-label', '复制 deeplink 链接');
-    copyBtn.textContent = '复制链接';
+    copyBtn.setAttribute('title', msg.copyTitle);
+    copyBtn.setAttribute('aria-label', msg.copyAriaLabel);
+    copyBtn.textContent = defaultText;
 
     let copyBusy = false;
     copyBtn.addEventListener('click', function (event) {
@@ -358,13 +478,13 @@
       copyBusy = true;
 
       const setCopyResult = function (ok) {
-        copyBtn.textContent = ok ? '已复制' : '复制失败，请检查剪贴板权限';
+        copyBtn.textContent = ok ? msg.copied : msg.copyError;
         if (copyBtn.classList && typeof copyBtn.classList.add === 'function') {
           copyBtn.classList.add(ok ? 'bvt-copy-btn--copied' : 'bvt-copy-btn--error');
         }
         setTimeoutFn(
           function () {
-            copyBtn.textContent = '复制链接';
+            copyBtn.textContent = defaultText;
             if (copyBtn.classList && typeof copyBtn.classList.remove === 'function') {
               copyBtn.classList.remove('bvt-copy-btn--copied');
               copyBtn.classList.remove('bvt-copy-btn--error');
@@ -395,9 +515,96 @@
       );
     });
 
+    return copyBtn;
+  }
+
+  function createActionBar(doc, entry, options) {
+    const messages = getMessages(doc, options);
+    const bar = doc.createElement('div');
+    bar.className = 'bvt-action-bar';
+    bar.setAttribute(ACTION_BAR_ATTR, '1');
+    bar.setAttribute(DOWNLOADABLE_ID_ATTR, entry.downloadableId);
+
+    // Native <a href> preserves the synchronous user gesture required by custom protocol handlers.
+    const launchLink = doc.createElement('a');
+    launchLink.className = 'bvt-launch-btn';
+    launchLink.setAttribute('href', entry.schemeUrl);
+    launchLink.setAttribute('rel', 'noopener noreferrer');
+    launchLink.setAttribute('title', messages.launchTitle);
+
+    const badge = doc.createElement('span');
+    badge.className = 'bvt-badge';
+    badge.setAttribute('aria-hidden', 'true');
+    badge.textContent = 'BVT';
+
+    const label = doc.createElement('span');
+    label.className = 'bvt-label';
+    label.textContent = messages.standaloneLabel;
+
+    const unofficialTag = doc.createElement('span');
+    unofficialTag.className = 'bvt-unofficial';
+    unofficialTag.textContent = messages.unofficial;
+
+    launchLink.appendChild(badge);
+    launchLink.appendChild(label);
+    launchLink.appendChild(unofficialTag);
+
+    attachLaunchClickHandler(launchLink, label, messages.standaloneLabel, messages, options);
+
+    const copyBtn = createCopyButton(doc, entry, options, messages.copyLabel, messages);
+
     bar.appendChild(launchLink);
     bar.appendChild(copyBtn);
     return bar;
+  }
+
+  function createCopyOnlyBar(doc, entry, options) {
+    const messages = getMessages(doc, options);
+    const bar = doc.createElement('div');
+    bar.className = 'bvt-action-bar bvt-action-bar--copy-only';
+    bar.setAttribute(ACTION_BAR_ATTR, '1');
+    bar.setAttribute(DOWNLOADABLE_ID_ATTR, entry.downloadableId);
+    bar.appendChild(createCopyButton(doc, entry, options, messages.copyOnlyLabel, messages));
+    return bar;
+  }
+
+  function createSplitLaunchButton(doc, entry, options) {
+    const messages = getMessages(doc, options);
+    // Native <a href> preserves the synchronous user gesture required by custom protocol handlers.
+    const launchLink = doc.createElement('a');
+    launchLink.className = 'bvt-split-launch-btn';
+    launchLink.setAttribute('href', entry.schemeUrl);
+    launchLink.setAttribute('rel', 'noopener noreferrer');
+    launchLink.setAttribute('title', messages.launchTitle);
+
+    const mainLabel = doc.createElement('span');
+    mainLabel.className = 'bvt-split-main';
+    mainLabel.textContent = messages.splitMain;
+
+    const sub = doc.createElement('span');
+    sub.className = 'bvt-split-sub';
+
+    const badge = doc.createElement('span');
+    badge.className = 'bvt-badge';
+    badge.setAttribute('aria-hidden', 'true');
+    badge.textContent = 'BVT';
+
+    const actionCaption = doc.createElement('span');
+    actionCaption.className = 'bvt-split-action';
+    actionCaption.textContent = messages.splitAction;
+
+    const unofficialTag = doc.createElement('span');
+    unofficialTag.className = 'bvt-unofficial';
+    unofficialTag.textContent = messages.unofficial;
+
+    sub.appendChild(badge);
+    sub.appendChild(actionCaption);
+    sub.appendChild(unofficialTag);
+    launchLink.appendChild(mainLabel);
+    launchLink.appendChild(sub);
+
+    attachLaunchClickHandler(launchLink, mainLabel, messages.splitMain, messages, options);
+    return launchLink;
   }
 
   function getNextSiblingElement(node) {
@@ -405,6 +612,86 @@
       return null;
     }
     return node.nextElementSibling !== undefined ? node.nextElementSibling : node.nextSibling;
+  }
+
+  function getPrevSiblingElement(node) {
+    if (!node) {
+      return null;
+    }
+    return node.previousElementSibling !== undefined
+      ? node.previousElementSibling
+      : node.previousSibling;
+  }
+
+  function hasClass(node, cls) {
+    if (!node) {
+      return false;
+    }
+    if (node.classList && typeof node.classList.contains === 'function') {
+      if (node.classList.contains(cls)) {
+        return true;
+      }
+    }
+    if (typeof node.className === 'string') {
+      const classes = node.className.split(/\s+/);
+      for (let i = 0; i < classes.length; i += 1) {
+        if (classes[i] === cls) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function isOfficialDownloadButton(node) {
+    return Boolean(
+      node &&
+        node.tagName &&
+        node.tagName.toUpperCase() === 'A' &&
+        hasClass(node, 'btn') &&
+        hasClass(node, 'add-cart')
+    );
+  }
+
+  function findChildByPredicate(parent, predicate) {
+    const children = (parent && parent.children) || [];
+    for (let i = 0; i < children.length; i += 1) {
+      if (predicate(children[i])) {
+        return children[i];
+      }
+    }
+    return null;
+  }
+
+  function findSplitSlot(container) {
+    const mtWrap = container && container.parentNode;
+    if (!mtWrap || !mtWrap.parentNode) {
+      return null;
+    }
+    const prev = getPrevSiblingElement(mtWrap);
+    if (!prev) {
+      return null;
+    }
+    if (typeof prev.getAttribute === 'function' && prev.getAttribute(SPLIT_PILL_ATTR) === '1') {
+      const wrappedOfficial = findChildByPredicate(prev, isOfficialDownloadButton);
+      return wrappedOfficial ? { existingPill: prev, officialBtn: wrappedOfficial } : null;
+    }
+    if (isOfficialDownloadButton(prev)) {
+      return { existingPill: null, officialBtn: prev };
+    }
+    return null;
+  }
+
+  function unwrapSplitPill(pill) {
+    if (!pill || !pill.parentNode) {
+      return null;
+    }
+    const officialBtn = findChildByPredicate(pill, isOfficialDownloadButton);
+    if (officialBtn) {
+      pill.parentNode.insertBefore(officialBtn, pill);
+    }
+    removeNode(pill);
+    return officialBtn;
   }
 
   function getAdjacentActionBars(container) {
@@ -442,6 +729,24 @@
     return null;
   }
 
+  function getPillLaunchHref(pill) {
+    if (!pill) {
+      return null;
+    }
+    if (typeof pill.querySelector === 'function') {
+      const link = pill.querySelector('a.bvt-split-launch-btn');
+      if (link && typeof link.getAttribute === 'function') {
+        return link.getAttribute('href');
+      }
+    }
+    const fallback = findChildByPredicate(pill, function (child) {
+      return child && child.tagName === 'A' && hasClass(child, 'bvt-split-launch-btn');
+    });
+    return fallback && typeof fallback.getAttribute === 'function'
+      ? fallback.getAttribute('href')
+      : null;
+  }
+
   function removeNode(node) {
     if (!node) {
       return;
@@ -470,21 +775,67 @@
       return { injected: 0, removed: 0, skipped: true };
     }
 
+    const slot = findSplitSlot(container);
     const existingBars = getAdjacentActionBars(container);
     const raw = container.getAttribute('data-dropdown-items');
     const entries = extractValidDeeplinks(raw);
 
+    if (entries.length === 1 && slot && slot.officialBtn) {
+      const entry = entries[0];
+      if (
+        slot.existingPill &&
+        getPillLaunchHref(slot.existingPill) === entry.schemeUrl &&
+        existingBars.length === 1 &&
+        existingBars[0].getAttribute(DOWNLOADABLE_ID_ATTR) === entry.downloadableId &&
+        hasClass(existingBars[0], 'bvt-action-bar--copy-only')
+      ) {
+        return { injected: 0, removed: 0, skipped: true };
+      }
+
+      let removed = 0;
+      if (slot.existingPill) {
+        unwrapSplitPill(slot.existingPill);
+        removed += 1;
+      }
+      for (let i = 0; i < existingBars.length; i += 1) {
+        removeNode(existingBars[i]);
+      }
+      removed += existingBars.length;
+
+      const pill = doc.createElement('div');
+      pill.className = 'bvt-split-pill';
+      pill.setAttribute(SPLIT_PILL_ATTR, '1');
+      pill.setAttribute(DOWNLOADABLE_ID_ATTR, entry.downloadableId);
+
+      // Move official button into split pill without modifying any attribute on officialBtn.
+      slot.officialBtn.parentNode.insertBefore(pill, slot.officialBtn);
+      pill.appendChild(slot.officialBtn);
+      pill.appendChild(createSplitLaunchButton(doc, entry, options));
+
+      const copyOnlyBar = createCopyOnlyBar(doc, entry, options);
+      container.parentNode.insertBefore(copyOnlyBar, container.nextSibling);
+
+      return { injected: 1, removed: removed, skipped: false };
+    }
+
+    let unwrappedCount = 0;
+    if (slot && slot.existingPill) {
+      unwrapSplitPill(slot.existingPill);
+      unwrappedCount = 1;
+    }
+
     // Payload-aware idempotency without writing any attributes onto official DOM nodes.
-    if (barsMatchEntries(existingBars, entries)) {
+    if (unwrappedCount === 0 && barsMatchEntries(existingBars, entries)) {
       return { injected: 0, removed: 0, skipped: true };
     }
 
     for (let i = 0; i < existingBars.length; i += 1) {
       removeNode(existingBars[i]);
     }
+    const totalRemoved = existingBars.length + unwrappedCount;
 
     if (entries.length === 0) {
-      return { injected: 0, removed: existingBars.length, skipped: false };
+      return { injected: 0, removed: totalRemoved, skipped: totalRemoved === 0 };
     }
 
     // Insert as siblings immediately after the container without wrapping or mutating official controls.
@@ -495,7 +846,7 @@
       anchor = bar;
     }
 
-    return { injected: entries.length, removed: existingBars.length, skipped: false };
+    return { injected: entries.length, removed: totalRemoved, skipped: false };
   }
 
   function scanAndInject(doc, options) {
@@ -528,10 +879,15 @@
     REQUIRED_CLIENT: REQUIRED_CLIENT,
     DROPDOWN_SELECTOR: DROPDOWN_SELECTOR,
     ACTION_BAR_ATTR: ACTION_BAR_ATTR,
+    SPLIT_PILL_ATTR: SPLIT_PILL_ATTR,
     DOWNLOADABLE_ID_ATTR: DOWNLOADABLE_ID_ATTR,
     LAUNCH_DEBOUNCE_MS: LAUNCH_DEBOUNCE_MS,
     COPY_FEEDBACK_MS: COPY_FEEDBACK_MS,
     COPY_ERROR_FEEDBACK_MS: COPY_ERROR_FEEDBACK_MS,
+    MESSAGES: MESSAGES,
+    normalizeLocale: normalizeLocale,
+    resolveLocale: resolveLocale,
+    getMessages: getMessages,
     decodeHtmlEntities: decodeHtmlEntities,
     parseDropdownItems: parseDropdownItems,
     validateBoothDeeplinkUrl: validateBoothDeeplinkUrl,

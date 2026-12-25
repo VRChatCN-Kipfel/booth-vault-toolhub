@@ -2,11 +2,20 @@
 
 > **非官方声明**：本扩展是 `booth-vault-toolhub` 项目的**非官方**辅助工具，与 BOOTH / pixiv / BOOTH Library Manager 没有任何官方隶属、合作或背书关系。本扩展采用 Apache-2.0 许可证，完全独立实现，不包含任何第三方 GPL/AGPL 代码，也不使用 BOOTH / pixiv 商标。
 
-本扩展在 BOOTH 商品页的每个可下载项（variation）旁添加一个独立醒目的 **「BOOTH Vault Toolhub 下载（非官方）」** 按钮以及轻量的 **「复制链接」** 按钮：
+本扩展在 BOOTH 商品页的每个可下载项（variation）上提供醒目的 **「BOOTH Vault Toolhub」** 本地下载入口与轻量的 **「复制 Toolhub 链接」** 按钮：
 
+- **默认「左原右进」双半胶囊**（当 `[data-dropdown-items]` 外层 `<div class="mt-[10px]">` 前方紧邻官方免费下载按钮 `<a class="btn rounded-oval add-cart full-length">` 且只有 1 条合法 BLM deeplink 时）：用 `.bvt-split-pill` 将原官方按钮（左）与青色右半胶囊 `BOOTH Vault Toolhub` + `BVT` `本地下载` `非官方`（右）左右并排；下方紧邻 `[data-dropdown-items]` 放置紧凑圆角「复制 Toolhub 链接」按钮；
+- **优雅回落**：若 DOM 结构变动找不到官方按钮，或存在多条 deeplink，则自动回落到 `[data-dropdown-items]` 紧邻的独立 `.bvt-action-bar` 按钮栏；
 - 主按钮使用原生 `<a href="booth-vault-toolhub://deeplink?url=...">` 唤起本地 `BOOTH Vault Toolhub` 桌面端（保留浏览器同步用户手势，内置 1.5s 防连点去抖）；
-- 辅助按钮「复制链接」仅在用户**显式点击**时将当前单个文件的 `https://booth.pm/downloadables/<id>/deeplink?client=booth-library-manager...` 链接复制到剪贴板，作为未安装客户端或未注册协议时的手动粘贴降级入口；
+- 辅助复制按钮仅在用户**显式点击**时将当前单个文件的 `https://booth.pm/downloadables/<id>/deeplink?client=booth-library-manager...` 链接复制到剪贴板（`navigator.clipboard` 不可用时自动回落临时 `readonly <textarea>` + `execCommand('copy')` 并立即清理），作为未安装客户端或未注册协议时的手动粘贴降级入口；
 - 一次点击只对应当前单个可下载文件，**不批量、不整店、不后台抓取**。
+
+## 多语言支持（中 / 日 / 英）
+
+扩展同时提供标准 WebExtension `_locales/`（扩展名 / 简称 / 简介）与页面内按钮三语（`zh_CN` / `ja` / `en`）：
+
+- manifest 使用 `"default_locale": "en"` 与 `__MSG_extName__` / `__MSG_extShortName__` / `__MSG_extDescription__`；
+- 页面按钮文案、冷却提示、复制反馈、`title` 与 `aria-label` 自动按以下优先级切换：**显式 `locale` → 浏览器 UI 语言（`i18n.getUILanguage()` / `navigator.language`）→ `<html lang>` → URL 前缀（`/zh-cn/`、`/zh-tw/`、`/ja/`、`/en/`）→ `en`**（例如中文浏览器打开 `/ja/items/...` 仍显示中文按钮）。
 
 > **关于登录态**：通过本扩展经 `booth-vault-toolhub://` 唤起下载时，桌面端采用模型 B（应用侧用已配置的 Cookie 兑换下载链接），**不承诺「全应用免登录」**；需在 `BOOTH Vault Toolhub` 设置页或配置中保持有效 BOOTH Cookie。
 
@@ -26,8 +35,11 @@
 
 ## 与官方 BOOTH Library Manager 共存说明
 
-- 本扩展**不隐藏、不替换、不移动、不包裹、不自动点击**任何 BOOTH 官方下载按钮、「その他のDL方法」下拉菜单或官方 BOOTH Library Manager（BLM）入口；
-- 本扩展仅在每个 `[data-dropdown-items]` 容器的同级紧邻位置插入独立的 `.bvt-action-bar` 按钮栏，**不向任何官方 DOM 节点写入自定义属性**；
+依据 ADR-0001 v1.2（SI-6 Amended）：
+
+- 本扩展**不隐藏、不替换、不拦截、不自动点击**任何 BOOTH 官方下载按钮、「その他のDL方法」下拉菜单或官方 BOOTH Library Manager（BLM）入口；
+- 默认双半胶囊（`.bvt-split-pill`）仅对官方免费下载按钮做**无损左右并排包裹**，**不向任何官方 DOM 节点（含官方按钮与 `[data-dropdown-items]`）写入或修改自定义属性**，原 `href` 与点击事件完全保留；当载荷变为非法/非 BLM 时自动无损解包还原官方按钮位置；
+- 找不到官方按钮或多条 deeplink 时，回落为仅在 `[data-dropdown-items]` 同级紧邻位置插入独立 `.bvt-action-bar`；
 - 不修改页面脚本、网络请求或页面全局变量；卸载或禁用本扩展后刷新页面即可完全无残留，官方 BLM 可独立正常使用。
 
 ---
@@ -48,7 +60,7 @@
      - 注册表路径：`HKCU\Software\Policies\Google\Chrome\ExtensionInstallAllowlist`（及 `ExtensionInstallSources`）。
 3. 重启浏览器，在 `edge://policy` 或 `chrome://policy` 确认策略生效，再打开 `edge://extensions` / `chrome://extensions` 拖入 `.crx` 安装。
 
-> **实测状态如实说明**：Edge 160 上已验证用户级 `HKCU` 扩展策略可生效；**Chrome 正式版的 `HKCU` 策略生效情况、以及 Edge / Chrome 重启后的 `.crx` 保活状态仍待人工真机验收**。若浏览器策略受限，请改用方式二。
+> **实测状态如实说明**：**Edge 160（非域控 Windows、免 UAC、关闭开发者模式）已实测通过**——仅写入用户级 `HKCU\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallAllowlist` 后拖入离线 `.crx` 可正常安装，且完全重启 Edge 后保活正常（本次使用临时测试密钥；正式发布仍须使用固定 RSA-2048 私钥）。**Chrome 正式版的 `HKCU` 策略生效与 `.crx` 重启保活仍待人工真机验收**。若浏览器策略受限，请改用方式二。
 
 ### 方式二（Chromium 零注册表备选）：`chromium-unpacked.zip` 开发者模式加载
 
@@ -131,12 +143,12 @@ EXTENSION_CRX_KEY_PATH=/path/to/release-signing-key.pem node extension/scripts/p
 
 以下项目无法仅靠无头单测覆盖，须在真实浏览器环境逐项实测并记录版本号与结果：
 
-- [ ] **Edge 离线 `.crx` 安装与重启保活**：配置 `HKCU` 白名单后拖入固定私钥签名的 `.crx`，完全退出并重启 Edge 后扩展仍启用且无拦截提示。
+- [x] **Edge 离线 `.crx` 安装与重启保活**：2026-12-25 在 Edge 160（非域控 Windows、免 UAC、关闭开发者模式）仅写 `HKCU` `ExtensionInstallAllowlist` 拖入临时密钥 CRX3 `.crx` 安装成功，完全退出并重启 Edge 后扩展仍启用且无拦截提示（正式发布须改用固定 RSA-2048 私钥重签）。
 - [ ] **Chrome 正式版 `HKCU` 策略与 `.crx` 重启保活**：验证 Chrome `HKCU\Software\Policies\Google\Chrome\ExtensionInstallAllowlist` 生效、`.crx` 安装及重启后保活状态（如 Chrome 正式版仍限制非域控设备，如实记录并引导使用 `chromium-unpacked.zip`）。
-- [ ] **Chromium `chromium-unpacked.zip` 开发者模式加载**：解压加载后刷新 BOOTH 商品页，确认零报错且样式正常。
+- [x] **Chromium `chromium-unpacked.zip` 开发者模式加载**：2026-12-25 在 Edge 160 实测加载 `extension/dist/chromium-unpacked` 刷新真实 BOOTH 商品页，显示与样式正常。
 - [ ] **Firefox 140+ 临时加载与 AMO Unlisted `.xpi` 签名验收**：先经 `about:debugging` 验证内容脚本与协议唤起，再经 AMO Unlisted 签名后验证正式版 Firefox 永久安装。
 - [ ] **真实 BOOTH 商品页视觉与交互 E2E**：
-  - [ ] 单 variation 与多 variation 免费商品页均在各自 `[data-dropdown-items]` 同级紧邻位置显示独立按钮，未隐藏/遮挡/改动官方按钮与「その他のDL方法」菜单；
+  - [x] 免费商品页双半胶囊布局（全名 `BOOTH Vault Toolhub` + `BVT` 徽标 + `本地下载` + `非官方`）与中/日/英三语人工核验通过（2026-12-25，Edge 160）；仍待补充多 variation 实机截图核验；
   - [ ] 在店铺子域商品页（`https://<shop>.booth.pm/items/<id>`）核验 `[data-dropdown-items]` 中 deeplink 主机是否恒为 `booth.pm`（当前扩展按严格 `booth.pm` fail-closed）；
   - [ ] 点击主按钮触发 `booth-vault-toolhub://deeplink?url=...` 协议唤起确认弹窗，成功拉起本地 `BOOTH Vault Toolhub` 且 1.5s 内连点不重复触发；
   - [ ] 点击「复制链接」按钮后剪贴板内容为完整合法 `https://booth.pm/downloadables/<id>/deeplink?client=booth-library-manager...`，不点击主按钮时不自动改动剪贴板；

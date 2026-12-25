@@ -15,12 +15,13 @@
   const OBSERVER_COALESCE_MS = 60;
   let scheduledTimer = null;
 
-  function isOwnActionBar(node) {
+  function isOwnNode(node) {
     return Boolean(
       node &&
         node.nodeType === 1 &&
         typeof node.getAttribute === 'function' &&
-        node.getAttribute(core.ACTION_BAR_ATTR) === '1'
+        (node.getAttribute(core.ACTION_BAR_ATTR) === '1' ||
+          node.getAttribute(core.SPLIT_PILL_ATTR) === '1')
     );
   }
 
@@ -30,12 +31,15 @@
       if (record.type === 'attributes' && record.attributeName === 'data-dropdown-items') {
         return true;
       }
+      if (isOwnNode(record.target)) {
+        continue;
+      }
       const added = record.addedNodes;
       if (!added || added.length === 0) {
         continue;
       }
       for (let j = 0; j < added.length; j += 1) {
-        if (!isOwnActionBar(added[j])) {
+        if (!isOwnNode(added[j])) {
           return true;
         }
       }

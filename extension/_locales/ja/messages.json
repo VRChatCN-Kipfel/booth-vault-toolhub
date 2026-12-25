@@ -1,0 +1,11 @@
+{
+  "extName": {
+    "message": "BOOTH Vault Toolhub ヘルパー（非公式）"
+  },
+  "extShortName": {
+    "message": "BVT ヘルパー"
+  },
+  "extDescription": {
+    "message": "BOOTH Vault Toolhub の非公式補助拡張機能（BOOTH / pixiv 公式とは無関係）。Cookie を読まず、商品ページにローカルダウンロード導線を追加します。"
+  }
+}

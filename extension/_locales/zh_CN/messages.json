@@ -1,0 +1,11 @@
+{
+  "extName": {
+    "message": "BOOTH Vault Toolhub 助手（非官方）"
+  },
+  "extShortName": {
+    "message": "BVT 助手"
+  },
+  "extDescription": {
+    "message": "BOOTH Vault Toolhub 非官方辅助扩展（与 BOOTH / pixiv 官方无关）。在 BOOTH 商品页提供本地下载入口，不读取 Cookie，无遥测。"
+  }
+}
