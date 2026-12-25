@@ -11,7 +11,9 @@
 
   const SCHEME = 'booth-vault-toolhub';
   const SCHEME_PREFIX = 'booth-vault-toolhub://deeplink?url=';
+  const HANDOFF_PREFIX = 'booth-vault-toolhub://handoff?';
   const MAX_SCHEME_URL_LENGTH = 2048;
+  const MAX_HANDOFF_URL_LENGTH = 4096;
   const REQUIRED_CLIENT = 'booth-library-manager';
   const DROPDOWN_SELECTOR = '[data-dropdown-items]';
   const ACTION_BAR_ATTR = 'data-bvt-action-bar';
@@ -27,6 +29,8 @@
       splitAction: '本地下载',
       standaloneLabel: 'BOOTH Vault Toolhub 下载',
       unofficial: '非官方',
+      exchanging: '正在获取直链…',
+      loginRequired: '请先登录 BOOTH',
       launching: '已发送唤起请求…',
       launchTitle: '使用 BOOTH Vault Toolhub（非官方工具）打开此单文件下载链接',
       copyLabel: '复制链接',
@@ -41,6 +45,8 @@
       splitAction: 'ローカルDL',
       standaloneLabel: 'BOOTH Vault Toolhub でDL',
       unofficial: '非公式',
+      exchanging: '直リンク取得中…',
+      loginRequired: 'BOOTH にログインしてください',
       launching: '起動リクエスト送信中…',
       launchTitle: 'BOOTH Vault Toolhub（非公式ツール）でこの単一ファイルのダウンロードリンクを開きます',
       copyLabel: 'リンクをコピー',
@@ -55,6 +61,8 @@
       splitAction: 'Local DL',
       standaloneLabel: 'Download in Toolhub',
       unofficial: 'Unofficial',
+      exchanging: 'Fetching link…',
+      loginRequired: 'Sign in to BOOTH first',
       launching: 'Launch requested…',
       launchTitle: 'Open this single-file download link in BOOTH Vault Toolhub (unofficial tool)',
       copyLabel: 'Copy link',
@@ -300,6 +308,102 @@
     };
   }
 
+  function isValidDownloadCdnHost(host) {
+    if (typeof host !== 'string') {
+      return false;
+    }
+    const lower = host.replace(/\.$/, '').toLowerCase();
+    if (!lower.endsWith('.booth.pm') || lower.length <= '.booth.pm'.length) {
+      return false;
+    }
+    const labels = lower.split('.');
+    for (let i = 0; i < labels.length; i += 1) {
+      const label = labels[i];
+      if (!label || label.startsWith('-') || label.endsWith('-') || !/^[a-z0-9-]+$/.test(label)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function buildToolHandoffFromLocation(rawLocation) {
+    if (typeof rawLocation !== 'string' || !rawLocation.trim()) {
+      return { status: 'fallback' };
+    }
+    const trimmed = rawLocation.trim();
+    if (trimmed === '/users/sign_in' || trimmed.startsWith('/users/sign_in?')) {
+      return { status: 'login_required' };
+    }
+    if (CONTROL_OR_WHITESPACE_RE.test(trimmed)) {
+      return { status: 'fallback' };
+    }
+
+    let parsed;
+    try {
+      parsed = new URL(trimmed);
+    } catch (_) {
+      return { status: 'fallback' };
+    }
+
+    if (
+      parsed.protocol === 'https:' &&
+      parsed.hostname === 'booth.pm' &&
+      (parsed.pathname === '/users/sign_in' || parsed.pathname.startsWith('/users/sign_in/'))
+    ) {
+      return { status: 'login_required' };
+    }
+
+    if (parsed.protocol !== 'booth-library-manager:') {
+      return { status: 'fallback' };
+    }
+    if (parsed.username !== '' || parsed.password !== '' || parsed.port !== '') {
+      return { status: 'fallback' };
+    }
+    if (parsed.hostname.toLowerCase() !== 'item-import') {
+      return { status: 'fallback' };
+    }
+    if (parsed.pathname !== '' && parsed.pathname !== '/') {
+      return { status: 'fallback' };
+    }
+
+    const dlurl = parsed.searchParams.get('dlurl');
+    if (!dlurl || CONTROL_OR_WHITESPACE_RE.test(dlurl)) {
+      return { status: 'fallback' };
+    }
+    let dlParsed;
+    try {
+      dlParsed = new URL(dlurl);
+    } catch (_) {
+      return { status: 'fallback' };
+    }
+    if (
+      dlParsed.protocol !== 'https:' ||
+      dlParsed.username !== '' ||
+      dlParsed.password !== '' ||
+      dlParsed.port !== '' ||
+      !isValidDownloadCdnHost(dlParsed.hostname)
+    ) {
+      return { status: 'fallback' };
+    }
+
+    const whitelist = ['dlurl', 'downloadable_filename', 'item_id', 'variation_id', 'order_id'];
+    const outParams = new URLSearchParams();
+    for (let i = 0; i < whitelist.length; i += 1) {
+      const key = whitelist[i];
+      const val = parsed.searchParams.get(key);
+      if (val !== null && val !== '') {
+        outParams.set(key, val);
+      }
+    }
+
+    const handoffUrl = HANDOFF_PREFIX + outParams.toString();
+    if (handoffUrl.length > MAX_HANDOFF_URL_LENGTH || CONTROL_OR_WHITESPACE_RE.test(handoffUrl)) {
+      return { status: 'fallback' };
+    }
+
+    return { status: 'handoff', handoffUrl: handoffUrl };
+  }
+
   function parseSchemeUrl(schemeUrl) {
     if (typeof schemeUrl !== 'string' || schemeUrl.length === 0) {
       return { ok: false, reason: 'empty_scheme_url' };
@@ -416,13 +520,36 @@
     }
   }
 
-  function attachLaunchClickHandler(launchLink, labelEl, defaultLabel, messages, options) {
+  function attachLaunchClickHandler(launchLink, labelEl, defaultLabel, messages, options, entry) {
     const opts = options || {};
     const nowFn = typeof opts.now === 'function' ? opts.now : Date.now;
     const setTimeoutFn = typeof opts.setTimeout === 'function' ? opts.setTimeout : setTimeout;
     const debounceMs = typeof opts.debounceMs === 'number' ? opts.debounceMs : LAUNCH_DEBOUNCE_MS;
+    const errorMs =
+      typeof opts.copyErrorFeedbackMs === 'number'
+        ? opts.copyErrorFeedbackMs
+        : COPY_ERROR_FEEDBACK_MS;
+    const exchangeFn = typeof opts.exchangeAndLaunch === 'function' ? opts.exchangeAndLaunch : null;
+    const navigateFn =
+      typeof opts.navigate === 'function'
+        ? opts.navigate
+        : function (url) {
+            if (typeof window !== 'undefined' && window.location && typeof window.location.assign === 'function') {
+              window.location.assign(url);
+            }
+          };
 
     let lastLaunchAt = -Infinity;
+    const scheduleReset = function (delayMs) {
+      setTimeoutFn(function () {
+        if (launchLink.classList && typeof launchLink.classList.remove === 'function') {
+          launchLink.classList.remove('bvt-launch-btn--launched');
+        }
+        launchLink.setAttribute('aria-busy', 'false');
+        labelEl.textContent = defaultLabel;
+      }, delayMs);
+    };
+
     launchLink.addEventListener('click', function (event) {
       const current = nowFn();
       if (current - lastLaunchAt < debounceMs) {
@@ -436,15 +563,43 @@
         launchLink.classList.add('bvt-launch-btn--launched');
       }
       launchLink.setAttribute('aria-busy', 'true');
-      // ADR SI-10: content script cannot observe OS protocol launch outcome; keep wording neutral.
-      labelEl.textContent = messages.launching;
-      setTimeoutFn(function () {
-        if (launchLink.classList && typeof launchLink.classList.remove === 'function') {
-          launchLink.classList.remove('bvt-launch-btn--launched');
-        }
-        launchLink.setAttribute('aria-busy', 'false');
-        labelEl.textContent = defaultLabel;
-      }, debounceMs);
+
+      if (!exchangeFn || !entry) {
+        // ADR SI-10: content script cannot observe OS protocol launch outcome; keep wording neutral.
+        labelEl.textContent = messages.launching;
+        scheduleReset(debounceMs);
+        return;
+      }
+
+      if (event && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
+      labelEl.textContent = messages.exchanging;
+      Promise.resolve()
+        .then(function () {
+          return exchangeFn(entry);
+        })
+        .then(
+          function (res) {
+            if (res && res.status === 'login_required') {
+              labelEl.textContent = messages.loginRequired;
+              scheduleReset(errorMs);
+              return;
+            }
+            labelEl.textContent = messages.launching;
+            if (res && res.status === 'handoff' && typeof res.handoffUrl === 'string') {
+              navigateFn(res.handoffUrl);
+            } else {
+              navigateFn(entry.schemeUrl);
+            }
+            scheduleReset(debounceMs);
+          },
+          function () {
+            labelEl.textContent = messages.launching;
+            navigateFn(entry.schemeUrl);
+            scheduleReset(debounceMs);
+          }
+        );
     });
   }
 
@@ -549,7 +704,7 @@
     launchLink.appendChild(label);
     launchLink.appendChild(unofficialTag);
 
-    attachLaunchClickHandler(launchLink, label, messages.standaloneLabel, messages, options);
+    attachLaunchClickHandler(launchLink, label, messages.standaloneLabel, messages, options, entry);
 
     const copyBtn = createCopyButton(doc, entry, options, messages.copyLabel, messages);
 
@@ -603,7 +758,7 @@
     launchLink.appendChild(mainLabel);
     launchLink.appendChild(sub);
 
-    attachLaunchClickHandler(launchLink, mainLabel, messages.splitMain, messages, options);
+    attachLaunchClickHandler(launchLink, mainLabel, messages.splitMain, messages, options, entry);
     return launchLink;
   }
 
@@ -875,7 +1030,9 @@
   return {
     SCHEME: SCHEME,
     SCHEME_PREFIX: SCHEME_PREFIX,
+    HANDOFF_PREFIX: HANDOFF_PREFIX,
     MAX_SCHEME_URL_LENGTH: MAX_SCHEME_URL_LENGTH,
+    MAX_HANDOFF_URL_LENGTH: MAX_HANDOFF_URL_LENGTH,
     REQUIRED_CLIENT: REQUIRED_CLIENT,
     DROPDOWN_SELECTOR: DROPDOWN_SELECTOR,
     ACTION_BAR_ATTR: ACTION_BAR_ATTR,
@@ -892,6 +1049,7 @@
     parseDropdownItems: parseDropdownItems,
     validateBoothDeeplinkUrl: validateBoothDeeplinkUrl,
     buildSchemeUrl: buildSchemeUrl,
+    buildToolHandoffFromLocation: buildToolHandoffFromLocation,
     parseSchemeUrl: parseSchemeUrl,
     extractValidDeeplinks: extractValidDeeplinks,
     redactDeeplinkForLog: redactDeeplinkForLog,

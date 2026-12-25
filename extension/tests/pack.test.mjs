@@ -94,7 +94,8 @@ test('packExtension produces verified chromium unpacked/zip/crx and firefox unpa
     assert.equal(result.crxVerification.valid, true);
     assert.equal(result.crxVerification.extensionId, result.extensionId);
     assert.equal(result.crxVerification.manifest.manifest_version, 3);
-    assert.deepEqual(result.crxVerification.manifest.permissions, []);
+    assert.deepEqual(result.crxVerification.manifest.permissions, ['webRequest']);
+    assert.deepEqual(result.crxVerification.manifest.host_permissions, ['https://booth.pm/*']);
 
     assert.equal(fs.existsSync(result.chromiumZipPath), true);
     assert.equal(fs.existsSync(result.chromiumCrxPath), true);
@@ -109,6 +110,7 @@ test('packExtension produces verified chromium unpacked/zip/crx and firefox unpa
     assert.equal(xpiEntries.has('_locales/zh_CN/messages.json'), true);
     assert.equal(xpiEntries.has('src/core.js'), true);
     assert.equal(xpiEntries.has('src/content.js'), true);
+    assert.equal(xpiEntries.has('src/bg.js'), true);
     assert.equal(xpiEntries.has('src/content.css'), true);
     assert.equal(xpiEntries.has('icons/icon-16.png'), true);
     assert.equal(xpiEntries.has('icons/icon-48.png'), true);

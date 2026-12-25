@@ -442,36 +442,25 @@ pub fn parse_https_deeplink(raw: &str) -> Result<HttpsDeeplink, DeeplinkError> {
     })
 }
 
-pub fn parse_official_handoff(raw: &str) -> Result<HandoffPayload, DeeplinkError> {
-    if raw.is_empty() || raw.len() > MAX_HANDOFF_URL_LEN || has_control_or_whitespace(raw) {
-        return Err(DeeplinkError::InvalidUrl(
-            "handoff 链接为空、超长或包含非法字符",
-        ));
+fn format_handoff_label(prefix: &str, payload: &HandoffPayload) -> String {
+    let mut parts = Vec::new();
+    if let Some(id) = &payload.item_id {
+        parts.push(format!("item_id={id}"));
     }
-    let Some((scheme, rest)) = raw.split_once("://") else {
-        return Err(DeeplinkError::InvalidUrl(
-            "handoff 链接必须使用 booth-library-manager://item-import 形式",
-        ));
-    };
-    if !scheme.eq_ignore_ascii_case(OFFICIAL_HANDOFF_SCHEME) || rest.is_empty() {
-        return Err(DeeplinkError::InvalidUrl("非 booth-library-manager 协议"));
+    if let Some(id) = &payload.downloadable_id {
+        parts.push(format!("downloadable_id={id}"));
     }
-    let url = Url::parse(raw).map_err(|_| DeeplinkError::InvalidUrl("handoff 链接格式无效"))?;
-    if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
-        return Err(DeeplinkError::InvalidUrl(
-            "handoff 链接不允许认证信息或端口",
-        ));
+    if let Some(name) = &payload.downloadable_filename {
+        parts.push(format!("file={name}"));
     }
-    let host_ok = url
-        .host_str()
-        .is_some_and(|h| h.eq_ignore_ascii_case("item-import"));
-    let path_ok = url.path().is_empty() || url.path() == "/";
-    if !host_ok || !path_ok {
-        return Err(DeeplinkError::InvalidUrl(
-            "handoff 仅支持 booth-library-manager://item-import",
-        ));
+    if parts.is_empty() {
+        prefix.to_string()
+    } else {
+        format!("{prefix} ({})", parts.join(", "))
     }
+}
 
+fn parse_handoff_query(url: &Url) -> Result<HandoffPayload, DeeplinkError> {
     let mut dlurl: Option<SecretUrl> = None;
     let mut downloadable_filename: Option<String> = None;
     let mut item_id: Option<String> = None;
@@ -531,15 +520,48 @@ pub fn parse_official_handoff(raw: &str) -> Result<HandoffPayload, DeeplinkError
     })
 }
 
-pub fn parse_tool_scheme(raw: &str) -> Result<DeeplinkInput, DeeplinkError> {
-    if raw.is_empty() || raw.len() > MAX_DEEPLINK_URL_LEN || has_control_or_whitespace(raw) {
+pub fn parse_official_handoff(raw: &str) -> Result<HandoffPayload, DeeplinkError> {
+    if raw.is_empty() || raw.len() > MAX_HANDOFF_URL_LEN || has_control_or_whitespace(raw) {
         return Err(DeeplinkError::InvalidUrl(
-            "booth-vault-toolhub 链接为空、超过 2048 字符上限或包含非法字符",
+            "handoff 链接为空、超长或包含非法字符",
         ));
     }
     let Some((scheme, rest)) = raw.split_once("://") else {
         return Err(DeeplinkError::InvalidUrl(
-            "booth-vault-toolhub 链接必须使用 booth-vault-toolhub://deeplink?url=... 形式",
+            "handoff 链接必须使用 booth-library-manager://item-import 形式",
+        ));
+    };
+    if !scheme.eq_ignore_ascii_case(OFFICIAL_HANDOFF_SCHEME) || rest.is_empty() {
+        return Err(DeeplinkError::InvalidUrl("非 booth-library-manager 协议"));
+    }
+    let url = Url::parse(raw).map_err(|_| DeeplinkError::InvalidUrl("handoff 链接格式无效"))?;
+    if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+        return Err(DeeplinkError::InvalidUrl(
+            "handoff 链接不允许认证信息或端口",
+        ));
+    }
+    let host_ok = url
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("item-import"));
+    let path_ok = url.path().is_empty() || url.path() == "/";
+    if !host_ok || !path_ok {
+        return Err(DeeplinkError::InvalidUrl(
+            "handoff 仅支持 booth-library-manager://item-import",
+        ));
+    }
+
+    parse_handoff_query(&url)
+}
+
+pub fn parse_tool_scheme(raw: &str) -> Result<DeeplinkInput, DeeplinkError> {
+    if raw.is_empty() || has_control_or_whitespace(raw) {
+        return Err(DeeplinkError::InvalidUrl(
+            "booth-vault-toolhub 链接为空或包含非法字符",
+        ));
+    }
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        return Err(DeeplinkError::InvalidUrl(
+            "booth-vault-toolhub 链接必须使用 booth-vault-toolhub://deeplink?url=... 或 handoff?... 形式",
         ));
     };
     if !scheme.eq_ignore_ascii_case(TOOL_SCHEME) || rest.is_empty() {
@@ -552,13 +574,42 @@ pub fn parse_tool_scheme(raw: &str) -> Result<DeeplinkInput, DeeplinkError> {
             "booth-vault-toolhub 链接不允许认证信息或端口",
         ));
     }
-    let host_ok = url
-        .host_str()
-        .is_some_and(|h| h.eq_ignore_ascii_case("deeplink"));
     let path_ok = url.path().is_empty() || url.path() == "/";
-    if !host_ok || !path_ok {
+    if !path_ok {
         return Err(DeeplinkError::InvalidUrl(
-            "booth-vault-toolhub 仅支持 booth-vault-toolhub://deeplink?url=...",
+            "booth-vault-toolhub 仅支持 deeplink 或 handoff 入口",
+        ));
+    }
+
+    if url
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("handoff"))
+    {
+        if raw.len() > MAX_HANDOFF_URL_LEN {
+            return Err(DeeplinkError::InvalidUrl(
+                "booth-vault-toolhub handoff 链接超过 4096 字符上限",
+            ));
+        }
+        let payload = parse_handoff_query(&url)?;
+        let label = format_handoff_label("booth-vault-toolhub://handoff", &payload);
+        return Ok(DeeplinkInput {
+            kind: DeeplinkKind::ToolScheme,
+            label,
+            target: DeeplinkTarget::Handoff(payload),
+        });
+    }
+
+    if !url
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("deeplink"))
+    {
+        return Err(DeeplinkError::InvalidUrl(
+            "booth-vault-toolhub 仅支持 booth-vault-toolhub://deeplink?url=... 或 handoff?...",
+        ));
+    }
+    if raw.len() > MAX_DEEPLINK_URL_LEN {
+        return Err(DeeplinkError::InvalidUrl(
+            "booth-vault-toolhub 链接超过 2048 字符上限",
         ));
     }
 
@@ -934,10 +985,7 @@ where
     FIcon: Fn(&Path, &Path) -> Result<(), String>,
     FNow: Fn() -> SystemTime,
 {
-    let can_reexchange = matches!(
-        input.kind,
-        DeeplinkKind::HttpsDeeplink | DeeplinkKind::ToolScheme
-    );
+    let can_reexchange = matches!(input.target, DeeplinkTarget::Https(_));
 
     if let DeeplinkTarget::Handoff(payload) = &input.target {
         let now = now_fn();
@@ -2157,6 +2205,80 @@ mod tests {
         assert!(!dest2.exists());
         assert!(part_path(&dest2).exists());
         assert!(err2.user_message().contains("已保留"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_tool_scheme_handoff_validates_redacts_and_disables_reexchange() {
+        let dl = "https%3A%2F%2Fs6.booth.pm%2F00000000-0000-0000-0000-000000000000%2Ff%2F12345678%2F12345678%2Fsample.zip%3FX-Amz-Date%3D20261225T120000Z%26X-Amz-Expires%3D180%26X-Amz-Signature%3DTOPSECRET";
+        let raw = format!(
+            "booth-vault-toolhub://handoff?dlurl={dl}&downloadable_filename=sample.zip&item_id=7437723&variation_id=9988&order_id="
+        );
+        let parsed = parse_tool_scheme(&raw).unwrap();
+        assert_eq!(parsed.kind, DeeplinkKind::ToolScheme);
+        assert!(!parsed.label.contains("TOPSECRET"));
+        assert!(!parsed.label.contains("X-Amz-Signature"));
+        assert!(!parsed.label.contains("s6.booth.pm"));
+        assert!(parsed.label.contains("7437723"));
+        assert!(parsed.label.contains("sample.zip"));
+        assert!(matches!(parsed.target, DeeplinkTarget::Handoff(_)));
+
+        let paid = format!("booth-vault-toolhub://handoff?dlurl={dl}&order_id=ORD999");
+        assert!(matches!(
+            parse_tool_scheme(&paid).unwrap_err(),
+            DeeplinkError::PaidUnsupported
+        ));
+
+        let bad_host = "booth-vault-toolhub://handoff?dlurl=https%3A%2F%2Fevil.example%2Fa.zip";
+        assert!(matches!(
+            parse_tool_scheme(bad_host).unwrap_err(),
+            DeeplinkError::InvalidUrl(_)
+        ));
+
+        let bad_file =
+            format!("booth-vault-toolhub://handoff?dlurl={dl}&downloadable_filename=..%2Fbad.zip");
+        assert!(matches!(
+            parse_tool_scheme(&bad_file).unwrap_err(),
+            DeeplinkError::InvalidFilename
+        ));
+
+        let too_long = format!("{raw}&pad={}", "a".repeat(MAX_HANDOFF_URL_LEN));
+        assert!(matches!(
+            parse_tool_scheme(&too_long).unwrap_err(),
+            DeeplinkError::InvalidUrl(_)
+        ));
+
+        let dir = tmpdir("tool_handoff_no_reexchange");
+        let opts = DeeplinkDownloadOptions {
+            out_root: &dir,
+            dry_run: false,
+            rate_limit: 0.0,
+            keep_failed: false,
+        };
+        let mut exchange_called = false;
+        let err = download_deeplink_with(
+            &parsed,
+            &opts,
+            |_link| {
+                exchange_called = true;
+                panic!("handoff must never call exchange_fn")
+            },
+            |_dlurl, _dest, _can_retry| Ok(()),
+            |id| {
+                Ok(ItemJson {
+                    id: id.to_string(),
+                    name: "Sample Free".to_string(),
+                    price: serde_json::json!(0),
+                    ..ItemJson::default()
+                })
+            },
+            |_t, _d| Ok(()),
+            |_c, _d| Ok(()),
+            || SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000_000),
+        )
+        .unwrap_err();
+        assert!(!exchange_called);
+        assert_eq!(err, DeeplinkError::Expired { can_retry: false });
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

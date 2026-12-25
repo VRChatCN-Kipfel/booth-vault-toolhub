@@ -2,8 +2,9 @@
 //!
 //! 安全与行为契约（ADR-0001 SI-1/SI-2/SI-4）：
 //!   - 单一事实源在 `engine::deeplink`：壳层不自造解析器，前端 TS 不接触原始 URL；
-//!   - 默认仅接受 `booth-vault-toolhub://deeplink?url=...`；`booth-library-manager://item-import?...`
-//!     仅在用户显式开启「官方协议 opt-in 接管」配置时放行，其余 scheme 一律拒绝且脱敏提示；
+//!   - 默认仅接受 `booth-vault-toolhub://deeplink?url=...` 与 `booth-vault-toolhub://handoff?...`；
+//!     `booth-library-manager://item-import?...` 仅在用户显式开启「官方协议 opt-in 接管」配置时放行，
+//!     其余 scheme 一律拒绝且脱敏提示；
 //!   - 校验通过的 `DeeplinkInput`（内含 `SecretUrl`）只留在 Rust 内存并分配短时单次不透明令牌，
 //!     IPC 与前端仅收脱敏摘要；
 //!   - 去重表仅存非可逆指纹，不缓存原始 URL；
@@ -693,5 +694,37 @@ mod tests {
         assert!(!json.contains('?'));
         assert!(json.contains("12345678"));
         assert!(json.contains("9988"));
+    }
+
+    #[test]
+    fn tool_scheme_handoff_accepted_without_official_opt_in_and_redacts_secrets() {
+        let dl = "https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Favatar_v1.zip%3FX-Amz-Date%3D20261225T120000Z%26X-Amz-Expires%3D180%26X-Amz-Signature%3DSENSITIVE_SIG_VALUE";
+        let raw = format!(
+            "booth-vault-toolhub://handoff?dlurl={dl}&downloadable_filename=avatar_v1.zip&item_id=7437723&variation_id=9988&order_id="
+        );
+        let verdict = classify_external_arg(&raw, false);
+        assert!(matches!(verdict, ExternalArgVerdict::Accepted(_)));
+
+        let store = PendingDeeplinks::default();
+        let t0 = Instant::now();
+        let _ = store.take_pending_notices_at(t0);
+
+        let IngestOutcome::Emit(notice) = store.ingest_at(&raw, false, t0) else {
+            panic!("expected emit");
+        };
+        let json = serde_json::to_string(&notice).unwrap();
+        assert!(!json.contains("SENSITIVE_SIG_VALUE"));
+        assert!(!json.contains("X-Amz-Signature"));
+        assert!(!json.contains("s6.booth.pm"));
+        assert!(!json.contains("dlurl"));
+
+        let DeeplinkNotice::Pending { summary } = notice else {
+            panic!("expected pending");
+        };
+        assert!(!summary.requires_cookie);
+        assert_eq!(summary.item_id.as_deref(), Some("7437723"));
+        assert_eq!(summary.downloadable_id.as_deref(), Some("12345678"));
+        assert_eq!(summary.variation_id.as_deref(), Some("9988"));
+        assert_eq!(summary.filename.as_deref(), Some("avatar_v1.zip"));
     }
 }

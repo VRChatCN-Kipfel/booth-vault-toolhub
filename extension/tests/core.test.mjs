@@ -10,6 +10,8 @@ import {
   COPY_ERROR_FEEDBACK_MS,
   DOWNLOADABLE_ID_ATTR,
   LAUNCH_DEBOUNCE_MS,
+  HANDOFF_PREFIX,
+  MAX_HANDOFF_URL_LENGTH,
   MAX_SCHEME_URL_LENGTH,
   MESSAGES,
   REQUIRED_CLIENT,
@@ -17,6 +19,7 @@ import {
   SCHEME_PREFIX,
   SPLIT_PILL_ATTR,
   buildSchemeUrl,
+  buildToolHandoffFromLocation,
   createActionBar,
   decodeHtmlEntities,
   execCommandCopy,
@@ -603,12 +606,11 @@ test('launch button uses neutral ADR SI-10 wording, preserves synchronous first 
   assert.equal(execCommandCopy(createStubDocument(), entry.httpsDeeplink), false);
 });
 
-test('static security audit: source scripts contain zero forbidden APIs (document.cookie, fetch, XHR, eval, innerHTML)', () => {
+test('static security audit: source scripts contain zero forbidden APIs (document.cookie, XHR, eval, innerHTML)', () => {
   const testDir = path.dirname(fileURLToPath(import.meta.url));
-  const srcFiles = ['core.js', 'core.mjs', 'content.js'];
+  const srcFiles = ['core.js', 'core.mjs', 'content.js', 'bg.js'];
   const forbiddenPatterns = [
     /\bdocument\.cookie\b/,
-    /\bfetch\s*\(/,
     /\bXMLHttpRequest\b/,
     /\beval\s*\(/,
     /\bnew\s+Function\b/,
@@ -625,6 +627,9 @@ test('static security audit: source scripts contain zero forbidden APIs (documen
         false,
         `Forbidden pattern ${pattern} matched in extension/src/${name}`
       );
+    }
+    if (name === 'core.js' || name === 'core.mjs') {
+      assert.equal(/\bfetch\s*\(/.test(code), false, `fetch() must stay out of extension/src/${name}`);
     }
   }
 });
@@ -960,5 +965,189 @@ test('i18n resolves zh/ja/en deterministically and localizes split-pill, copy-on
     assert.equal(bar.children[0].children[1].textContent, standaloneLabel);
     assert.equal(bar.children[0].children[2].textContent, unofficial);
   }
+});
+
+test('buildToolHandoffFromLocation validates CDN dlurl, whitelists params, detects login redirect, and rejects unsafe targets', () => {
+  const dlurl =
+    'https://s6.booth.pm/00000000-0000-0000-0000-000000000000/f/12345678/12345678/sample.zip?X-Amz-Date=20261225T120000Z&X-Amz-Expires=180&X-Amz-Signature=REDACTED';
+  const loc =
+    `booth-library-manager://item-import?dlurl=${encodeURIComponent(dlurl)}` +
+    '&downloadable_filename=sample.zip&item_id=7437723&variation_id=9988&order_id=&extra=dropme';
+  const built = buildToolHandoffFromLocation(loc);
+  assert.equal(built.status, 'handoff');
+  assert.ok(built.handoffUrl.startsWith(HANDOFF_PREFIX));
+  assert.ok(built.handoffUrl.length <= MAX_HANDOFF_URL_LENGTH);
+  const parsed = new URL(built.handoffUrl);
+  assert.equal(parsed.searchParams.get('dlurl'), dlurl);
+  assert.equal(parsed.searchParams.get('item_id'), '7437723');
+  assert.equal(parsed.searchParams.get('variation_id'), '9988');
+  assert.equal(parsed.searchParams.get('downloadable_filename'), 'sample.zip');
+  assert.equal(parsed.searchParams.has('extra'), false);
+
+  assert.deepEqual(buildToolHandoffFromLocation('https://booth.pm/users/sign_in'), {
+    status: 'login_required',
+  });
+  assert.deepEqual(buildToolHandoffFromLocation('/users/sign_in'), {
+    status: 'login_required',
+  });
+
+  // Non-*.booth.pm CDN host, bare booth.pm, http, or malformed -> fallback safely.
+  assert.equal(
+    buildToolHandoffFromLocation(
+      'booth-library-manager://item-import?dlurl=https%3A%2F%2Fevil.example%2Fa.zip'
+    ).status,
+    'fallback'
+  );
+  assert.equal(
+    buildToolHandoffFromLocation(
+      'booth-library-manager://item-import?dlurl=https%3A%2F%2Fbooth.pm%2Fa.zip'
+    ).status,
+    'fallback'
+  );
+  assert.equal(
+    buildToolHandoffFromLocation(
+      'booth-library-manager://item-import?dlurl=http%3A%2F%2Fs6.booth.pm%2Fa.zip'
+    ).status,
+    'fallback'
+  );
+  assert.equal(buildToolHandoffFromLocation('https://evil.example/other').status, 'fallback');
+});
+
+test('exchangeAndLaunch flow handles handoff, login_required, and fallback cleanly without touching clipboard', async () => {
+  const doc = createStubDocument();
+  const entry = buildSchemeUrl(
+    'https://booth.pm/downloadables/7626680/deeplink?client=booth-library-manager&variation_id=12451400'
+  );
+  const handoffUrl =
+    'booth-vault-toolhub://handoff?dlurl=https%3A%2F%2Fs6.booth.pm%2Ff%2F1%2F1%2Fa.zip&item_id=7437723';
+
+  // 1) Handoff succeeds -> navigates to booth-vault-toolhub://handoff?...
+  const nav1 = [];
+  const timers1 = [];
+  const bar1 = createActionBar(doc, entry, {
+    locale: 'zh',
+    setTimeout: (fn, ms) => {
+      timers1.push({ fn, ms });
+      return timers1.length;
+    },
+    navigate: (url) => nav1.push(url),
+    exchangeAndLaunch: () => Promise.resolve({ status: 'handoff', handoffUrl }),
+  });
+  const ev1 = bar1.children[0].dispatchClick();
+  assert.equal(ev1.defaultPrevented, true);
+  assert.equal(bar1.children[0].children[1].textContent, '正在获取直链…');
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(nav1, [handoffUrl]);
+  assert.equal(bar1.children[0].children[1].textContent, '已发送唤起请求…');
+  timers1[0].fn();
+  assert.equal(bar1.children[0].children[1].textContent, 'BOOTH Vault Toolhub 下载');
+
+  // 2) Login required -> shows prompt, does NOT navigate.
+  const nav2 = [];
+  const bar2 = createActionBar(doc, entry, {
+    locale: 'zh',
+    setTimeout: () => 1,
+    navigate: (url) => nav2.push(url),
+    exchangeAndLaunch: () => Promise.resolve({ status: 'login_required' }),
+  });
+  bar2.children[0].dispatchClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(nav2, []);
+  assert.equal(bar2.children[0].children[1].textContent, '请先登录 BOOTH');
+
+  // 3) Exchange fallback / error -> falls back to Model-B booth-vault-toolhub://deeplink?url=...
+  const nav3 = [];
+  const bar3 = createActionBar(doc, entry, {
+    locale: 'zh',
+    setTimeout: () => 1,
+    navigate: (url) => nav3.push(url),
+    exchangeAndLaunch: () => Promise.reject(new Error('runtime_down')),
+  });
+  bar3.children[0].dispatchClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(nav3, [entry.schemeUrl]);
+});
+
+test('bg.js captures 302 onHeadersReceived Location and rewrites to booth-vault-toolhub://handoff', async () => {
+  const testDir = path.dirname(fileURLToPath(import.meta.url));
+  const bgCode = fs.readFileSync(path.join(testDir, '..', 'src', 'bg.js'), 'utf8');
+  let headerListener = null;
+  let messageListener = null;
+  let capturedFilter = null;
+  const deeplinkUrl =
+    'https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=9988';
+  const dlurl =
+    'https://s6.booth.pm/00000000-0000-0000-0000-000000000000/f/12345678/12345678/sample.zip?X-Amz-Signature=SIG';
+  const locationHeader =
+    `booth-library-manager://item-import?dlurl=${encodeURIComponent(dlurl)}&item_id=7437723&variation_id=9988&downloadable_filename=sample.zip&order_id=`;
+
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    Map,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    __BVT_BG_TEST__: {},
+    fetch: () => {
+      headerListener({
+        url: deeplinkUrl,
+        responseHeaders: [{ name: 'Location', value: locationHeader }],
+      });
+      return Promise.reject(new TypeError('ERR_UNSAFE_REDIRECT'));
+    },
+    chrome: {
+      webRequest: {
+        onHeadersReceived: {
+          addListener(fn, filter) {
+            headerListener = fn;
+            capturedFilter = filter;
+          },
+        },
+      },
+      runtime: {
+        onMessage: {
+          addListener(fn) {
+            messageListener = fn;
+          },
+        },
+      },
+    },
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(bgCode, sandbox);
+
+  assert.deepEqual(Array.from(capturedFilter.urls), ['https://booth.pm/downloadables/*/deeplink*']);
+  assert.equal(typeof sandbox.__BVT_BG_TEST__.buildToolHandoffFromLocation, 'function');
+
+  // Test arm + onHeadersReceived + collect flow
+  await new Promise((resolve) => {
+    messageListener({ type: 'bvt_arm_exchange', url: deeplinkUrl }, {}, (r) => {
+      assert.equal(r.ok, true);
+      resolve();
+    });
+  });
+  headerListener({
+    url: deeplinkUrl,
+    responseHeaders: [{ name: 'location', value: locationHeader }],
+  });
+  const collected = await new Promise((resolve) => {
+    messageListener({ type: 'bvt_collect_exchange', url: deeplinkUrl }, {}, resolve);
+  });
+  assert.equal(collected.ok, true);
+  assert.equal(collected.result.status, 'handoff');
+  assert.ok(collected.result.handoffUrl.startsWith(HANDOFF_PREFIX));
+
+  // Test service worker exchange fallback flow
+  const swResp = await new Promise((resolve) => {
+    messageListener({ type: 'bvt_sw_exchange', url: deeplinkUrl }, {}, resolve);
+  });
+  assert.equal(swResp.ok, true);
+  assert.equal(swResp.result.status, 'handoff');
+  assert.ok(swResp.result.handoffUrl.startsWith(HANDOFF_PREFIX));
 });
 

@@ -17,18 +17,18 @@
 - manifest 使用 `"default_locale": "en"` 与 `__MSG_extName__` / `__MSG_extShortName__` / `__MSG_extDescription__`；
 - 页面按钮文案、冷却提示、复制反馈、`title` 与 `aria-label` 自动按以下优先级切换：**显式 `locale` → 浏览器 UI 语言（`i18n.getUILanguage()` / `navigator.language`）→ `<html lang>` → URL 前缀（`/zh-cn/`、`/zh-tw/`、`/ja/`、`/en/`）→ `en`**（例如中文浏览器打开 `/ja/items/...` 仍显示中文按钮）。
 
-> **关于登录态**：通过本扩展经 `booth-vault-toolhub://` 唤起下载时，桌面端采用模型 B（应用侧用已配置的 Cookie 兑换下载链接），**不承诺「全应用免登录」**；需在 `BOOTH Vault Toolhub` 设置页或配置中保持有效 BOOTH Cookie。
+> **关于登录态（v1.3 免应用 Cookie 兑换）**：点击主按钮时，扩展会通过仅监听 `https://booth.pm/downloadables/*/deeplink*` 的 `webRequest.onHeadersReceived` 捕获浏览器已登录会话的 `302 Location`，改写为 `booth-vault-toolhub://handoff?...` 直接交给桌面端——**无需在桌面端填写 BOOTH Cookie**，桌面端弹窗还会提前展示文件名与商品 ID。若浏览器侧未能捕获或兑换失败，扩展自动无缝回落为 `booth-vault-toolhub://deeplink?url=...`（模型 B）；未登录时会直接提示「请先登录 BOOTH」。
 
 ---
 
-## 隐私与零权限边界
+## 隐私与最小权限边界（ADR-0001 v1.3 SI-14）
 
-本扩展严格遵循 ADR-0001 的最小权限与安全不变量：
+本扩展严格遵循 ADR-0001 v1.3（SI-14 权限例外审批）的最小权限与安全不变量：
 
-- **零权限**：`"permissions": []`，不申请 `cookies`、`webRequest`、`<all_urls>`、`downloads`、`host_permissions` 等任何权限；
-- **零后台**：不包含 `background` / `service_worker`，仅在匹配 `https://*.booth.pm/items/*` 与 `https://*.booth.pm/*/items/*` 的商品页以 `document_idle` 运行轻量内容脚本；
-- **零数据采集**：不读取 `document.cookie`，不发起 `fetch` / `XMLHttpRequest`，无任何第三方请求、遥测或远程代码；Firefox 变体明确声明 `"data_collection_permissions": { "required": ["none"] }`；
-- **严格校验与不篡改**：仅只读解析 DOM 属性 `[data-dropdown-items]` 中满足 `https://booth.pm/downloadables/<纯数字>/deeplink` 且 `client=booth-library-manager` 的条目，原样保留 `client` 参数不删改；URL 总长上限 2048 字符；不向控制台输出完整敏感链接；
+- **最小权限**：仅申请 `"permissions": ["webRequest"]` 与 `"host_permissions": ["https://booth.pm/*"]`（仅用于监听 `https://booth.pm/downloadables/*/deeplink*` 的 `302 Location` 以实现免应用 Cookie 体验），**绝不申请** `cookies`、`downloads`、`tabs`、`scripting`、`<all_urls>`；
+- **轻量事件后台**：仅运行纯内存 `src/bg.js`（Chromium 为 `service_worker`，Firefox 为 `background.scripts`），匹配列表为空即自动休眠，不持久化、不打日志；内容脚本仍仅匹配 `https://*.booth.pm/items/*` 与 `https://*.booth.pm/*/items/*`（`document_idle`）；
+- **零数据采集**：不读取 `document.cookie`，无任何第三方请求、遥测或远程代码；Firefox 变体明确声明 `"data_collection_permissions": { "required": ["none"] }`；
+- **严格校验与不篡改**：仅只读解析 DOM 属性 `[data-dropdown-items]` 中满足 `https://booth.pm/downloadables/<纯数字>/deeplink` 且 `client=booth-library-manager` 的条目，原样保留 `client` 参数不删改；`booth-vault-toolhub://deeplink?url=...` 上限 2048 字符，`booth-vault-toolhub://handoff?...` 上限 4096 字符且仅放行白名单参数与 `https://*.booth.pm` 下载直链；不向控制台输出完整敏感链接；
 - **安全 DOM 操作**：仅使用 `document.createElement` 与 `textContent` 构建节点，绝不使用 `innerHTML` / `eval` / `new Function`。
 
 ---

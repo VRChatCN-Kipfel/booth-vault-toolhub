@@ -31,6 +31,7 @@ const PACKAGED_RELATIVE_FILES = [
   'icons/icon-128.png',
   'src/core.js',
   'src/content.js',
+  'src/bg.js',
   'src/content.css',
 ];
 
@@ -484,15 +485,25 @@ export function validateManifestSecurity(manifest, target) {
   if (manifest.manifest_version !== 3) {
     errors.push('manifest_version must be 3');
   }
-  if (!Array.isArray(manifest.permissions) || manifest.permissions.length !== 0) {
-    errors.push('permissions must be an empty array []');
+  if (JSON.stringify(manifest.permissions) !== JSON.stringify(['webRequest'])) {
+    errors.push('permissions must be strictly ["webRequest"] (ADR-0001 v1.3 SI-14)');
+  }
+  if (JSON.stringify(manifest.host_permissions) !== JSON.stringify(['https://booth.pm/*'])) {
+    errors.push('host_permissions must be strictly ["https://booth.pm/*"] (ADR-0001 v1.3 SI-14)');
+  }
+  if (target === 'firefox') {
+    if (JSON.stringify(manifest.background) !== JSON.stringify({ scripts: ['src/bg.js'] })) {
+      errors.push('firefox background must be strictly {"scripts":["src/bg.js"]}');
+    }
+  } else if (
+    JSON.stringify(manifest.background) !== JSON.stringify({ service_worker: 'src/bg.js' })
+  ) {
+    errors.push('chromium background must be strictly {"service_worker":"src/bg.js"}');
   }
 
   const forbiddenKeys = [
-    'host_permissions',
     'optional_permissions',
     'optional_host_permissions',
-    'background',
     'web_accessible_resources',
     'externally_connectable',
   ];
