@@ -135,6 +135,48 @@ const NavLabel = styled.span`
   }
 `;
 
+const NavIconWrap = styled.span`
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+`;
+
+const NavBadge = styled.span`
+  flex: none;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--bvt-pill);
+  background: var(--bvt-accent);
+  color: var(--bvt-on-btn);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  @media (max-width: ${RAIL}px) {
+    display: none;
+  }
+`;
+
+const NavDot = styled.span`
+  display: none;
+  @media (max-width: ${RAIL}px) {
+    display: block;
+    position: absolute;
+    top: -2px;
+    right: -3px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--bvt-accent);
+  }
+`;
+
 const NavItem = styled.button<{ $active: boolean }>`
   position: relative;
   display: flex;
@@ -199,6 +241,7 @@ export interface NavItemDef {
   key: string;
   label: string;
   icon: LucideIcon;
+  badge?: number;
 }
 
 export function Sidebar({
@@ -239,9 +282,16 @@ export function Sidebar({
               title={it.label}
               onClick={() => onNavigate(it.key)}
             >
-              <it.icon />
+              <NavIconWrap>
+                <it.icon />
+                {it.badge && it.badge > 0 ? <NavDot aria-hidden /> : null}
+              </NavIconWrap>
               <NavLabel>{it.label}</NavLabel>
-              <NavKbd>{mod}{i + 1}</NavKbd>
+              {it.badge && it.badge > 0 ? (
+                <NavBadge>{it.badge > 99 ? '99+' : it.badge}</NavBadge>
+              ) : (
+                <NavKbd>{mod}{i + 1}</NavKbd>
+              )}
             </NavItem>
           ))}
         </Nav>

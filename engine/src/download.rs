@@ -7,9 +7,11 @@
 //!
 //! 每次块请求都重新签发原始 URL（BOOTH 签名 S3 有时限，重解析保有效）。
 
+use std::fmt;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use reqwest::blocking::{Client, Response};
 use reqwest::header::RANGE;
@@ -23,6 +25,58 @@ const CHUNK: usize = 1 << 16;
 const RANGE_CHUNK: u64 = 64 * 1024;
 /// Range 每块最大重试次数。
 const RANGE_MAX_RETRY: u32 = 6;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
+const PROGRESS_BYTE_STEP: u64 = 256 * 1024;
+const CANCEL_SLEEP_SLICE: Duration = Duration::from_millis(100);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransferProgress {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadError {
+    Cancelled,
+    Failed(String),
+}
+
+impl fmt::Display for DownloadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("已取消下载"),
+            Self::Failed(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for DownloadError {}
+
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|c| c.load(Ordering::Acquire))
+}
+
+fn cancel_and_clean(tmp: &Path) -> DownloadError {
+    let _ = std::fs::remove_file(tmp);
+    DownloadError::Cancelled
+}
+
+fn sleep_cancellable(dur: Duration, cancel: &AtomicBool) -> bool {
+    if dur.is_zero() {
+        return cancel.load(Ordering::Acquire);
+    }
+    let deadline = Instant::now() + dur;
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        std::thread::sleep((deadline - now).min(CANCEL_SLEEP_SLICE));
+    }
+}
 
 /// 下载行为选项。
 ///
@@ -63,17 +117,33 @@ pub fn download(
     dest: &Path,
     opts: DownloadOptions,
 ) -> Result<(), String> {
+    let cancel = AtomicBool::new(false);
+    let mut noop = |_| {};
+    download_with_progress(client, url, dest, opts, &cancel, &mut noop).map_err(|e| match e {
+        DownloadError::Cancelled => e.to_string(),
+        DownloadError::Failed(msg) => msg,
+    })
+}
+
+pub fn download_with_progress(
+    client: &Client,
+    url: &str,
+    dest: &Path,
+    opts: DownloadOptions,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(TransferProgress),
+) -> Result<(), DownloadError> {
     let tmp = part_path(dest);
     let keep = opts.keep_failed;
-    // 1) 快路径：单次流式 GET。
     let mut last_err: Option<String> = None;
     for attempt in 1..=MAX_RETRIES {
+        if cancel.load(Ordering::Acquire) {
+            return Err(cancel_and_clean(&tmp));
+        }
         let headers = crate::session::default_headers();
         match get(client, url, headers) {
             Ok(mut r) => {
                 if !r.status().is_success() {
-                    // 失败分支读 body 安全（响应不再用于下载）；只报状态码时
-                    // 用户无从判断是源站拒绝、Cloudflare 挑战还是凭证失效。
                     let status = r.status().as_u16();
                     let u = r.url().to_string();
                     let diag = crate::http::collect_diag_headers(&r);
@@ -83,55 +153,89 @@ pub fn download(
                     ));
                     break;
                 }
-                if let Err(e) = write_streamed(&mut r, &tmp) {
-                    last_err = Some(e);
-                    if attempt < MAX_RETRIES {
-                        std::thread::sleep(Duration::from_secs(attempt as u64 * 2));
-                        continue;
+                match stream_response_to_part(&mut r, &tmp, Some(cancel), Some(on_progress)) {
+                    Ok(()) => {
+                        last_err = None;
+                        break;
                     }
-                } else {
-                    last_err = None;
-                    break;
+                    Err(DownloadError::Cancelled) => {
+                        return Err(cancel_and_clean(&tmp));
+                    }
+                    Err(DownloadError::Failed(e)) => {
+                        last_err = Some(e);
+                        if attempt < MAX_RETRIES
+                            && sleep_cancellable(Duration::from_secs(attempt as u64 * 2), cancel)
+                        {
+                            return Err(cancel_and_clean(&tmp));
+                        }
+                    }
                 }
             }
             Err(e) => {
                 last_err = Some(e.to_string());
-                if attempt < MAX_RETRIES {
-                    std::thread::sleep(Duration::from_secs(attempt as u64 * 2));
+                if attempt < MAX_RETRIES
+                    && sleep_cancellable(Duration::from_secs(attempt as u64 * 2), cancel)
+                {
+                    return Err(cancel_and_clean(&tmp));
                 }
             }
         }
     }
-    // 2) 兜底：分块 Range 下载（仅当快路径失败）。
-    if last_err.is_some()
-        && let Err(e) = ranged_download(client, url, &tmp)
-    {
-        return Err(fail(&tmp, keep, format!("ranged fallback failed: {e}")));
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancel_and_clean(&tmp));
     }
-    // 3) 假文件校验。
+    if last_err.is_some() {
+        match ranged_download_with(client, url, &tmp, cancel, on_progress) {
+            Ok(()) => {}
+            Err(DownloadError::Cancelled) => return Err(cancel_and_clean(&tmp)),
+            Err(DownloadError::Failed(e)) => {
+                return Err(DownloadError::Failed(fail(
+                    &tmp,
+                    keep,
+                    format!("ranged fallback failed: {e}"),
+                )));
+            }
+        }
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancel_and_clean(&tmp));
+    }
     if opts.check_html
         && let Ok(bytes) = std::fs::read(&tmp)
         && looks_html(&bytes)
     {
-        return Err(fail(&tmp, keep, cookie_required_msg()));
+        return Err(DownloadError::Failed(fail(
+            &tmp,
+            keep,
+            cookie_required_msg(),
+        )));
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancel_and_clean(&tmp));
     }
     // 4) 结构校验：传输成功不等于内容完整（半截包魔数正常、长度非 0，HTML 检查过不了它）。
     //    不在此拦下的话坏包会静默落地，直到下一轮 `is_locally_valid` 才发现要重下，
     //    届时 `.part` 早已不存在，`keep_failed` 也够不着——开关会名不副实。
     //    只对可解析格式生效；rar/7z 判为无法判定，不拦（宁可漏报，不可误报）。
     if crate::integrity::package_health_of(&tmp, dest) == crate::integrity::PackageHealth::Corrupt {
-        return Err(fail(
+        return Err(DownloadError::Failed(fail(
             &tmp,
             keep,
             format!("下载内容损坏，未落盘：{}", dest.display()),
-        ));
+        )));
     }
-    // 5) 原子落盘。
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancel_and_clean(&tmp));
+    }
     if let Err(e) = std::fs::rename(&tmp, dest) {
-        return Err(fail(&tmp, keep, format!("rename {tmp:?} -> {dest:?}: {e}")));
+        return Err(DownloadError::Failed(fail(
+            &tmp,
+            keep,
+            format!("rename {tmp:?} -> {dest:?}: {e}"),
+        )));
     }
     if opts.rate_limit > 0.0 {
-        std::thread::sleep(Duration::from_secs_f64(opts.rate_limit));
+        let _ = sleep_cancellable(Duration::from_secs_f64(opts.rate_limit), cancel);
     }
     Ok(())
 }
@@ -155,41 +259,91 @@ pub fn part_path(dest: &Path) -> std::path::PathBuf {
     std::path::PathBuf::from(s)
 }
 
-/// 流式写入（小文件快路径）。reqwest blocking Response 实现 `std::io::Read`。
-fn write_streamed(r: &mut Response, tmp: &Path) -> Result<(), String> {
-    let mut fh = std::fs::File::create(tmp).map_err(|e| format!("create {tmp:?}: {e}"))?;
+pub(crate) fn stream_response_to_part(
+    r: &mut Response,
+    tmp: &Path,
+    cancel: Option<&AtomicBool>,
+    mut on_progress: Option<&mut dyn FnMut(TransferProgress)>,
+) -> Result<(), DownloadError> {
+    if is_cancelled(cancel) {
+        return Err(DownloadError::Cancelled);
+    }
+    let total = r.content_length();
+    let mut fh = std::fs::File::create(tmp)
+        .map_err(|e| DownloadError::Failed(format!("create {tmp:?}: {e}")))?;
+    if let Some(cb) = on_progress.as_deref_mut() {
+        cb(TransferProgress {
+            downloaded: 0,
+            total,
+        });
+    }
     let mut buf = [0u8; CHUNK];
+    let mut downloaded: u64 = 0;
+    let mut last_bytes: u64 = 0;
+    let mut last_emit = Instant::now();
     loop {
-        let n = r.read(&mut buf).map_err(|e| format!("stream read: {e}"))?;
+        if is_cancelled(cancel) {
+            drop(fh);
+            return Err(DownloadError::Cancelled);
+        }
+        let n = r
+            .read(&mut buf)
+            .map_err(|e| DownloadError::Failed(format!("stream read: {e}")))?;
         if n == 0 {
             break;
         }
-        fh.write_all(&buf[..n]).map_err(|e| format!("write: {e}"))?;
+        fh.write_all(&buf[..n])
+            .map_err(|e| DownloadError::Failed(format!("write: {e}")))?;
+        downloaded += n as u64;
+        if let Some(cb) = on_progress.as_deref_mut()
+            && (last_emit.elapsed() >= PROGRESS_INTERVAL
+                || downloaded.saturating_sub(last_bytes) >= PROGRESS_BYTE_STEP)
+        {
+            cb(TransferProgress { downloaded, total });
+            last_bytes = downloaded;
+            last_emit = Instant::now();
+        }
     }
-    fh.flush().map_err(|e| format!("flush: {e}"))?;
+    fh.flush()
+        .map_err(|e| DownloadError::Failed(format!("flush: {e}")))?;
+    if let Some(cb) = on_progress {
+        cb(TransferProgress {
+            downloaded,
+            total: total.or(Some(downloaded)),
+        });
+    }
     Ok(())
 }
 
 /// 分块 Range 下载（绕过代理切大流）。
 ///
 /// 每次请求重新签发原始 URL，块小、连接短，绕开单响应被代理截断的问题。
-fn ranged_download(client: &Client, url: &str, tmp: &Path) -> Result<(), String> {
-    // 探针：Range: bytes=0-0 拿 Content-Range 得总大小。
+fn ranged_download_with(
+    client: &Client,
+    url: &str,
+    tmp: &Path,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(TransferProgress),
+) -> Result<(), DownloadError> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(DownloadError::Cancelled);
+    }
     let mut headers = crate::session::default_headers();
     headers.insert(RANGE, "bytes=0-0".parse().unwrap());
-    let r = get(client, url, headers).map_err(|e| format!("range probe: {e}"))?;
+    let r = get(client, url, headers)
+        .map_err(|e| DownloadError::Failed(format!("range probe: {e}")))?;
     if !r.status().is_success() {
         let status = r.status().as_u16();
         let u = r.url().to_string();
         let diag = crate::http::collect_diag_headers(&r);
         let body = r.bytes().map(|b| b.to_vec()).unwrap_or_default();
-        return Err(crate::http::describe_failure(
+        return Err(DownloadError::Failed(crate::http::describe_failure(
             "range probe",
             status,
             &u,
             &body,
             &diag,
-        ));
+        )));
     }
     let cr = r
         .headers()
@@ -200,23 +354,43 @@ fn ranged_download(client: &Client, url: &str, tmp: &Path) -> Result<(), String>
     let total = if let Some((_, rest)) = cr.rsplit_once('/') {
         rest.trim()
             .parse::<u64>()
-            .map_err(|_| format!("bad Content-Range {cr:?}"))?
+            .map_err(|_| DownloadError::Failed(format!("bad Content-Range {cr:?}")))?
     } else {
-        return Err(format!(
+        return Err(DownloadError::Failed(format!(
             "server does not support Range (no Content-Range): {cr:?}"
-        ));
+        )));
     };
     if total == 0 {
-        std::fs::File::create(tmp).map_err(|e| e.to_string())?;
+        std::fs::File::create(tmp).map_err(|e| DownloadError::Failed(e.to_string()))?;
+        on_progress(TransferProgress {
+            downloaded: 0,
+            total: Some(0),
+        });
         return Ok(());
     }
-    let mut fh = std::fs::File::create(tmp).map_err(|e| format!("create {tmp:?}: {e}"))?;
+    let mut fh = std::fs::File::create(tmp)
+        .map_err(|e| DownloadError::Failed(format!("create {tmp:?}: {e}")))?;
+    on_progress(TransferProgress {
+        downloaded: 0,
+        total: Some(total),
+    });
     let mut done: u64 = 0;
+    let mut downloaded: u64 = 0;
+    let mut last_bytes: u64 = 0;
+    let mut last_emit = Instant::now();
     let mut buf = [0u8; CHUNK];
     while done < total {
+        if cancel.load(Ordering::Acquire) {
+            drop(fh);
+            return Err(DownloadError::Cancelled);
+        }
         let end = (done + RANGE_CHUNK - 1).min(total - 1);
         let mut ok = false;
-        for _att in 1..=RANGE_MAX_RETRY {
+        for att in 1..=RANGE_MAX_RETRY {
+            if cancel.load(Ordering::Acquire) {
+                drop(fh);
+                return Err(DownloadError::Cancelled);
+            }
             let mut h = crate::session::default_headers();
             h.insert(RANGE, format!("bytes={done}-{end}").parse().unwrap());
             match get(client, url, h) {
@@ -226,41 +400,69 @@ fn ranged_download(client: &Client, url: &str, tmp: &Path) -> Result<(), String>
                         let u = r.url().to_string();
                         let diag = crate::http::collect_diag_headers(&r);
                         let body = r.bytes().map(|b| b.to_vec()).unwrap_or_default();
-                        return Err(crate::http::describe_failure(
+                        return Err(DownloadError::Failed(crate::http::describe_failure(
                             &format!("chunk {done}-{end}"),
                             status,
                             &u,
                             &body,
                             &diag,
-                        ));
+                        )));
                     }
                     loop {
-                        let n = r.read(&mut buf).map_err(|e| format!("chunk read: {e}"))?;
+                        if cancel.load(Ordering::Acquire) {
+                            drop(fh);
+                            return Err(DownloadError::Cancelled);
+                        }
+                        let n = r
+                            .read(&mut buf)
+                            .map_err(|e| DownloadError::Failed(format!("chunk read: {e}")))?;
                         if n == 0 {
                             break;
                         }
-                        fh.write_all(&buf[..n]).map_err(|e| format!("write: {e}"))?;
+                        fh.write_all(&buf[..n])
+                            .map_err(|e| DownloadError::Failed(format!("write: {e}")))?;
+                        downloaded += n as u64;
+                        if last_emit.elapsed() >= PROGRESS_INTERVAL
+                            || downloaded.saturating_sub(last_bytes) >= PROGRESS_BYTE_STEP
+                        {
+                            on_progress(TransferProgress {
+                                downloaded,
+                                total: Some(total),
+                            });
+                            last_bytes = downloaded;
+                            last_emit = Instant::now();
+                        }
                     }
                     ok = true;
                     break;
                 }
                 Err(e) => {
-                    if _att < RANGE_MAX_RETRY {
-                        std::thread::sleep(Duration::from_secs(1));
+                    if att < RANGE_MAX_RETRY {
+                        if sleep_cancellable(Duration::from_secs(1), cancel) {
+                            drop(fh);
+                            return Err(DownloadError::Cancelled);
+                        }
                     } else {
-                        return Err(format!("chunk {done}-{end} failed: {e}"));
+                        return Err(DownloadError::Failed(format!(
+                            "chunk {done}-{end} failed: {e}"
+                        )));
                     }
                 }
             }
         }
         if !ok {
-            return Err(format!(
+            return Err(DownloadError::Failed(format!(
                 "chunk {done}-{end} failed after {RANGE_MAX_RETRY} retries"
-            ));
+            )));
         }
         done = end + 1;
     }
-    fh.flush().map_err(|e| format!("flush: {e}"))?;
+    fh.flush()
+        .map_err(|e| DownloadError::Failed(format!("flush: {e}")))?;
+    on_progress(TransferProgress {
+        downloaded: done,
+        total: Some(total),
+    });
     Ok(())
 }
 
@@ -473,5 +675,90 @@ mod tests {
             with_cookie_hint(cookie_required_msg()),
             cookie_required_msg()
         );
+    }
+
+    fn large_zip_bytes(payload_len: usize) -> Vec<u8> {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            let o = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            w.start_file("blob.bin", o).unwrap();
+            let data = vec![0x5Au8; payload_len];
+            w.write_all(&data).unwrap();
+            w.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn download_with_progress_emits_monotonic_bytes() {
+        let dir = tmpdir("progress");
+        let dest = dir.join("big.zip");
+        let body = large_zip_bytes(160 * 1024);
+        let expected_len = body.len() as u64;
+        let url = serve_bytes(1, body);
+        let cancel = AtomicBool::new(false);
+        let mut events = Vec::new();
+        download_with_progress(&client(), &url, &dest, opts(false), &cancel, &mut |p| {
+            events.push(p);
+        })
+        .unwrap();
+        assert!(dest.exists());
+        assert!(!part_path(&dest).exists());
+        assert!(events.len() >= 2, "expected initial + final progress");
+        assert_eq!(events.first().unwrap().downloaded, 0);
+        assert_eq!(events.first().unwrap().total, Some(expected_len));
+        for pair in events.windows(2) {
+            assert!(pair[1].downloaded >= pair[0].downloaded);
+        }
+        assert_eq!(events.last().unwrap().downloaded, expected_len);
+        assert_eq!(events.last().unwrap().total, Some(expected_len));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_with_progress_cancels_mid_stream_and_cleans_part() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let total_len: usize = 512 * 1024;
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let Ok((mut s, _)) = listener.accept() else {
+                return;
+            };
+            let mut req = [0u8; 2048];
+            let _ = s.read(&mut req);
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
+                 Content-Length: {total_len}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = s.write_all(hdr.as_bytes());
+            let chunk = vec![0x42u8; 64 * 1024];
+            for _ in 0..8 {
+                if s.write_all(&chunk).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        });
+        let url = format!("http://127.0.0.1:{port}/slow.zip");
+        let dir = tmpdir("cancel_mid");
+        let dest = dir.join("slow.zip");
+        let cancel = AtomicBool::new(false);
+        let mut seen = 0usize;
+        let err = download_with_progress(&client(), &url, &dest, opts(true), &cancel, &mut |p| {
+            seen += 1;
+            if p.downloaded > 0 {
+                cancel.store(true, Ordering::Release);
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err, DownloadError::Cancelled);
+        assert!(seen >= 2);
+        assert!(!dest.exists());
+        assert!(!part_path(&dest).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

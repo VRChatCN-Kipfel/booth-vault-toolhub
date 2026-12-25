@@ -36,6 +36,19 @@ export type TaskItem = {
   ambiguous?: boolean;
 };
 
+export type TransferState = {
+  filename?: string;
+  downloaded: number;
+  total?: number;
+  speedBps: number;
+  updatedAt: number;
+};
+
+export type TaskMeta = {
+  itemId?: string;
+  filename?: string;
+};
+
 export type TaskRecord = {
   kind: TaskKind;
   label: string;
@@ -47,6 +60,10 @@ export type TaskRecord = {
   items: TaskItem[];
   logs: string[];
   startedAt: number;
+  finishedAt?: number;
+  sourceTag?: string;
+  meta?: TaskMeta;
+  transfer?: TransferState;
   cmd: string;
   args: Record<string, unknown>;
 };
@@ -67,13 +84,20 @@ export type ProgressEvt = {
   candidates?: TaskCandidate[];
   picked?: string | null;
   ambiguous?: boolean;
+  filename?: string;
+  downloaded?: number;
 };
 
 type TaskState = {
   tasks: Record<string, TaskRecord>;
   latestByKind: Partial<Record<TaskKind, string>>;
-  begin: (taskId: string, init: Pick<TaskRecord, 'kind' | 'label' | 'cmd' | 'args'>) => void;
+  begin: (
+    taskId: string,
+    init: Pick<TaskRecord, 'kind' | 'label' | 'cmd' | 'args' | 'sourceTag' | 'meta'>,
+  ) => void;
   applyEvent: (taskId: string, evt: ProgressEvt) => void;
+  clearCompletedDownloads: () => void;
+  removeTask: (taskId: string) => void;
 };
 
 /**
@@ -109,8 +133,10 @@ export const useTaskStore = create<TaskState>((set) => ({
             items: [],
             logs: [],
             startedAt: Date.now(),
+            sourceTag: init.sourceTag,
+            meta: init.meta,
             cmd: init.cmd,
-            args: stripCookie(init.args),
+            args: stripSensitiveArgs(init.args),
           },
         },
         latestByKind,
@@ -130,6 +156,47 @@ export const useTaskStore = create<TaskState>((set) => ({
           next.done = evt.done ?? next.done;
           next.total = evt.total ?? next.total;
           break;
+        case 'byteProgress': {
+          const now = Date.now();
+          const downloaded = Math.max(0, evt.downloaded ?? 0);
+          const filename = evt.filename ?? next.transfer?.filename;
+          const prev = next.transfer;
+          if (
+            !prev ||
+            (evt.filename && prev.filename && evt.filename !== prev.filename) ||
+            downloaded < prev.downloaded
+          ) {
+            next.transfer = {
+              filename,
+              downloaded,
+              total: evt.total,
+              speedBps: 0,
+              updatedAt: now,
+            };
+          } else {
+            const dt = (now - prev.updatedAt) / 1000;
+            if (dt >= 0.1) {
+              const inst = (downloaded - prev.downloaded) / dt;
+              const speedBps = prev.speedBps > 0 ? prev.speedBps * 0.65 + inst * 0.35 : inst;
+              next.transfer = {
+                filename,
+                downloaded,
+                total: evt.total ?? prev.total,
+                speedBps,
+                updatedAt: now,
+              };
+            } else {
+              next.transfer = {
+                filename,
+                downloaded,
+                total: evt.total ?? prev.total,
+                speedBps: prev.speedBps,
+                updatedAt: prev.updatedAt,
+              };
+            }
+          }
+          break;
+        }
         case 'itemDone':
           next.items = capItems([
             ...next.items,
@@ -171,6 +238,10 @@ export const useTaskStore = create<TaskState>((set) => ({
           const abort = next.items.some(isAbortItem);
           const errCount = next.items.filter((i) => i.status === 'err').length;
           next.status = 'done';
+          next.finishedAt = Date.now();
+          if (next.transfer) {
+            next.transfer = { ...next.transfer, speedBps: 0 };
+          }
           if (abort) {
             next.done = Math.max(next.done, evt.done ?? 0);
             next.failed = Math.max(next.failed, evt.failed ?? 0, errCount);
@@ -185,6 +256,10 @@ export const useTaskStore = create<TaskState>((set) => ({
         }
         case 'cancelled':
           next.status = 'cancelled';
+          next.finishedAt = Date.now();
+          if (next.transfer) {
+            next.transfer = { ...next.transfer, speedBps: 0 };
+          }
           break;
         case 'log':
           next.logs = capped([...next.logs, String(evt.line ?? '')], LOG_CAP);
@@ -193,6 +268,38 @@ export const useTaskStore = create<TaskState>((set) => ({
           break;
       }
       return { tasks: { ...s.tasks, [taskId]: next } };
+    }),
+
+  clearCompletedDownloads: () =>
+    set((s) => {
+      const removed = new Set<string>();
+      const tasks: Record<string, TaskRecord> = {};
+      for (const [id, t] of Object.entries(s.tasks)) {
+        if (isDownloadKind(t.kind) && t.status !== 'running') {
+          removed.add(id);
+        } else {
+          tasks[id] = t;
+        }
+      }
+      if (removed.size === 0) return s;
+      const latestByKind = { ...s.latestByKind };
+      for (const [kind, id] of Object.entries(latestByKind) as [TaskKind, string | undefined][]) {
+        if (id && removed.has(id)) delete latestByKind[kind];
+      }
+      return { tasks, latestByKind };
+    }),
+
+  removeTask: (taskId) =>
+    set((s) => {
+      const t = s.tasks[taskId];
+      if (!t || t.status === 'running') return s;
+      const tasks = { ...s.tasks };
+      delete tasks[taskId];
+      const latestByKind = { ...s.latestByKind };
+      for (const [kind, id] of Object.entries(latestByKind) as [TaskKind, string | undefined][]) {
+        if (id === taskId) delete latestByKind[kind];
+      }
+      return { tasks, latestByKind };
     }),
 }));
 
@@ -223,14 +330,29 @@ function keepTask(
   return latestByKind[t.kind] === id;
 }
 
+const DOWNLOAD_HISTORY_CAP = 50;
+
+export function isDownloadKind(kind: TaskKind): boolean {
+  return kind === 'deeplink' || kind === 'download';
+}
+
 function pruneTasks(
   tasks: Record<string, TaskRecord>,
   latestByKind: Partial<Record<TaskKind, string>>,
   keepId: string,
 ): Record<string, TaskRecord> {
+  const recentDownloads = new Set(
+    Object.entries(tasks)
+      .filter(([, t]) => isDownloadKind(t.kind))
+      .sort((a, b) => b[1].startedAt - a[1].startedAt)
+      .slice(0, DOWNLOAD_HISTORY_CAP)
+      .map(([id]) => id),
+  );
   const next: Record<string, TaskRecord> = {};
   for (const [id, t] of Object.entries(tasks)) {
-    if (id === keepId || keepTask(id, t, latestByKind)) next[id] = t;
+    if (id === keepId || keepTask(id, t, latestByKind) || recentDownloads.has(id)) {
+      next[id] = t;
+    }
   }
   return next;
 }
@@ -253,9 +375,10 @@ function capItems(xs: TaskItem[]): TaskItem[] {
   return xs.filter((i) => keep.has(i));
 }
 
-function stripCookie(args: Record<string, unknown>): Record<string, unknown> {
-  if (!('cookie' in args)) return args;
+function stripSensitiveArgs(args: Record<string, unknown>): Record<string, unknown> {
+  if (!('cookie' in args) && !('token' in args)) return args;
   const next = { ...args };
   delete next.cookie;
+  delete next.token;
   return next;
 }

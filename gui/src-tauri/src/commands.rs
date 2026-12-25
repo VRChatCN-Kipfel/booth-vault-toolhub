@@ -58,6 +58,14 @@ pub enum ProgressEvent {
     },
     /// 进度推进（done/total）。
     Progress { done: usize, total: usize },
+    /// 单文件流式字节进度（已节流）。
+    ByteProgress {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        filename: Option<String>,
+        downloaded: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        total: Option<u64>,
+    },
     /// 单项失败。
     ItemError { id: String, message: String },
     /// 任务完成（含统计；`updateable` 供版本巡检类命令承载「可更新数」，其余命令为 0）。
@@ -290,18 +298,16 @@ pub fn download(
                 dry_run,
                 rate_limit,
                 keep_failed,
-            ) {
-                Ok(true) => {
-                    d += 1;
-                    let _ = on_event.send(ProgressEvent::ItemDone {
-                        id: item_id.clone(),
-                        message: "已下载".to_string(),
-                        status: "ok".to_string(),
-                        path: None,
-                        price: None,
+                &flag,
+                |fname, p| {
+                    let _ = on_event.send(ProgressEvent::ByteProgress {
+                        filename: Some(fname.to_string()),
+                        downloaded: p.downloaded,
+                        total: p.total,
                     });
-                }
-                Ok(false) => {
+                },
+            ) {
+                Ok(res) if !res.has_free => {
                     let _ = on_event.send(ProgressEvent::ItemDone {
                         id: item_id.clone(),
                         message: "无免费文件".to_string(),
@@ -310,7 +316,31 @@ pub fn download(
                         price: None,
                     });
                 }
-                Err(e) => {
+                Ok(res) if res.all_skipped => {
+                    d += 1;
+                    let _ = on_event.send(ProgressEvent::ItemDone {
+                        id: item_id.clone(),
+                        message: "已存在跳过".to_string(),
+                        status: "exists".to_string(),
+                        path: Some(res.folder.display().to_string()),
+                        price: None,
+                    });
+                }
+                Ok(res) => {
+                    d += 1;
+                    let _ = on_event.send(ProgressEvent::ItemDone {
+                        id: item_id.clone(),
+                        message: "已下载".to_string(),
+                        status: "ok".to_string(),
+                        path: Some(res.folder.display().to_string()),
+                        price: None,
+                    });
+                }
+                Err(engine::download::DownloadError::Cancelled) => {
+                    cancelled_now = true;
+                    break;
+                }
+                Err(engine::download::DownloadError::Failed(e)) => {
                     f += 1;
                     let _ = on_event.send(ProgressEvent::ItemError {
                         id: item_id.clone(),
@@ -338,29 +368,41 @@ pub fn download(
             if limit > 0 && d >= limit {
                 break;
             }
-            match engine::deeplink::download_deeplink(
+            match engine::deeplink::download_deeplink_with_progress(
                 &config,
                 cookie.as_deref(),
                 &dl,
                 &dl_opts,
                 icon_fn,
+                &flag,
+                |fname, p| {
+                    let _ = on_event.send(ProgressEvent::ByteProgress {
+                        filename: Some(fname.to_string()),
+                        downloaded: p.downloaded,
+                        total: p.total,
+                    });
+                },
             ) {
                 Ok(outcome) => {
                     d += 1;
-                    let msg = if outcome.dry_run {
-                        format!("[dry-run] {}", outcome.filename)
+                    let (msg, status) = if outcome.dry_run {
+                        (format!("[dry-run] {}", outcome.filename), "ok")
                     } else if outcome.skipped {
-                        format!("{}（已存在跳过）", outcome.filename)
+                        (format!("{}（已存在跳过）", outcome.filename), "exists")
                     } else {
-                        outcome.filename
+                        (outcome.filename, "ok")
                     };
                     let _ = on_event.send(ProgressEvent::ItemDone {
                         id: outcome.item_id.unwrap_or_else(|| dl.label.clone()),
                         message: msg,
-                        status: "ok".to_string(),
+                        status: status.to_string(),
                         path: Some(outcome.target_dir.display().to_string()),
                         price: None,
                     });
+                }
+                Err(engine::deeplink::DeeplinkError::Cancelled) => {
+                    cancelled_now = true;
+                    break;
                 }
                 Err(e) => {
                     f += 1;
@@ -388,7 +430,14 @@ pub fn download(
     }))
 }
 
+struct DownloadOneResult {
+    folder: std::path::PathBuf,
+    has_free: bool,
+    all_skipped: bool,
+}
+
 /// 单个商品下载（spawn_blocking 内执行）。
+#[allow(clippy::too_many_arguments)]
 fn download_one(
     client: &reqwest::blocking::Client,
     out_root: &std::path::Path,
@@ -396,36 +445,65 @@ fn download_one(
     dry_run: bool,
     rate_limit: f64,
     keep_failed: bool,
-) -> Result<bool, String> {
+    cancel: &AtomicBool,
+    mut on_byte: impl FnMut(&str, engine::download::TransferProgress),
+) -> Result<DownloadOneResult, engine::download::DownloadError> {
+    if cancelled(cancel) {
+        return Err(engine::download::DownloadError::Cancelled);
+    }
     let item = engine::fetch::fetch_item(client, item_id)
-        .map_err(|e| format!("获取商品元数据失败: {e}"))?;
+        .map_err(|e| engine::download::DownloadError::Failed(format!("获取商品元数据失败: {e}")))?;
     let files = engine::fetch::free_downloads(&item);
     if files.is_empty() {
-        return Ok(false);
+        return Ok(DownloadOneResult {
+            folder: std::path::PathBuf::new(),
+            has_free: false,
+            all_skipped: false,
+        });
     }
     let folder = engine::organize::target_folder(out_root, &item, item_id);
     if dry_run {
-        return Ok(true);
+        return Ok(DownloadOneResult {
+            folder,
+            has_free: true,
+            all_skipped: false,
+        });
     }
-    std::fs::create_dir_all(&folder).map_err(|e| format!("建目录失败: {e}"))?;
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| engine::download::DownloadError::Failed(format!("建目录失败: {e}")))?;
     engine::organize::write_booth_txt(&folder, &item);
+    let mut all_skipped = true;
     for (url, fname) in files {
-        let dest = folder.join(engine::clean::sanitize(&fname, 120));
+        if cancelled(cancel) {
+            return Err(engine::download::DownloadError::Cancelled);
+        }
+        let safe_name = engine::clean::sanitize(&fname, 120);
+        let dest = folder.join(&safe_name);
         // 幂等：已存在且有效则跳过（判定与整理链共用同一实现，含完整性校验）。
         if engine::organize::is_locally_valid(&dest) {
             continue;
         }
+        all_skipped = false;
         let dl_opts = engine::download::DownloadOptions {
             check_html: true,
             rate_limit: 0.0,
             keep_failed,
         };
-        engine::download::download(client, &url, &dest, dl_opts).map_err(|e| {
-            format!(
-                "下载失败 {fname}: {}",
-                engine::download::with_cookie_hint(e)
-            )
+        engine::download::download_with_progress(client, &url, &dest, dl_opts, cancel, &mut |p| {
+            on_byte(&safe_name, p);
+        })
+        .map_err(|e| match e {
+            engine::download::DownloadError::Cancelled => e,
+            engine::download::DownloadError::Failed(msg) => {
+                engine::download::DownloadError::Failed(format!(
+                    "下载失败 {fname}: {}",
+                    engine::download::with_cookie_hint(msg)
+                ))
+            }
         })?;
+    }
+    if cancelled(cancel) {
+        return Err(engine::download::DownloadError::Cancelled);
     }
     let thumb = engine::fetch::thumb_from_json(&item);
     let cover = folder.join("cover.jpg");
@@ -436,8 +514,14 @@ fn download_one(
         let _ = e;
     }
     apply_icon(&cover, &folder);
-    engine::download::sleep_rate_limit(rate_limit);
-    Ok(true)
+    if !all_skipped {
+        engine::download::sleep_rate_limit(rate_limit);
+    }
+    Ok(DownloadOneResult {
+        folder,
+        has_free: true,
+        all_skipped,
+    })
 }
 
 /// 图标注入（Windows / macOS 走 engine 默认实现）。
@@ -1569,29 +1653,41 @@ pub fn confirm_deeplink_download(
             rate_limit,
             keep_failed,
         };
-        let (done, failed) = match engine::deeplink::download_deeplink(
+        let (done, failed) = match engine::deeplink::download_deeplink_with_progress(
             &config,
             cookie.as_deref(),
             &dl,
             &dl_opts,
             icon_fn,
+            &flag,
+            |fname, p| {
+                let _ = on_event.send(ProgressEvent::ByteProgress {
+                    filename: Some(fname.to_string()),
+                    downloaded: p.downloaded,
+                    total: p.total,
+                });
+            },
         ) {
             Ok(outcome) => {
-                let msg = if outcome.dry_run {
-                    format!("[dry-run] {}", outcome.filename)
+                let (msg, status) = if outcome.dry_run {
+                    (format!("[dry-run] {}", outcome.filename), "ok")
                 } else if outcome.skipped {
-                    format!("{}（已存在跳过）", outcome.filename)
+                    (format!("{}（已存在跳过）", outcome.filename), "exists")
                 } else {
-                    outcome.filename
+                    (outcome.filename, "ok")
                 };
                 let _ = on_event.send(ProgressEvent::ItemDone {
                     id: outcome.item_id.unwrap_or_else(|| dl.label.clone()),
                     message: msg,
-                    status: "ok".to_string(),
+                    status: status.to_string(),
                     path: Some(outcome.target_dir.display().to_string()),
                     price: None,
                 });
                 (1, 0)
+            }
+            Err(engine::deeplink::DeeplinkError::Cancelled) => {
+                let _ = on_event.send(ProgressEvent::Cancelled);
+                return;
             }
             Err(e) => {
                 let _ = on_event.send(ProgressEvent::ItemError {

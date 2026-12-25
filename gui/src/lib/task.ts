@@ -7,6 +7,7 @@ import {
   useTaskStore,
   type ProgressEvt,
   type TaskKind,
+  type TaskMeta,
   type TaskRecord,
   failedItems,
 } from '../store/taskStore';
@@ -32,7 +33,7 @@ const KIND_LABEL: Partial<Record<TaskKind, string>> = {
 export async function runTask(
   cmd: string,
   args: Record<string, unknown>,
-  opts?: { kind?: TaskKind; label?: string },
+  opts?: { kind?: TaskKind; label?: string; sourceTag?: string; meta?: TaskMeta },
 ): Promise<string> {
   const kind = opts?.kind ?? (cmd as TaskKind);
   const label = opts?.label ?? KIND_LABEL[kind] ?? cmd;
@@ -44,7 +45,14 @@ export async function runTask(
     else useTaskStore.getState().applyEvent(taskId, evt);
   };
   const got = await invoke<string>(cmd, { ...args, onEvent: onEventCh });
-  useTaskStore.getState().begin(got, { kind, label, cmd, args });
+  useTaskStore.getState().begin(got, {
+    kind,
+    label,
+    cmd,
+    args,
+    sourceTag: opts?.sourceTag,
+    meta: opts?.meta,
+  });
   taskId = got;
   for (const evt of pending) {
     useTaskStore.getState().applyEvent(taskId, evt);

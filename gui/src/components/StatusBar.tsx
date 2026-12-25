@@ -6,7 +6,7 @@ import { useMemo, useState } from 'react';
 import styled from 'styled-components';
 import { useUiStore } from '../store/uiStore';
 import { useUpdateStore } from '../store/updateStore';
-import { failedItems, useTaskStore, type TaskRecord } from '../store/taskStore';
+import { failedItems, isDownloadKind, useTaskStore, type TaskRecord } from '../store/taskStore';
 import { cancelTask, retryFailed } from '../lib/task';
 import { TextButton } from './ui';
 
@@ -58,6 +58,22 @@ const PopRow = styled.div`
   .meta { flex: none; color: var(--bvt-text2); font-variant-numeric: tabular-nums; }
 `;
 
+const PopFooter = styled.div`
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--bvt-s2) var(--bvt-s2) 0;
+  margin-top: var(--bvt-s1);
+  border-top: 1px solid var(--bvt-border2);
+`;
+
+function taskProgressLabel(t: TaskRecord): string {
+  if (t.status === 'running' && t.transfer?.total && t.transfer.total > 0) {
+    const pct = Math.min(100, Math.round((t.transfer.downloaded / t.transfer.total) * 100));
+    return `${pct}%`;
+  }
+  return `${t.done}/${t.total || '?'}`;
+}
+
 function isRetryableTask(t: TaskRecord): boolean {
   return t.kind !== 'deeplink' && failedItems(t).length > 0;
 }
@@ -65,7 +81,12 @@ function isRetryableTask(t: TaskRecord): boolean {
 function statusBarKey(tasks: Record<string, TaskRecord>): string {
   return Object.entries(tasks)
     .filter(([, t]) => t.status === 'running' || (t.status === 'done' && isRetryableTask(t)))
-    .map(([id, t]) => `${id}:${t.status}:${t.done}:${t.total}:${t.failed}`)
+    .map(([id, t]) => {
+      const pct = t.transfer?.total && t.transfer.total > 0
+        ? Math.min(100, Math.round((t.transfer.downloaded / t.transfer.total) * 100))
+        : '';
+      return `${id}:${t.status}:${t.done}:${t.total}:${t.failed}:${pct}`;
+    })
     .sort()
     .join('|');
 }
@@ -106,18 +127,61 @@ export function StatusBar() {
       {open && (
         <Pop>
           {list.length === 0 && <PopRow>没有进行中的任务</PopRow>}
-          {list.map(([id, t]) => (
-            <PopRow key={id}>
-              <span className="lab">{t.label}</span>
-              <span className="meta">{t.done}/{t.total || '?'}</span>
-              {t.status === 'running' && (
-                <TextButton type="button" onClick={() => void cancelTask(id)}>取消</TextButton>
-              )}
-              {t.status === 'done' && failedItems(t).length > 0 && (
-                <TextButton type="button" onClick={() => void retryFailed(id)}>重试</TextButton>
-              )}
-            </PopRow>
-          ))}
+          {list.map(([id, t]) => {
+            const dl = isDownloadKind(t.kind);
+            return (
+              <PopRow
+                key={id}
+                style={dl ? { cursor: 'pointer' } : undefined}
+                onClick={
+                  dl
+                    ? () => {
+                        setOpen(false);
+                        goTo('downloads');
+                      }
+                    : undefined
+                }
+              >
+                <span className="lab">{t.label}</span>
+                <span className="meta">{taskProgressLabel(t)}</span>
+                {t.status === 'running' && (
+                  <TextButton
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void cancelTask(id);
+                    }}
+                  >
+                    取消
+                  </TextButton>
+                )}
+                {t.status === 'done' && failedItems(t).length > 0 && (
+                  <TextButton
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void retryFailed(id);
+                    }}
+                  >
+                    重试
+                  </TextButton>
+                )}
+              </PopRow>
+            );
+          })}
+          {list.some(([, t]) => isDownloadKind(t.kind)) && (
+            <PopFooter>
+              <TextButton
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  goTo('downloads');
+                }}
+              >
+                前往下载管理
+              </TextButton>
+            </PopFooter>
+          )}
         </Pop>
       )}
     </Bar>
