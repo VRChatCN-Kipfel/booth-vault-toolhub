@@ -24,7 +24,7 @@
 
 | 编号 | 标题 | 状态 | 日期 | 来源 | 摘要 |
 |---|---|---|---|---|---|
-| [ADR-0001](./0001-deeplink-credential-model.md) | BOOTH deeplink 的凭据模型、scheme / 桥接与扩展边界 | Accepted | 2026-12-24 | [#119](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/119)（父任务 [#116](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/116)） | 确立模型 B（离线 `.crx`/`.xpi` 扩展 + `boothvault://`）为主路径、官方 BLM 协议 opt-in 接管为免 Cookie 辅助路径；MSRV 1.90、Win+macOS 首期、免费+已购目标（已购待 E1-6 核验前 fail-closed），正式解锁 #120/#121/#122 |
+| [ADR-0001](./0001-deeplink-credential-model.md) | BOOTH deeplink 的凭据模型、scheme / 桥接与扩展边界 | Amended | 2026-12-25 | [#119](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/119)（父任务 [#116](https://github.com/VRChatCN-Kipfel/booth-vault-toolhub/issues/116)） | 确立模型 B（离线 `.crx`/`.xpi` 扩展 + `booth-vault-toolhub://`）为主路径、官方 BLM 协议 opt-in 接管为免 Cookie 辅助路径；MSRV 1.90、Win+macOS 首期、免费+已购目标（已购待 E1-6 核验前 fail-closed），正式解锁 #120/#121/#122（v1.1 修订自建 scheme 为全名 `booth-vault-toolhub`） |
 
 ## 后续 ADR 占位
 

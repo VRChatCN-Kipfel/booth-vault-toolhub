@@ -137,7 +137,7 @@ pub fn download(
 }
 
 /// 失败收尾：按开关决定保留 `.part` 还是清理，并在保留时上报绝对路径。
-fn fail(tmp: &Path, keep: bool, msg: impl Into<String>) -> String {
+pub(crate) fn fail(tmp: &Path, keep: bool, msg: impl Into<String>) -> String {
     let msg = msg.into();
     if keep && tmp.exists() {
         let abs = std::fs::canonicalize(tmp).unwrap_or_else(|_| tmp.to_path_buf());

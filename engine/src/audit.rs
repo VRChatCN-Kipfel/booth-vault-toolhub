@@ -1557,6 +1557,7 @@ mod tests {
                         .collect(),
                     musics: vec![],
                 }),
+                ..crate::fetch::VariationJson::default()
             }],
             ..crate::fetch::ItemJson::default()
         }

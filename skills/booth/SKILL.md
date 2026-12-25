@@ -133,9 +133,9 @@ CLI 与 MCP 共用同一个结构体，字段不会各自漂移。但两端的�
 ## download 输入与选项（`--shop` / `--items`）
 
 - **店铺**：位置参数 `SHOP` 与 `--shop SHOP` 等价、**二选一**（同时给出会被 clap 拒绝）。接受店铺 URL/子域名，也可放商品链接（此时并入商品列表且不再翻店）。
-- **商品**：`--items URL|ID` 可多次（每次一个链接/裸 ID；一个值里也可粘贴含多个链接/ID 的文本）。支持 BOOTH `/items/<id>` 链接与裸数字 ID（5 位及以上）。链接只取 path 上的 `/items/<id>`，`variation_id`、日期等 query/fragment 数字不再被当商品 ID。
-- **暂不支持（fail-closed）**：`/downloadables/<id>/deeplink` 与 `booth-library-manager://` handoff 目前**整单拒绝**——退出码 `2`、不联网、不落盘，也不会回退去抓店铺；请改用商品页链接或裸 ID（deeplink 下载由 #120 跟进）。非 BOOTH 链接在 `--items` 中静默忽略。
-- **`--json` 错误形态**：`{"command":"error","error":"…","errors":[{"token":"…","kind":"…","message":"…"}]}`；`kind` 为 `deeplink_unsupported` / `handoff_unsupported` / `invalid_item_url` / `unsupported_url`，`token` 已脱敏（去除 query/fragment/userinfo，截断 80 字）。
+- **商品**：`--items URL|ID` 可多次（每次一个链接/裸 ID/deeplink；一个值里也可粘贴含多个链接/ID 的文本）。支持 BOOTH `/items/<id>` 链接、裸数字 ID（5 位及以上）以及单文件 BOOTH deeplink（`https://<booth>/downloadables/<id>/deeplink?client=...`、`booth-vault-toolhub://deeplink?url=...`、`booth-library-manager://item-import?...`）。链接只取 path 上的 `/items/<id>`，`variation_id`、日期等 query/fragment 数字绝不被当商品 ID。
+- **deeplink 边界与 fail-closed**：模型 B（https deeplink / `booth-vault-toolhub://`）使用应用 Cookie 做 no-redirect 兑换，过期最多自动重取 1 次；`booth-library-manager://` 直下白名单 `*.booth.pm` 预签名 `dlurl`（不重取）。缺少 `client`、非白名单域名、路径穿越、递归 `booth-vault-toolhub://`、付费/已购（`order_id` 非空或非确定免费）以及商品元数据缺失/拉取失败一律**拒绝**（输入预检失败退出码 `2`、运行期拒绝退出码 `1`，均不落盘）；非 BOOTH 链接在 `--items` 中静默忽略。
+- **`--json` 错误形态**：`{"command":"error","error":"…","errors":[{"token":"…","kind":"…","message":"…"}]}`；`kind` 为 `invalid_deeplink` / `invalid_handoff` / `paid_unsupported` / `invalid_item_url` / `unsupported_url`，`token` 已脱敏（去除 query/fragment/userinfo，截断 80 字）。
 - **示例**：
 
 ```bash
@@ -205,9 +205,8 @@ booth --json download --items 7437723                                           
 │   └─► booth intake                （扫描 → 逐个判定 → 归档 → 汇总无法判定项）
 │       ├─ 先 --dry-run 看判定，确认后再执行
 │       └─ 无 ID 的压缩包要联网猜身份，**必须加 --yes** 才会执行
-├─ 是 BOOTH 店铺 URL 或商品散链（booth.pm/...）
-│   └─► booth download              （从网上下载免费商品，需 Cookie；--shop/--items 见上）
-│       └─ deeplink / handoff 当前 fail-closed，不支持下载（改用商品页链接或裸 ID）
+├─ 是 BOOTH 店铺 URL、商品散链或 deeplink（booth.pm/... / booth-vault-toolhub:// / booth-library-manager://）
+│   └─► booth download              （下载免费商品或 deeplink 单文件；常规/模型 B 需 Cookie；付费/已购 deeplink fail-closed）
 ├─ 是本地压缩包，文件名含 7 位数字（如 跟随悬浮机-6504842等3个文件.rar）
 │   └─► booth organize              （按 ID 取元数据整理）
 ├─ 是本地压缩包，无 ID，是 BOOTH 商品名（如 SimpleJoinAlert_v100.zip）

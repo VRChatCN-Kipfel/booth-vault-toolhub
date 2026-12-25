@@ -26,7 +26,7 @@ BOOTH 素材统一管理工具 —— VRChat / XR 创作者的 BOOTH 资产全�
 
 ## 功能
 
-- **下载**：整店爬取 / 散链下载 BOOTH 免费商品（variation 级免费筛选、断点续传、假文件校验、限速防封）
+- **下载**：整店爬取 / 散链 / BOOTH deeplink 单文件下载免费商品（variation 级免费筛选、断点续传、假文件校验、限速防封；模型 B deeplink 需应用 Cookie，付费/已购 deeplink 在核验前 fail-closed）
 - **整理**：本地压缩包文件名含 7 位 ID → 按 ID 取元数据归档（无登录）
 - **按名搜索**：文件名无 ID 时，清洗生成搜索候选 → 评分选优 → 归档（UnityPackage 资源名二次验真）
 - **巡检**：文件夹图标三件套（cover.jpg + .folder_icon.ico + desktop.ini）完整性扫描 + 自动修复 + 版本巡检 + 错位纠正
@@ -102,7 +102,7 @@ booth update-check [--proxy]                               # 工具自更新检�
 - 全局 `--json`：结构化输出（MCP 依赖）
 - 退出码：`0` 成功 / `1` 有失败项 / `2` 致命错误
 - 每个子命令 `--help` 有详细说明
-- `download`：位置参数 `SHOP` 与 `--shop <SHOP>` 等价、二选一（同时给会被拒绝）；`--items <链接|ID>` 可多次。支持店铺 URL/子域名、BOOTH `/items/<id>` 链接与裸 ID；`/downloadables/<id>/deeplink` 与 `booth-library-manager://` handoff 当前 fail-closed（退出码 `2`、不联网不落盘），暂不支持下载；非 BOOTH 链接忽略。
+- `download`：位置参数 `SHOP` 与 `--shop <SHOP>` 等价、二选一（同时给会被拒绝）；`--items <链接|ID>` 可多次。支持店铺 URL/子域名、BOOTH `/items/<id>` 链接、裸 ID 以及单文件 BOOTH deeplink（`https://<booth>/downloadables/<id>/deeplink?client=...`、`booth-vault-toolhub://deeplink?url=...` 与 `booth-library-manager://item-import?...`）。模型 B（https / `booth-vault-toolhub://`）依赖应用 Cookie 兑换；`booth-library-manager://` 直下预签名 `dlurl`（仅 `*.booth.pm` 白名单，过期不重取）；付费/已购（含 `order_id` 非空）与非法链接保持 fail-closed（退出码 `2`、不联网不落盘）；非 BOOTH 链接忽略。
 
 ### GUI
 
