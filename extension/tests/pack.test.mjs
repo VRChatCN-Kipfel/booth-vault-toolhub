@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,10 +15,12 @@ import {
   deriveExtensionId,
   packExtension,
   parseZipEntries,
+  validateExtensionVersion,
   verifyCrx3Buffer,
 } from '../scripts/pack.mjs';
 
 const EXTENSION_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PACK_SCRIPT = path.join(EXTENSION_DIR, 'scripts', 'pack.mjs');
 
 test('ZIP writer and parser round-trip with valid EOCD and CRC-32 checks', () => {
   const sampleText = Buffer.from('booth-vault-toolhub-extension '.repeat(40), 'utf8');
@@ -151,6 +154,128 @@ test('packExtension rejects unsafe --out directories and non-empty unrelated sub
     );
     assert.equal(fs.readFileSync(sentinelPath, 'utf8'), 'important-user-file');
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('packExtension overrides version only in outputs and preserves source manifests', () => {
+  const chromiumManifestPath = path.join(EXTENSION_DIR, 'manifest.chromium.json');
+  const firefoxManifestPath = path.join(EXTENSION_DIR, 'manifest.firefox.json');
+  const origChromiumRaw = fs.readFileSync(chromiumManifestPath, 'utf8');
+  const origFirefoxRaw = fs.readFileSync(firefoxManifestPath, 'utf8');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bvt-ext-ver-'));
+  try {
+    const result = packExtension({
+      extensionDir: EXTENSION_DIR,
+      outDir: tmpDir,
+      version: '1.2.3',
+    });
+
+    assert.equal(result.version, '1.2.3');
+
+    const crUnpacked = JSON.parse(
+      fs.readFileSync(path.join(result.chromiumUnpackedDir, 'manifest.json'), 'utf8')
+    );
+    const ffUnpacked = JSON.parse(
+      fs.readFileSync(path.join(result.firefoxUnpackedDir, 'manifest.json'), 'utf8')
+    );
+    assert.equal(crUnpacked.version, '1.2.3');
+    assert.equal(ffUnpacked.version, '1.2.3');
+
+    const zipEntries = parseZipEntries(fs.readFileSync(result.chromiumZipPath));
+    assert.equal(JSON.parse(zipEntries.get('manifest.json').toString('utf8')).version, '1.2.3');
+
+    const xpiEntries = parseZipEntries(fs.readFileSync(result.firefoxXpiPath));
+    assert.equal(JSON.parse(xpiEntries.get('manifest.json').toString('utf8')).version, '1.2.3');
+
+    assert.equal(result.crxVerification.manifest.version, '1.2.3');
+
+    assert.equal(fs.readFileSync(chromiumManifestPath, 'utf8'), origChromiumRaw);
+    assert.equal(fs.readFileSync(firefoxManifestPath, 'utf8'), origFirefoxRaw);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('validateExtensionVersion and packExtension reject invalid versions', () => {
+  for (const valid of ['0', '1.2', '1.2.3', '0.0.0.65535']) {
+    assert.equal(validateExtensionVersion(valid), valid);
+  }
+
+  for (const invalid of ['1.0.0-rc.1', 'v1.0.0', '1.2.3.4.5', '70000', '1.70000.0', '', '1..2', '-1.0.0']) {
+    assert.throws(() => validateExtensionVersion(invalid), /Invalid extension version/i);
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bvt-ext-badver-'));
+    try {
+      assert.throws(
+        () => packExtension({ extensionDir: EXTENSION_DIR, outDir: tmpDir, version: invalid }),
+        /Invalid extension version/i
+      );
+      assert.deepEqual(fs.readdirSync(tmpDir), []);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('packExtension enforces requireKey and skipCrx semantics and mutual exclusion', () => {
+  const prevEnvKey = process.env.EXTENSION_CRX_KEY_PATH;
+  delete process.env.EXTENSION_CRX_KEY_PATH;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bvt-ext-flags-'));
+
+  try {
+    assert.throws(
+      () => packExtension({ extensionDir: EXTENSION_DIR, outDir: tmpDir, requireKey: true }),
+      /Missing required CRX signing key/i
+    );
+    assert.deepEqual(fs.readdirSync(tmpDir), []);
+
+    assert.throws(
+      () =>
+        packExtension({
+          extensionDir: EXTENSION_DIR,
+          outDir: tmpDir,
+          requireKey: true,
+          skipCrx: true,
+        }),
+      /Cannot combine --require-key and --skip-crx/i
+    );
+
+    const skipped = packExtension({
+      extensionDir: EXTENSION_DIR,
+      outDir: tmpDir,
+      skipCrx: true,
+      version: '2.3.4',
+    });
+    assert.equal(skipped.version, '2.3.4');
+    assert.equal(skipped.extensionId, null);
+    assert.equal(skipped.ephemeralKey, false);
+    assert.equal(skipped.chromiumCrxPath, null);
+    assert.equal(skipped.crxVerification, null);
+    assert.equal(fs.existsSync(skipped.chromiumZipPath), true);
+    assert.equal(fs.existsSync(skipped.firefoxXpiPath), true);
+    assert.equal(
+      fs.existsSync(path.join(tmpDir, 'booth-vault-toolhub-extension-chromium.crx')),
+      false
+    );
+
+    const cliOut = execFileSync(
+      process.execPath,
+      [PACK_SCRIPT, '--out', tmpDir, '--skip-crx', '--version', '3.4.5', '--json'],
+      { encoding: 'utf8' }
+    );
+    const parsed = JSON.parse(cliOut);
+    assert.equal(parsed.version, '3.4.5');
+    assert.equal(parsed.extensionId, null);
+    assert.equal(parsed.ephemeralKey, false);
+    assert.equal(parsed.chromiumCrxPath, null);
+    assert.equal(parsed.crxVerification, null);
+    assert.equal(parsed.chromiumZipPath, path.join(tmpDir, 'booth-vault-toolhub-extension-chromium-unpacked.zip'));
+    assert.equal(parsed.firefoxXpiPath, path.join(tmpDir, 'booth-vault-toolhub-extension-firefox.xpi'));
+  } finally {
+    if (prevEnvKey !== undefined) {
+      process.env.EXTENSION_CRX_KEY_PATH = prevEnvKey;
+    }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
