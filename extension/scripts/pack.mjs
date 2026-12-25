@@ -506,8 +506,50 @@ export function validateManifestSecurity(manifest, target) {
   return errors;
 }
 
+function normalizePathForCompare(p) {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function assertSafeOutDir(outDir, extensionDir) {
+  const resolvedOut = path.resolve(outDir);
+  const resolvedExt = path.resolve(extensionDir);
+  const rootDir = path.parse(resolvedOut).root;
+
+  if (normalizePathForCompare(resolvedOut) === normalizePathForCompare(rootDir)) {
+    throw new Error(`Refusing unsafe output directory (filesystem root): ${resolvedOut}`);
+  }
+
+  const relFromOutToExt = path.relative(
+    normalizePathForCompare(resolvedOut),
+    normalizePathForCompare(resolvedExt)
+  );
+  if (
+    relFromOutToExt === '' ||
+    (!relFromOutToExt.startsWith('..') && !path.isAbsolute(relFromOutToExt))
+  ) {
+    throw new Error(
+      `Refusing unsafe output directory (extension source directory or ancestor): ${resolvedOut}`
+    );
+  }
+
+  return resolvedOut;
+}
+
 function writeUnpackedDir(targetDir, manifestText, assetEntries) {
-  fs.rmSync(targetDir, { recursive: true, force: true });
+  if (fs.existsSync(targetDir)) {
+    const stat = fs.lstatSync(targetDir);
+    if (!stat.isDirectory()) {
+      throw new Error(`Refusing to overwrite non-directory target: ${targetDir}`);
+    }
+    const existing = fs.readdirSync(targetDir);
+    if (existing.length > 0 && !fs.existsSync(path.join(targetDir, 'manifest.json'))) {
+      throw new Error(
+        `Refusing to recursively delete non-empty directory without manifest.json: ${targetDir}`
+      );
+    }
+    fs.rmSync(targetDir, { recursive: true, force: true });
+  }
   fs.mkdirSync(targetDir, { recursive: true });
   fs.writeFileSync(path.join(targetDir, 'manifest.json'), manifestText, 'utf8');
   for (const asset of assetEntries) {
@@ -519,8 +561,8 @@ function writeUnpackedDir(targetDir, manifestText, assetEntries) {
 
 export function packExtension(options = {}) {
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-  const extensionDir = options.extensionDir || path.resolve(scriptDir, '..');
-  const outDir = options.outDir || path.join(extensionDir, 'dist');
+  const extensionDir = path.resolve(options.extensionDir || path.resolve(scriptDir, '..'));
+  const outDir = assertSafeOutDir(options.outDir || path.join(extensionDir, 'dist'), extensionDir);
   const keyPath = options.keyPath || process.env.EXTENSION_CRX_KEY_PATH || null;
 
   const chromiumManifestPath = path.join(extensionDir, 'manifest.chromium.json');

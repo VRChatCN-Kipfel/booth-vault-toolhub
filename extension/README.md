@@ -27,7 +27,7 @@
 ## 与官方 BOOTH Library Manager 共存说明
 
 - 本扩展**不隐藏、不替换、不移动、不包裹、不自动点击**任何 BOOTH 官方下载按钮、「その他のDL方法」下拉菜单或官方 BOOTH Library Manager（BLM）入口；
-- 本扩展仅在每个 `[data-dropdown-items]` 容器的同级紧邻位置插入独立的 `.bvt-action-bar` 按钮栏；
+- 本扩展仅在每个 `[data-dropdown-items]` 容器的同级紧邻位置插入独立的 `.bvt-action-bar` 按钮栏，**不向任何官方 DOM 节点写入自定义属性**；
 - 不修改页面脚本、网络请求或页面全局变量；卸载或禁用本扩展后刷新页面即可完全无残留，官方 BLM 可独立正常使用。
 
 ---
@@ -72,6 +72,8 @@
 ---
 
 ## 手动降级粘贴（无扩展 / 未注册协议时）
+
+> **已知限制**：内容脚本无法观测操作系统或浏览器是否实际拉起了本地桌面端。若未安装 `BOOTH Vault Toolhub`、未注册 `booth-vault-toolhub://` 协议，或在浏览器确认弹窗中点了取消，主按钮只会短暂显示「已发送唤起请求…」并在 1.5 秒防连点冷却后恢复，**扩展侧不会也不能弹出错误提示**。遇到此情况请直接使用下方的「复制链接」手动粘贴降级。
 
 若当前浏览器未安装扩展，或系统尚未注册 `booth-vault-toolhub://` 协议：
 
@@ -135,6 +137,7 @@ EXTENSION_CRX_KEY_PATH=/path/to/release-signing-key.pem node extension/scripts/p
 - [ ] **Firefox 140+ 临时加载与 AMO Unlisted `.xpi` 签名验收**：先经 `about:debugging` 验证内容脚本与协议唤起，再经 AMO Unlisted 签名后验证正式版 Firefox 永久安装。
 - [ ] **真实 BOOTH 商品页视觉与交互 E2E**：
   - [ ] 单 variation 与多 variation 免费商品页均在各自 `[data-dropdown-items]` 同级紧邻位置显示独立按钮，未隐藏/遮挡/改动官方按钮与「その他のDL方法」菜单；
+  - [ ] 在店铺子域商品页（`https://<shop>.booth.pm/items/<id>`）核验 `[data-dropdown-items]` 中 deeplink 主机是否恒为 `booth.pm`（当前扩展按严格 `booth.pm` fail-closed）；
   - [ ] 点击主按钮触发 `booth-vault-toolhub://deeplink?url=...` 协议唤起确认弹窗，成功拉起本地 `BOOTH Vault Toolhub` 且 1.5s 内连点不重复触发；
   - [ ] 点击「复制链接」按钮后剪贴板内容为完整合法 `https://booth.pm/downloadables/<id>/deeplink?client=booth-library-manager...`，不点击主按钮时不自动改动剪贴板；
   - [ ] 控制台无未捕获异常、无敏感 URL 打印，Network 面板无扩展发起的额外网络请求；

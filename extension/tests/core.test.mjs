@@ -7,8 +7,8 @@ import vm from 'node:vm';
 
 import {
   ACTION_BAR_ATTR,
+  COPY_ERROR_FEEDBACK_MS,
   DOWNLOADABLE_ID_ATTR,
-  INJECTED_ATTR,
   LAUNCH_DEBOUNCE_MS,
   MAX_SCHEME_URL_LENGTH,
   REQUIRED_CLIENT,
@@ -17,6 +17,7 @@ import {
   buildSchemeUrl,
   createActionBar,
   decodeHtmlEntities,
+  execCommandCopy,
   extractValidDeeplinks,
   injectForContainer,
   parseDropdownItems,
@@ -52,6 +53,8 @@ class StubElement {
     this.children = [];
     this.parentNode = null;
     this.textContent = '';
+    this.value = '';
+    this.style = {};
     this.listeners = new Map();
     this.classList = new StubClassList(this);
     this._className = '';
@@ -105,6 +108,34 @@ class StubElement {
       this.children.splice(idx, 0, newNode);
     }
     return newNode;
+  }
+
+  removeChild(child) {
+    const idx = this.children.indexOf(child);
+    if (idx !== -1) {
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+
+  remove() {
+    if (this.parentNode) {
+      this.parentNode.removeChild(this);
+    }
+  }
+
+  focus() {}
+
+  select() {}
+
+  setSelectionRange() {}
+
+  querySelector(selector) {
+    if (selector === 'a.bvt-launch-btn') {
+      return this.findAll((el) => el.tagName === 'A' && el.classList.contains('bvt-launch-btn'))[0] || null;
+    }
+    return null;
   }
 
   addEventListener(type, fn) {
@@ -359,21 +390,22 @@ test('multi-variation injection binds each container independently, preserves of
   assert.equal(firstRun.containersScanned, 3);
   assert.equal(firstRun.buttonsInjected, 2);
 
-  // Coexistence: official button and dropdown untouched in variation1, action bar inserted as sibling after dropdown1.
+  // Coexistence: official button and dropdown untouched in variation1, zero custom attributes on official container.
   assert.equal(variation1.children.length, 3);
   assert.equal(variation1.children[0], officialBtn1);
   assert.equal(variation1.children[1], dropdown1);
   assert.equal(variation1.children[2].getAttribute(ACTION_BAR_ATTR), '1');
   assert.equal(variation1.children[2].getAttribute(DOWNLOADABLE_ID_ATTR), '1111111');
-  assert.equal(dropdown1.getAttribute(INJECTED_ATTR), '1');
+  assert.deepEqual([...dropdown1.attributes.keys()].sort(), ['data-dropdown-items', 'data-test']);
 
   assert.equal(variation2.children.length, 2);
   assert.equal(variation2.children[0], dropdown2);
   assert.equal(variation2.children[1].getAttribute(DOWNLOADABLE_ID_ATTR), '2222222');
+  assert.deepEqual([...dropdown2.attributes.keys()], ['data-dropdown-items']);
 
-  // Invalid / non-BLM container must not receive any injected node.
+  // Invalid / non-BLM container must not receive any injected node or attribute.
   assert.equal(variation3Invalid.children.length, 1);
-  assert.equal(dropdown3.getAttribute(INJECTED_ATTR), null);
+  assert.deepEqual([...dropdown3.attributes.keys()], ['data-dropdown-items']);
 
   // Verify href binding does not cross variations.
   const link1 = variation1.children[2].children[0];
@@ -389,13 +421,54 @@ test('multi-variation injection binds each container independently, preserves of
   assert.equal(variation1.children.length, 3);
   assert.equal(variation2.children.length, 2);
 
-  // Single-container re-check.
+  // Single-container re-check with unchanged payload skips without mutating.
   const thirdRun = injectForContainer(doc, dropdown1);
   assert.equal(thirdRun.skipped, true);
   assert.equal(thirdRun.injected, 0);
+  assert.equal(thirdRun.removed, 0);
+
+  // In-place update of data-dropdown-items on reused container must rebuild stale bar.
+  dropdown1.setAttribute(
+    'data-dropdown-items',
+    JSON.stringify([
+      {
+        text: 'BOOTH Library ManagerでDL',
+        deeplinkDownloadableUrl:
+          'https://booth.pm/downloadables/9999999/deeplink?client=booth-library-manager&variation_id=509',
+      },
+    ])
+  );
+  const rebuildRun = injectForContainer(doc, dropdown1);
+  assert.equal(rebuildRun.skipped, false);
+  assert.equal(rebuildRun.removed, 1);
+  assert.equal(rebuildRun.injected, 1);
+  assert.equal(variation1.children.length, 3);
+  assert.equal(variation1.children[2].getAttribute(DOWNLOADABLE_ID_ATTR), '9999999');
+  assert.equal(
+    parseSchemeUrl(variation1.children[2].children[0].getAttribute('href')).downloadableId,
+    '9999999'
+  );
+  assert.deepEqual([...dropdown1.attributes.keys()].sort(), ['data-dropdown-items', 'data-test']);
+
+  // Updating container to invalid / non-BLM payload must remove stale action bar.
+  dropdown1.setAttribute(
+    'data-dropdown-items',
+    JSON.stringify([
+      {
+        text: 'VRoid only',
+        deeplinkDownloadableUrl:
+          'https://booth.pm/downloadables/9999999/deeplink?client=vroid&variation_id=509',
+      },
+    ])
+  );
+  const clearRun = injectForContainer(doc, dropdown1);
+  assert.equal(clearRun.skipped, false);
+  assert.equal(clearRun.removed, 1);
+  assert.equal(clearRun.injected, 0);
+  assert.equal(variation1.children.length, 2);
 });
 
-test('launch button preserves synchronous first click gesture, debounces rapid double-clicks, and copy button only copies on explicit click', async () => {
+test('launch button uses neutral ADR SI-10 wording, preserves synchronous first click gesture, debounces rapid double-clicks, and copy button falls back to execCommandCopy', async () => {
   const doc = createStubDocument();
   let fakeNow = 10000;
   const timers = [];
@@ -417,12 +490,14 @@ test('launch button preserves synchronous first click gesture, debounces rapid d
   });
 
   const [launchLink, copyBtn] = bar.children;
+  const launchLabel = launchLink.children[1];
   assert.equal(copied.length, 0, 'Must never auto-copy to clipboard');
 
   // First click: MUST NOT call preventDefault so browser processes native <a href> gesture.
   const click1 = launchLink.dispatchClick();
   assert.equal(click1.defaultPrevented, false);
   assert.equal(launchLink.classList.contains('bvt-launch-btn--launched'), true);
+  assert.equal(launchLabel.textContent, '已发送唤起请求…');
   assert.equal(copied.length, 0, 'Clicking main launch button must not touch clipboard');
 
   // Rapid second click within 1.5s debounce window: MUST be prevented.
@@ -434,6 +509,7 @@ test('launch button preserves synchronous first click gesture, debounces rapid d
   fakeNow += LAUNCH_DEBOUNCE_MS;
   timers[0].fn();
   assert.equal(launchLink.classList.contains('bvt-launch-btn--launched'), false);
+  assert.equal(launchLabel.textContent, 'BOOTH Vault Toolhub 下载');
   const click3 = launchLink.dispatchClick();
   assert.equal(click3.defaultPrevented, false);
 
@@ -443,6 +519,58 @@ test('launch button preserves synchronous first click gesture, debounces rapid d
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(copied, [entry.httpsDeeplink]);
   assert.equal(copyBtn.textContent, '已复制');
+
+  // Fallback path: when clipboard API rejects, execCommandCopy copies text and removes temporary textarea.
+  const fallbackDoc = createStubDocument();
+  const execCopied = [];
+  fallbackDoc.execCommand = (cmd) => {
+    assert.equal(cmd, 'copy');
+    const ta = fallbackDoc.body.findAll((el) => el.tagName === 'TEXTAREA')[0];
+    assert.ok(ta, 'Temporary textarea must be mounted during execCommand');
+    assert.equal(ta.getAttribute('readonly'), '');
+    execCopied.push(ta.value);
+    return true;
+  };
+  const fallbackTimers = [];
+  const fallbackBar = createActionBar(fallbackDoc, entry, {
+    setTimeout: (fn, ms) => {
+      fallbackTimers.push({ fn, ms });
+      return fallbackTimers.length;
+    },
+    copyText: () => Promise.reject(new Error('clipboard_denied')),
+  });
+  fallbackBar.children[1].dispatchClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(execCopied, [entry.httpsDeeplink]);
+  assert.equal(fallbackBar.children[1].textContent, '已复制');
+  assert.equal(
+    fallbackDoc.body.findAll((el) => el.tagName === 'TEXTAREA').length,
+    0,
+    'Temporary textarea must be removed immediately in finally'
+  );
+
+  // Double-failure path: both clipboard and execCommand fail -> actionable error for 2.5s.
+  const failDoc = createStubDocument();
+  failDoc.execCommand = () => false;
+  const failTimers = [];
+  const failBar = createActionBar(failDoc, entry, {
+    setTimeout: (fn, ms) => {
+      failTimers.push({ fn, ms });
+      return failTimers.length;
+    },
+    copyText: () => Promise.reject(new Error('clipboard_denied')),
+  });
+  failBar.children[1].dispatchClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(failBar.children[1].textContent, '复制失败，请检查剪贴板权限');
+  assert.equal(failBar.children[1].classList.contains('bvt-copy-btn--error'), true);
+  assert.equal(failTimers[0].ms, COPY_ERROR_FEEDBACK_MS);
+  assert.equal(failDoc.body.findAll((el) => el.tagName === 'TEXTAREA').length, 0);
+  failTimers[0].fn();
+  assert.equal(failBar.children[1].textContent, '复制链接');
+
+  // Direct execCommandCopy guard when execCommand unavailable.
+  assert.equal(execCommandCopy(createStubDocument(), entry.httpsDeeplink), false);
 });
 
 test('static security audit: source scripts contain zero forbidden APIs (document.cookie, fetch, XHR, eval, innerHTML)', () => {
@@ -493,12 +621,15 @@ test('browser classic-script execution: core.js + content.js run in isolated wor
   doc.body.appendChild(variation1);
 
   let observerCallback = null;
+  let observedOptions = null;
   let scheduledFn = null;
   class StubMutationObserver {
     constructor(cb) {
       observerCallback = cb;
     }
-    observe() {}
+    observe(_target, opts) {
+      observedOptions = opts;
+    }
   }
 
   const sandbox = {
@@ -518,11 +649,13 @@ test('browser classic-script execution: core.js + content.js run in isolated wor
   vm.runInContext(contentCode, sandbox);
 
   assert.equal('__BVT_CORE__' in sandbox, false, 'content.js should remove isolated-world global reference');
+  assert.equal(observedOptions.attributes, true);
+  assert.deepEqual(Array.from(observedOptions.attributeFilter), ['data-dropdown-items']);
   assert.equal(variation1.children.length, 2);
   assert.equal(variation1.children[1].getAttribute(DOWNLOADABLE_ID_ATTR), '5555555');
 
   // Mutation containing only our own injected bar must NOT schedule a rescan.
-  observerCallback([{ addedNodes: [variation1.children[1]] }]);
+  observerCallback([{ type: 'childList', addedNodes: [variation1.children[1]] }]);
   assert.equal(scheduledFn, null);
 
   // Dynamic variation addition MUST trigger coalesced rescan and inject once.
@@ -540,10 +673,27 @@ test('browser classic-script execution: core.js + content.js run in isolated wor
   variation2.appendChild(dropdown2);
   doc.body.appendChild(variation2);
 
-  observerCallback([{ addedNodes: [variation2] }]);
+  observerCallback([{ type: 'childList', addedNodes: [variation2] }]);
+  assert.equal(typeof scheduledFn, 'function');
+  scheduledFn();
+  scheduledFn = null;
+  assert.equal(variation2.children.length, 2);
+  assert.equal(variation2.children[1].getAttribute(DOWNLOADABLE_ID_ATTR), '6666666');
+
+  // Attribute mutation on data-dropdown-items MUST trigger rescan and replace stale bar.
+  dropdown2.setAttribute(
+    'data-dropdown-items',
+    JSON.stringify([
+      {
+        deeplinkDownloadableUrl:
+          'https://booth.pm/downloadables/7777777/deeplink?client=booth-library-manager&variation_id=703',
+      },
+    ])
+  );
+  observerCallback([{ type: 'attributes', attributeName: 'data-dropdown-items', addedNodes: [] }]);
   assert.equal(typeof scheduledFn, 'function');
   scheduledFn();
   assert.equal(variation2.children.length, 2);
-  assert.equal(variation2.children[1].getAttribute(DOWNLOADABLE_ID_ATTR), '6666666');
+  assert.equal(variation2.children[1].getAttribute(DOWNLOADABLE_ID_ATTR), '7777777');
 });
 

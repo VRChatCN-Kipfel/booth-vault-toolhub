@@ -14,11 +14,11 @@
   const MAX_SCHEME_URL_LENGTH = 2048;
   const REQUIRED_CLIENT = 'booth-library-manager';
   const DROPDOWN_SELECTOR = '[data-dropdown-items]';
-  const INJECTED_ATTR = 'data-bvt-injected';
   const ACTION_BAR_ATTR = 'data-bvt-action-bar';
   const DOWNLOADABLE_ID_ATTR = 'data-bvt-downloadable-id';
   const LAUNCH_DEBOUNCE_MS = 1500;
   const COPY_FEEDBACK_MS = 1800;
+  const COPY_ERROR_FEEDBACK_MS = 2500;
 
   const CONTROL_OR_WHITESPACE_RE = /[\u0000-\u001f\u007f\s]/;
   const DOWNLOADABLE_PATH_RE = /^\/downloadables\/([0-9]+)\/deeplink$/;
@@ -225,6 +225,49 @@
     return 'https://booth.pm/downloadables/<id>/deeplink?client=' + REQUIRED_CLIENT;
   }
 
+  function execCommandCopy(doc, text) {
+    if (!doc || typeof doc.createElement !== 'function' || typeof doc.execCommand !== 'function') {
+      return false;
+    }
+    const mount = doc.body || doc.documentElement;
+    if (!mount || typeof mount.appendChild !== 'function') {
+      return false;
+    }
+
+    const textarea = doc.createElement('textarea');
+    textarea.setAttribute('readonly', '');
+    textarea.setAttribute('aria-hidden', 'true');
+    textarea.value = text;
+    if (textarea.style) {
+      textarea.style.position = 'fixed';
+      textarea.style.top = '-9999px';
+      textarea.style.left = '-9999px';
+      textarea.style.opacity = '0';
+    }
+
+    mount.appendChild(textarea);
+    try {
+      if (typeof textarea.focus === 'function') {
+        textarea.focus();
+      }
+      if (typeof textarea.select === 'function') {
+        textarea.select();
+      }
+      if (typeof textarea.setSelectionRange === 'function') {
+        textarea.setSelectionRange(0, text.length);
+      }
+      return Boolean(doc.execCommand('copy'));
+    } catch (_) {
+      return false;
+    } finally {
+      if (typeof textarea.remove === 'function') {
+        textarea.remove();
+      } else if (textarea.parentNode && typeof textarea.parentNode.removeChild === 'function') {
+        textarea.parentNode.removeChild(textarea);
+      }
+    }
+  }
+
   function createActionBar(doc, entry, options) {
     const opts = options || {};
     const nowFn = typeof opts.now === 'function' ? opts.now : Date.now;
@@ -232,6 +275,10 @@
     const copyTextFn = typeof opts.copyText === 'function' ? opts.copyText : null;
     const debounceMs = typeof opts.debounceMs === 'number' ? opts.debounceMs : LAUNCH_DEBOUNCE_MS;
     const copyFeedbackMs = typeof opts.copyFeedbackMs === 'number' ? opts.copyFeedbackMs : COPY_FEEDBACK_MS;
+    const copyErrorFeedbackMs =
+      typeof opts.copyErrorFeedbackMs === 'number'
+        ? opts.copyErrorFeedbackMs
+        : COPY_ERROR_FEEDBACK_MS;
 
     const bar = doc.createElement('div');
     bar.className = 'bvt-action-bar';
@@ -279,7 +326,8 @@
         launchLink.classList.add('bvt-launch-btn--launched');
       }
       launchLink.setAttribute('aria-busy', 'true');
-      label.textContent = '已唤起 Toolhub…';
+      // ADR SI-10: content script cannot observe OS protocol launch outcome; keep wording neutral.
+      label.textContent = '已发送唤起请求…';
       setTimeoutFn(function () {
         if (launchLink.classList && typeof launchLink.classList.remove === 'function') {
           launchLink.classList.remove('bvt-launch-btn--launched');
@@ -310,18 +358,21 @@
       copyBusy = true;
 
       const setCopyResult = function (ok) {
-        copyBtn.textContent = ok ? '已复制' : '复制失败';
+        copyBtn.textContent = ok ? '已复制' : '复制失败，请检查剪贴板权限';
         if (copyBtn.classList && typeof copyBtn.classList.add === 'function') {
           copyBtn.classList.add(ok ? 'bvt-copy-btn--copied' : 'bvt-copy-btn--error');
         }
-        setTimeoutFn(function () {
-          copyBtn.textContent = '复制链接';
-          if (copyBtn.classList && typeof copyBtn.classList.remove === 'function') {
-            copyBtn.classList.remove('bvt-copy-btn--copied');
-            copyBtn.classList.remove('bvt-copy-btn--error');
-          }
-          copyBusy = false;
-        }, copyFeedbackMs);
+        setTimeoutFn(
+          function () {
+            copyBtn.textContent = '复制链接';
+            if (copyBtn.classList && typeof copyBtn.classList.remove === 'function') {
+              copyBtn.classList.remove('bvt-copy-btn--copied');
+              copyBtn.classList.remove('bvt-copy-btn--error');
+            }
+            copyBusy = false;
+          },
+          ok ? copyFeedbackMs : copyErrorFeedbackMs
+        );
       };
 
       const doCopy = copyTextFn
@@ -339,7 +390,7 @@
           setCopyResult(true);
         },
         function () {
-          setCopyResult(false);
+          setCopyResult(execCommandCopy(doc, entry.httpsDeeplink));
         }
       );
     });
@@ -349,35 +400,94 @@
     return bar;
   }
 
-  function hasAdjacentActionBar(container) {
-    const next =
-      container &&
-      (container.nextElementSibling !== undefined
-        ? container.nextElementSibling
-        : container.nextSibling);
-    return Boolean(
-      next &&
-        typeof next.getAttribute === 'function' &&
-        next.getAttribute(ACTION_BAR_ATTR) === '1'
-    );
+  function getNextSiblingElement(node) {
+    if (!node) {
+      return null;
+    }
+    return node.nextElementSibling !== undefined ? node.nextElementSibling : node.nextSibling;
+  }
+
+  function getAdjacentActionBars(container) {
+    const bars = [];
+    let cursor = getNextSiblingElement(container);
+    while (
+      cursor &&
+      typeof cursor.getAttribute === 'function' &&
+      cursor.getAttribute(ACTION_BAR_ATTR) === '1'
+    ) {
+      bars.push(cursor);
+      cursor = getNextSiblingElement(cursor);
+    }
+    return bars;
+  }
+
+  function getBarLaunchHref(bar) {
+    if (!bar) {
+      return null;
+    }
+    if (typeof bar.querySelector === 'function') {
+      const link = bar.querySelector('a.bvt-launch-btn');
+      return link && typeof link.getAttribute === 'function' ? link.getAttribute('href') : null;
+    }
+    const children = bar.children || [];
+    for (let i = 0; i < children.length; i += 1) {
+      if (
+        children[i] &&
+        children[i].tagName === 'A' &&
+        typeof children[i].getAttribute === 'function'
+      ) {
+        return children[i].getAttribute('href');
+      }
+    }
+    return null;
+  }
+
+  function removeNode(node) {
+    if (!node) {
+      return;
+    }
+    if (typeof node.remove === 'function') {
+      node.remove();
+    } else if (node.parentNode && typeof node.parentNode.removeChild === 'function') {
+      node.parentNode.removeChild(node);
+    }
+  }
+
+  function barsMatchEntries(bars, entries) {
+    if (bars.length !== entries.length) {
+      return false;
+    }
+    for (let i = 0; i < bars.length; i += 1) {
+      if (getBarLaunchHref(bars[i]) !== entries[i].schemeUrl) {
+        return false;
+      }
+    }
+    return true;
   }
 
   function injectForContainer(doc, container, options) {
     if (!container || !container.parentNode || typeof container.getAttribute !== 'function') {
-      return { injected: 0, skipped: true };
+      return { injected: 0, removed: 0, skipped: true };
     }
 
-    if (container.getAttribute(INJECTED_ATTR) === '1' && hasAdjacentActionBar(container)) {
-      return { injected: 0, skipped: true };
-    }
-
+    const existingBars = getAdjacentActionBars(container);
     const raw = container.getAttribute('data-dropdown-items');
     const entries = extractValidDeeplinks(raw);
-    if (entries.length === 0) {
-      return { injected: 0, skipped: false };
+
+    // Payload-aware idempotency without writing any attributes onto official DOM nodes.
+    if (barsMatchEntries(existingBars, entries)) {
+      return { injected: 0, removed: 0, skipped: true };
     }
 
-    // Insert as a sibling immediately after the container without wrapping or mutating official controls.
+    for (let i = 0; i < existingBars.length; i += 1) {
+      removeNode(existingBars[i]);
+    }
+
+    if (entries.length === 0) {
+      return { injected: 0, removed: existingBars.length, skipped: false };
+    }
+
+    // Insert as siblings immediately after the container without wrapping or mutating official controls.
     let anchor = container;
     for (let i = 0; i < entries.length; i += 1) {
       const bar = createActionBar(doc, entries[i], options);
@@ -385,8 +495,7 @@
       anchor = bar;
     }
 
-    container.setAttribute(INJECTED_ATTR, '1');
-    return { injected: entries.length, skipped: false };
+    return { injected: entries.length, removed: existingBars.length, skipped: false };
   }
 
   function scanAndInject(doc, options) {
@@ -418,11 +527,11 @@
     MAX_SCHEME_URL_LENGTH: MAX_SCHEME_URL_LENGTH,
     REQUIRED_CLIENT: REQUIRED_CLIENT,
     DROPDOWN_SELECTOR: DROPDOWN_SELECTOR,
-    INJECTED_ATTR: INJECTED_ATTR,
     ACTION_BAR_ATTR: ACTION_BAR_ATTR,
     DOWNLOADABLE_ID_ATTR: DOWNLOADABLE_ID_ATTR,
     LAUNCH_DEBOUNCE_MS: LAUNCH_DEBOUNCE_MS,
     COPY_FEEDBACK_MS: COPY_FEEDBACK_MS,
+    COPY_ERROR_FEEDBACK_MS: COPY_ERROR_FEEDBACK_MS,
     decodeHtmlEntities: decodeHtmlEntities,
     parseDropdownItems: parseDropdownItems,
     validateBoothDeeplinkUrl: validateBoothDeeplinkUrl,
@@ -430,6 +539,7 @@
     parseSchemeUrl: parseSchemeUrl,
     extractValidDeeplinks: extractValidDeeplinks,
     redactDeeplinkForLog: redactDeeplinkForLog,
+    execCommandCopy: execCommandCopy,
     createActionBar: createActionBar,
     injectForContainer: injectForContainer,
     scanAndInject: scanAndInject,

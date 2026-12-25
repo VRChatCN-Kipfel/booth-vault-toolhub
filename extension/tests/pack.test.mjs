@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  assertSafeOutDir,
   buildCrx3Buffer,
   createZipBuffer,
   decodeProtobufFields,
@@ -115,6 +116,35 @@ test('packExtension produces verified chromium unpacked/zip/crx and firefox unpa
     assert.deepEqual(ffManifest.browser_specific_settings.gecko.data_collection_permissions, {
       required: ['none'],
     });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('packExtension rejects unsafe --out directories and non-empty unrelated subdirectories without manifest.json', () => {
+  const fsRoot = path.parse(EXTENSION_DIR).root;
+  const repoRoot = path.dirname(EXTENSION_DIR);
+
+  assert.throws(() => assertSafeOutDir(fsRoot, EXTENSION_DIR), /filesystem root/i);
+  assert.throws(() => assertSafeOutDir(EXTENSION_DIR, EXTENSION_DIR), /source directory or ancestor/i);
+  assert.throws(() => assertSafeOutDir(repoRoot, EXTENSION_DIR), /source directory or ancestor/i);
+  assert.throws(
+    () => packExtension({ extensionDir: EXTENSION_DIR, outDir: repoRoot }),
+    /source directory or ancestor/i
+  );
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bvt-ext-guard-'));
+  try {
+    const unrelatedDir = path.join(tmpDir, 'chromium-unpacked');
+    fs.mkdirSync(unrelatedDir, { recursive: true });
+    const sentinelPath = path.join(unrelatedDir, 'keep-me.txt');
+    fs.writeFileSync(sentinelPath, 'important-user-file', 'utf8');
+
+    assert.throws(
+      () => packExtension({ extensionDir: EXTENSION_DIR, outDir: tmpDir }),
+      /without manifest\.json/i
+    );
+    assert.equal(fs.readFileSync(sentinelPath, 'utf8'), 'important-user-file');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -24,9 +24,13 @@
     );
   }
 
-  function hasExternalAdditions(records) {
+  function hasRelevantMutations(records) {
     for (let i = 0; i < records.length; i += 1) {
-      const added = records[i].addedNodes;
+      const record = records[i];
+      if (record.type === 'attributes' && record.attributeName === 'data-dropdown-items') {
+        return true;
+      }
+      const added = record.addedNodes;
       if (!added || added.length === 0) {
         continue;
       }
@@ -62,7 +66,7 @@
     }
 
     const observer = new MutationObserver(function (records) {
-      if (hasExternalAdditions(records)) {
+      if (hasRelevantMutations(records)) {
         scheduleScan();
       }
     });
@@ -70,6 +74,8 @@
     observer.observe(observeTarget, {
       childList: true,
       subtree: true,
+      attributes: true,
+      attributeFilter: ['data-dropdown-items'],
     });
   }
 
