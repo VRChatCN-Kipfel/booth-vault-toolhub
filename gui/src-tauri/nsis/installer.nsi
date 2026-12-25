@@ -703,6 +703,10 @@ Section "-Install"
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
 
+  ; Remove any stale portable.txt left by an earlier portable zip in the same dir,
+  ; otherwise the installed app would misidentify itself as portable mode.
+  Delete "$INSTDIR\portable.txt"
+
   ; Create uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
 

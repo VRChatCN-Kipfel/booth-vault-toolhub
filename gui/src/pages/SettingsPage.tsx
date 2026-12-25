@@ -8,7 +8,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import {
   AccentButton, SecondaryButton, Input, PanelLabel, SegSlider, PageShell,
-  Section, Row, Checkbox, CheckLabel, Muted,
+  Section, Row, Checkbox, ToggleSwitch, CheckLabel, Muted,
 } from '../components/ui';
 import { SpeedSlider } from '../components/SpeedSlider';
 import { MotifSetting } from '../components/MotifSetting';
@@ -452,7 +452,7 @@ export function SettingsPage() {
       <Section>
         <PanelLabel extra={
           <CheckLabel>
-            <Checkbox
+            <ToggleSwitch
               checked={keepFailedDownloads}
               onChange={(e) => setKeepFailedDownloads(e.target.checked)}
             />
@@ -522,7 +522,7 @@ export function SettingsPage() {
             {proto.runtimeRegistrationSupported && (
               <Row style={{ marginTop: 'var(--bvt-s2)', flexWrap: 'wrap', gap: 'var(--bvt-s3)' }}>
                 <CheckLabel>
-                  <Checkbox
+                  <ToggleSwitch
                     checked={proto.officialTakeoverEnabled}
                     disabled={protoBusy}
                     onChange={(e) => void toggleOfficialTakeover(e.target.checked)}

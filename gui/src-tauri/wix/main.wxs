@@ -8,7 +8,10 @@
            featureRefs under the External feature;
        (3) RemoveToolhubLocation removes HKCU\Environment\BOOTHVAULT_TOOLHUB on
            uninstall only when its normalized value still matches [INSTALLDIR]
-           (aligns with NSIS installer.nsi so portable instances are not clobbered). -->
+           (aligns with NSIS installer.nsi so portable instances are not clobbered);
+       (4) RemoveStalePortableMarker deletes any leftover portable.txt inside
+           INSTALLDIR during install so an installed app never misidentifies
+           itself as portable mode. -->
 
 <?if $(sys.BUILDARCH)="x86"?>
     <?define Win64 = "no" ?>
@@ -151,6 +154,8 @@
                 <RegistryKey Root="HKCU" Key="Software\\{{manufacturer}}\\{{product_name}}">
                     <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
                 </RegistryKey>
+                <!-- Remove any stale portable.txt left by an earlier portable zip in INSTALLDIR -->
+                <RemoveFile Id="RemoveStalePortableMarker" Name="portable.txt" On="install" />
                 <!-- Change the Root to HKCU for perUser installations -->
                 {{#each deep_link_protocols as |protocol| ~}}
                 <RegistryKey Root="HKLM" Key="Software\Classes\\{{protocol}}">

@@ -114,12 +114,91 @@ export const TextArea = styled.textarea`
 `;
 
 export const Checkbox = styled.input.attrs({ type: 'checkbox' })`
+  position: relative;
+  appearance: none;
+  -webkit-appearance: none;
   width: 15px;
   height: 15px;
+  margin: 0;
   flex: none;
-  accent-color: var(--bvt-accent);
+  background: var(--bvt-input-bg);
+  border: 1px solid var(--bvt-border);
+  border-radius: var(--bvt-radius-sm);
   cursor: pointer;
-  &:disabled { cursor: not-allowed; }
+  transition: background-color 0.16s var(--bvt-ease), border-color 0.16s var(--bvt-ease),
+    box-shadow 0.16s var(--bvt-ease);
+  &:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--bvt-accent) 60%, var(--bvt-border));
+  }
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--bvt-accent) 18%, transparent);
+  }
+  &:checked {
+    background: var(--bvt-accent);
+    border-color: var(--bvt-accent);
+  }
+  &:checked::after {
+    content: '';
+    position: absolute;
+    left: 4px;
+    top: 1px;
+    width: 4px;
+    height: 8px;
+    border-right: 1.8px solid var(--bvt-on-accent);
+    border-bottom: 1.8px solid var(--bvt-on-accent);
+    transform: rotate(45deg);
+  }
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+`;
+
+export const ToggleSwitch = styled.input.attrs({ type: 'checkbox', role: 'switch' })`
+  position: relative;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 34px;
+  height: 18px;
+  margin: 0;
+  flex: none;
+  background: var(--bvt-surface2);
+  border: 1px solid var(--bvt-border);
+  border-radius: var(--bvt-pill);
+  cursor: pointer;
+  transition: background-color 0.18s var(--bvt-ease), border-color 0.18s var(--bvt-ease),
+    box-shadow 0.16s var(--bvt-ease);
+  &::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--bvt-text3);
+    transition: transform 0.18s var(--bvt-ease), background-color 0.18s var(--bvt-ease);
+  }
+  &:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--bvt-accent) 55%, var(--bvt-border));
+  }
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--bvt-accent) 18%, transparent);
+  }
+  &:checked {
+    background: var(--bvt-accent);
+    border-color: var(--bvt-accent);
+  }
+  &:checked::after {
+    transform: translateX(16px);
+    background: var(--bvt-on-accent);
+  }
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
 `;
 
 /** 复选框 + 文字，整体可点。 */
