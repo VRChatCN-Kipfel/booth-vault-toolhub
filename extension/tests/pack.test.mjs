@@ -103,10 +103,14 @@ test('packExtension produces verified chromium unpacked/zip/crx and firefox unpa
     assert.equal(fs.existsSync(result.chromiumZipPath), true);
     assert.equal(fs.existsSync(result.chromiumCrxPath), true);
     assert.equal(fs.existsSync(result.firefoxXpiPath), true);
+    assert.equal(fs.existsSync(result.userscriptPath), true);
+    assert.ok(result.userscriptBytes > 0);
     assert.equal(fs.existsSync(path.join(result.chromiumUnpackedDir, 'manifest.json')), true);
     assert.equal(fs.existsSync(path.join(result.firefoxUnpackedDir, 'manifest.json')), true);
 
     const xpiEntries = parseZipEntries(fs.readFileSync(result.firefoxXpiPath));
+    assert.equal(xpiEntries.size, 11);
+    assert.equal(xpiEntries.has('src/userscript.js'), false);
     assert.equal(xpiEntries.has('manifest.json'), true);
     assert.equal(xpiEntries.has('_locales/en/messages.json'), true);
     assert.equal(xpiEntries.has('_locales/ja/messages.json'), true);
@@ -190,6 +194,8 @@ test('packExtension overrides version only in outputs and preserves source manif
     assert.equal(JSON.parse(xpiEntries.get('manifest.json').toString('utf8')).version, '1.2.3');
 
     assert.equal(result.crxVerification.manifest.version, '1.2.3');
+    const userscriptContent = fs.readFileSync(result.userscriptPath, 'utf8');
+    assert.match(userscriptContent, /^\/\/ @version\s+1\.2\.3$/m);
 
     assert.equal(fs.readFileSync(chromiumManifestPath, 'utf8'), origChromiumRaw);
     assert.equal(fs.readFileSync(firefoxManifestPath, 'utf8'), origFirefoxRaw);
@@ -272,6 +278,8 @@ test('packExtension enforces requireKey and skipCrx semantics and mutual exclusi
     assert.equal(parsed.crxVerification, null);
     assert.equal(parsed.chromiumZipPath, path.join(tmpDir, 'booth-vault-toolhub-extension-chromium-unpacked.zip'));
     assert.equal(parsed.firefoxXpiPath, path.join(tmpDir, 'booth-vault-toolhub-extension-firefox.xpi'));
+    assert.equal(parsed.userscriptPath, path.join(tmpDir, 'booth-vault-toolhub-helper.user.js'));
+    assert.ok(parsed.userscriptBytes > 0);
   } finally {
     if (prevEnvKey !== undefined) {
       process.env.EXTENSION_CRX_KEY_PATH = prevEnvKey;

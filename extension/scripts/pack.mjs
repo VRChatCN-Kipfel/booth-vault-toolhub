@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import zlib from 'node:zlib';
 
 const CRX3_MAGIC = Buffer.from('Cr24', 'ascii');
@@ -642,6 +643,116 @@ export function validateExtensionVersion(version) {
   return version;
 }
 
+const USERSCRIPT_FILENAME = 'booth-vault-toolhub-helper.user.js';
+
+export function buildUserscriptBundle({ version, cssText, coreJsText, userscriptJsText }) {
+  const safeVersion = validateExtensionVersion(version);
+  const header = [
+    '// ==UserScript==',
+    '// @name         BOOTH Vault Toolhub Helper (Unofficial)',
+    '// @name:zh-CN   BOOTH Vault Toolhub 助手（非官方）',
+    '// @name:ja      BOOTH Vault Toolhub ヘルパー（非公式）',
+    '// @namespace    https://github.com/VRChatCN-Kipfel/booth-vault-toolhub',
+    `// @version      ${safeVersion}`,
+    '// @description  Unofficial helper adding a single-file local download button for BOOTH Vault Toolhub alongside official controls.',
+    '// @description:zh-CN  非官方辅助脚本：在 BOOTH 商品页官方按钮旁提供 BOOTH Vault Toolhub 单文件本地下载入口。',
+    '// @description:ja  非公式ヘルパー：BOOTH 商品ページの公式ボタン横に BOOTH Vault Toolhub 単一ファイルDL入口を追加します。',
+    '// @author       VRChatCN-Kipfel',
+    '// @license      Apache-2.0',
+    '// @homepageURL  https://github.com/VRChatCN-Kipfel/booth-vault-toolhub',
+    `// @match        ${REQUIRED_MATCHES[0]}`,
+    `// @match        ${REQUIRED_MATCHES[1]}`,
+    '// @connect      booth.pm',
+    '// @grant        GM_xmlhttpRequest',
+    '// @run-at       document-idle',
+    '// @noframes',
+    '// ==/UserScript==',
+  ].join('\n');
+
+  const body = [
+    '(function () {',
+    "  'use strict';",
+    `  const __bvtRoot = { __BVT_CSS__: ${JSON.stringify(cssText)} };`,
+    '  const globalThis = __bvtRoot;',
+    '  const module = undefined;',
+    '  // --- core.js ---',
+    coreJsText.trimEnd(),
+    '  // --- userscript.js ---',
+    userscriptJsText.trimEnd(),
+    '})();',
+  ].join('\n');
+
+  return `${header}\n\n${body}\n`;
+}
+
+export function validateUserscript(content, expectedVersion) {
+  const errors = [];
+  if (typeof content !== 'string' || content.length === 0) {
+    return ['userscript content must be a non-empty string'];
+  }
+  const blockMatch = /^\/\/ ==UserScript==\r?\n([\s\S]*?)\r?\n\/\/ ==\/UserScript==/.exec(content);
+  if (!blockMatch) {
+    errors.push('missing ==UserScript== metadata block');
+    return errors;
+  }
+  const metaLines = blockMatch[1].split(/\r?\n/);
+  const getValues = (directive) => {
+    const re = new RegExp(`^//\\s*@${directive}(?:\\s+(.*))?$`);
+    const out = [];
+    for (const line of metaLines) {
+      const m = re.exec(line);
+      if (m) {
+        out.push((m[1] ?? '').trim());
+      }
+    }
+    return out;
+  };
+
+  const versions = getValues('version');
+  if (versions.length !== 1 || versions[0] !== expectedVersion) {
+    errors.push(`@version must be "${expectedVersion}", got ${JSON.stringify(versions)}`);
+  }
+  const matches = getValues('match');
+  if (JSON.stringify(matches) !== JSON.stringify(REQUIRED_MATCHES)) {
+    errors.push(`@match must be strictly ${JSON.stringify(REQUIRED_MATCHES)}`);
+  }
+  if (JSON.stringify(getValues('connect')) !== JSON.stringify(['booth.pm'])) {
+    errors.push('@connect must be strictly ["booth.pm"]');
+  }
+  if (JSON.stringify(getValues('grant')) !== JSON.stringify(['GM_xmlhttpRequest'])) {
+    errors.push('@grant must be strictly ["GM_xmlhttpRequest"]');
+  }
+  if (getValues('noframes').length !== 1) {
+    errors.push('missing @noframes directive');
+  }
+  if (!/unofficial/i.test(getValues('name')[0] || '')) {
+    errors.push('@name must mark Unofficial status');
+  }
+  if (!/非官方/.test(getValues('name:zh-CN')[0] || '')) {
+    errors.push('@name:zh-CN must mark 非官方 status');
+  }
+  if (!/非公式/.test(getValues('name:ja')[0] || '')) {
+    errors.push('@name:ja must mark 非公式 status');
+  }
+  if (!/unofficial/i.test(getValues('description')[0] || '')) {
+    errors.push('@description must mark Unofficial status');
+  }
+  if (!/非官方/.test(getValues('description:zh-CN')[0] || '')) {
+    errors.push('@description:zh-CN must mark 非官方 status');
+  }
+  if (!/非公式/.test(getValues('description:ja')[0] || '')) {
+    errors.push('@description:ja must mark 非公式 status');
+  }
+
+  try {
+    new vm.Script(content, { filename: USERSCRIPT_FILENAME });
+  } catch (err) {
+    errors.push(`userscript syntax error: ${err.message}`);
+  }
+
+  return errors;
+}
+
 export function packExtension(options = {}) {
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
   const extensionDir = path.resolve(options.extensionDir || path.resolve(scriptDir, '..'));
@@ -730,9 +841,26 @@ export function packExtension(options = {}) {
 
   const chromiumZipPath = path.join(outDir, 'booth-vault-toolhub-extension-chromium-unpacked.zip');
   const firefoxXpiPath = path.join(outDir, 'booth-vault-toolhub-extension-firefox.xpi');
+  const userscriptPath = path.join(outDir, USERSCRIPT_FILENAME);
+
+  const coreJsText = fs.readFileSync(path.join(extensionDir, 'src/core.js'), 'utf8');
+  const cssText = fs.readFileSync(path.join(extensionDir, 'src/content.css'), 'utf8');
+  const userscriptJsText = fs.readFileSync(path.join(extensionDir, 'src/userscript.js'), 'utf8');
+  const userscriptContent = buildUserscriptBundle({
+    version: outputChromiumManifest.version,
+    cssText,
+    coreJsText,
+    userscriptJsText,
+  });
+  const userscriptErrors = validateUserscript(userscriptContent, outputChromiumManifest.version);
+  if (userscriptErrors.length > 0) {
+    throw new Error(`Userscript validation failed: ${userscriptErrors.join('; ')}`);
+  }
+  const userscriptBuf = Buffer.from(userscriptContent, 'utf8');
 
   fs.writeFileSync(chromiumZipPath, chromiumZipBuf);
   fs.writeFileSync(firefoxXpiPath, firefoxXpiBuf);
+  fs.writeFileSync(userscriptPath, userscriptBuf);
 
   let chromiumCrxPath = null;
   let extensionId = null;
@@ -756,6 +884,8 @@ export function packExtension(options = {}) {
     chromiumZipPath,
     chromiumCrxPath,
     firefoxXpiPath,
+    userscriptPath,
+    userscriptBytes: userscriptBuf.length,
     extensionId,
     ephemeralKey,
     crxVerification,
@@ -827,6 +957,8 @@ if (isDirectRun) {
           chromiumZipPath: result.chromiumZipPath,
           chromiumCrxPath: result.chromiumCrxPath,
           firefoxXpiPath: result.firefoxXpiPath,
+          userscriptPath: result.userscriptPath,
+          userscriptBytes: result.userscriptBytes,
           crxVerification: result.crxVerification,
           xpiEntriesCount: result.xpiEntriesCount,
         },
@@ -851,6 +983,8 @@ if (isDirectRun) {
     console.log(`  Firefox unpacked:  ${result.firefoxUnpackedDir}`);
     console.log(`  Firefox XPI:       ${result.firefoxXpiPath}`);
     console.log(`  XPI self-check:    OK (${result.xpiEntriesCount} ZIP entries)`);
+    console.log(`  Userscript:        ${result.userscriptPath}`);
+    console.log(`  Userscript check:  OK (${result.userscriptBytes} bytes)`);
     if (result.ephemeralKey) {
       console.warn(
         'WARNING: 未提供固定私钥（--key 或 EXTENSION_CRX_KEY_PATH），本次使用临时内存密钥签名——仅用于本地测试，勿用于正式发布！'

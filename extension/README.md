@@ -81,6 +81,14 @@
   2. 点击 **「临时载入附加组件…」**；
   3. 选择 `extension/dist/firefox-unpacked/manifest.json` 或 `booth-vault-toolhub-extension-firefox.xpi`。
 
+### 方式四（通用零门槛）：油猴用户脚本（`booth-vault-toolhub-helper.user.js`）
+
+由 `extension/scripts/pack.mjs` 从同一套 `src/core.js`、`src/content.css` 与 `src/userscript.js` 单源构建，**无需 `HKCU` 白名单策略、无需开启浏览器开发者模式、也无需 Firefox AMO 签名**：
+
+1. 安装 Tampermonkey（篡改猴）或 Violentmonkey（暴力猴）；
+2. 打开发布附件或 `extension/dist/booth-vault-toolhub-helper.user.js`（或直接拖入扩展管理页/脚本编辑器）确认安装；
+3. **权限与降级说明**：脚本仅申请 `@grant GM_xmlhttpRequest` + `@connect booth.pm`（不读取 `document.cookie`，不向控制台打印敏感响应头）。点击主按钮时先尝试通过 `GM_xmlhttpRequest` 捕获 `302 Location` 走免应用 Cookie 的 `booth-vault-toolhub://handoff?...`；若当前浏览器或脚本管理器屏蔽了自定义协议的 `302 Location` 头，则自动无缝回退为 `booth-vault-toolhub://deeplink?url=...`（模型 B，此时需在桌面端设置页填写 BOOTH Cookie）。
+
 ---
 
 ## 手动降级粘贴（无扩展 / 未注册协议时）
@@ -149,6 +157,7 @@ node extension/scripts/pack.mjs --skip-crx --version 1.2.3 --json
 - `extension/dist/booth-vault-toolhub-extension-chromium.crx`（仅未传入 `--skip-crx` 时生成）
 - `extension/dist/firefox-unpacked/`
 - `extension/dist/booth-vault-toolhub-extension-firefox.xpi`
+- `extension/dist/booth-vault-toolhub-helper.user.js`（油猴用户脚本，始终产出）
 
 ---
 
@@ -180,6 +189,7 @@ chmod 600 release-signing-key.pem
 - `booth-vault-toolhub-extension-chromium-unpacked.zip`：Chromium 开发者模式免注册表加载包（始终产出）。
 - `booth-vault-toolhub-extension-firefox.xpi`：Firefox 扩展包（始终产出；**当前 CI 产出的 `.xpi` 为未签名包，仅限测试/开发通道，Firefox Release 正式版永久安装仍需提交 AMO Unlisted 完成 Mozilla 签名**）。
 - `booth-vault-toolhub-extension-chromium.crx`：固定私钥签名的 Chromium 离线安装包（**仅在已配置 `EXTENSION_CRX_PRIVATE_KEY` 时产出**）。
+- `booth-vault-toolhub-helper.user.js`：油猴用户脚本单文件包（始终产出；免白名单策略、免 Firefox AMO 签名，优先尝试免 Cookie 兑换并在受限时自动回退模型 B）。
 - `booth-vault-toolhub-extension-info.txt`：本次产物的版本号、Chromium Extension ID（或未签发说明）及各附件 SHA-256 校验值。
 
 ---

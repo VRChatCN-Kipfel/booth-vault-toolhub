@@ -464,10 +464,10 @@ jobs:
               echo "Firefox XPI Signing: unsigned (AMO Unlisted signing required for Firefox Release)"
               echo ""
               echo "SHA-256:"
-              (cd "$OUT_DIR" && sha256sum booth-vault-toolhub-extension-chromium.crx booth-vault-toolhub-extension-chromium-unpacked.zip booth-vault-toolhub-extension-firefox.xpi)
+              (cd "$OUT_DIR" && sha256sum booth-vault-toolhub-extension-chromium.crx booth-vault-toolhub-extension-chromium-unpacked.zip booth-vault-toolhub-extension-firefox.xpi booth-vault-toolhub-helper.user.js)
             } > "$OUT_DIR/booth-vault-toolhub-extension-info.txt"
           else
-            echo "::warning::未配置固定私钥 EXTENSION_CRX_PRIVATE_KEY，跳过 .crx 签名（绝不发布临时随机 ID 的 .crx），仅打包 chromium-unpacked.zip 与 firefox.xpi。"
+            echo "::warning::未配置固定私钥 EXTENSION_CRX_PRIVATE_KEY，跳过 .crx 签名（绝不发布临时随机 ID 的 .crx），仅打包 chromium-unpacked.zip、firefox.xpi 与 user.js。"
             args=(--skip-crx --out "$OUT_DIR" --json)
             [ -z "$EXT_VER" ] || args+=(--version "$EXT_VER")
             pack_json=$(node extension/scripts/pack.mjs "${args[@]}")
@@ -481,7 +481,7 @@ jobs:
               echo "Firefox XPI Signing: unsigned (AMO Unlisted signing required for Firefox Release)"
               echo ""
               echo "SHA-256:"
-              (cd "$OUT_DIR" && sha256sum booth-vault-toolhub-extension-chromium-unpacked.zip booth-vault-toolhub-extension-firefox.xpi)
+              (cd "$OUT_DIR" && sha256sum booth-vault-toolhub-extension-chromium-unpacked.zip booth-vault-toolhub-extension-firefox.xpi booth-vault-toolhub-helper.user.js)
             } > "$OUT_DIR/booth-vault-toolhub-extension-info.txt"
           fi
           cat "$OUT_DIR/booth-vault-toolhub-extension-info.txt"
@@ -497,6 +497,7 @@ jobs:
             ${{ runner.temp }}/ext-dist/*.crx
             ${{ runner.temp }}/ext-dist/*.zip
             ${{ runner.temp }}/ext-dist/*.xpi
+            ${{ runner.temp }}/ext-dist/*.user.js
             ${{ runner.temp }}/ext-dist/booth-vault-toolhub-extension-info.txt
           if-no-files-found: error
           retention-days: 30
@@ -615,7 +616,8 @@ jobs:
           set -euo pipefail
           for f in \
             extension-dist/booth-vault-toolhub-extension-chromium-unpacked.zip \
-            extension-dist/booth-vault-toolhub-extension-firefox.xpi; do
+            extension-dist/booth-vault-toolhub-extension-firefox.xpi \
+            extension-dist/booth-vault-toolhub-helper.user.js; do
             if [ ! -f "$f" ]; then
               echo "::error::缺少扩展发布附件: $f"
               exit 1
