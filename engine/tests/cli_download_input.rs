@@ -52,7 +52,7 @@ fn assert_no_secrets(text: &str) {
         "order_id",
         "ORDER123",
     ] {
-        assert!(!text.contains(needle), "输出泄露敏感参数 {needle}: {text}");
+        assert!(!text.contains(needle), "输出泄露敏感参数");
     }
 }
 
@@ -75,17 +75,13 @@ fn invalid_deeplink_fails_before_network_with_json_errors() {
         BAD_DEEPLINK_MISSING_CLIENT,
     ]);
     let (stdout, stderr) = streams(&out);
-    assert_eq!(
-        out.status.code(),
-        Some(2),
-        "stdout={stdout} stderr={stderr}"
-    );
+    assert_eq!(out.status.code(), Some(2), "非法 deeplink 应返回退出码 2");
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("stdout 应是合法 JSON");
     assert_eq!(value["command"], "error");
     let message = value["error"].as_str().expect("error 应为字符串");
-    assert!(message.contains("client"), "error={message}");
+    assert!(message.contains("client"), "错误消息应提示缺失 client");
     let errors = value["errors"].as_array().expect("errors 应为数组");
-    assert_eq!(errors.len(), 1, "errors={errors:?}");
+    assert_eq!(errors.len(), 1, "应恰好 1 条解析错误");
     assert_eq!(errors[0]["kind"], "invalid_deeplink");
     assert_eq!(
         errors[0]["token"],
@@ -112,22 +108,15 @@ fn mixed_item_and_bad_deeplink_rejects_whole_batch() {
         BAD_DEEPLINK_MISSING_CLIENT,
     ]);
     let (stdout, stderr) = streams(&out);
-    assert_eq!(
-        out.status.code(),
-        Some(2),
-        "stdout={stdout} stderr={stderr}"
-    );
+    assert_eq!(out.status.code(), Some(2), "混合非法批次应返回退出码 2");
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("stdout 应是合法 JSON");
     assert_eq!(value["command"], "error");
     let errors = value["errors"].as_array().expect("errors 应为数组");
-    assert_eq!(errors.len(), 1, "只应报告 deeplink 错误: {errors:?}");
+    assert_eq!(errors.len(), 1, "只应报告 deeplink 错误");
     assert_eq!(errors[0]["kind"], "invalid_deeplink");
     let message = value["error"].as_str().expect("error 应为字符串");
-    assert!(
-        !message.contains("7437723"),
-        "合法项不应出现在错误里: {message}"
-    );
-    assert!(!stdout.contains("7437723"), "合法项不应被输出: {stdout}");
+    assert!(!message.contains("7437723"), "合法项不应出现在错误里");
+    assert!(!stdout.contains("7437723"), "合法项不应被输出");
     assert_no_secrets(&format!("{stdout}{stderr}"));
     assert_out_dir_empty(&dir);
     let _ = fs::remove_dir_all(&dir);
@@ -145,23 +134,19 @@ fn paid_handoff_in_shop_flag_fails_closed_without_shop_fallback() {
         PAID_HANDOFF,
     ]);
     let (stdout, stderr) = streams(&out);
-    assert_eq!(
-        out.status.code(),
-        Some(2),
-        "stdout={stdout} stderr={stderr}"
-    );
+    assert_eq!(out.status.code(), Some(2), "付费 handoff 应返回退出码 2");
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("stdout 应是合法 JSON");
     assert_eq!(value["command"], "error");
     let message = value["error"].as_str().expect("error 应为字符串");
-    assert!(message.contains("付费或已购"), "error={message}");
+    assert!(message.contains("付费或已购"), "错误消息应提示付费暂不支持");
     let errors = value["errors"].as_array().expect("errors 应为数组");
-    assert_eq!(errors.len(), 1, "errors={errors:?}");
+    assert_eq!(errors.len(), 1, "应恰好 1 条付费错误");
     assert_eq!(errors[0]["kind"], "paid_unsupported");
     assert_eq!(errors[0]["token"], "booth-library-manager://item-import");
     let combined = format!("{stdout}{stderr}");
     assert!(
         !combined.contains("7437723"),
-        "handoff 参数不应被当店铺或商品: {combined}"
+        "handoff 参数不应被当店铺或商品"
     );
     assert_no_secrets(&combined);
     assert_out_dir_empty(&dir);
@@ -181,11 +166,11 @@ fn bad_host_handoff_and_recursive_tool_scheme_fail_closed() {
     assert_eq!(
         out.status.code(),
         Some(2),
-        "stdout={stdout} stderr={stderr}"
+        "非法 host handoff 应返回退出码 2"
     );
-    assert!(stdout.trim().is_empty(), "stdout={stdout}");
-    assert!(stderr.starts_with("error: "), "stderr={stderr}");
-    assert!(stderr.contains("白名单"), "stderr={stderr}");
+    assert!(stdout.trim().is_empty(), "非 JSON 失败不应写 stdout");
+    assert!(stderr.starts_with("error: "), "stderr 应以 error: 开头");
+    assert!(stderr.contains("白名单"), "stderr 应提示域名不在白名单");
     assert_no_secrets(&format!("{stdout}{stderr}"));
     assert_out_dir_empty(&dir);
 
@@ -201,7 +186,7 @@ fn bad_host_handoff_and_recursive_tool_scheme_fail_closed() {
     assert_eq!(
         out_tool.status.code(),
         Some(2),
-        "stdout={stdout} stderr={stderr}"
+        "递归 boothvault 应返回退出码 2"
     );
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("stdout 应是合法 JSON");
     assert_eq!(value["errors"][0]["kind"], "invalid_deeplink");
@@ -223,11 +208,7 @@ fn expired_handoff_passes_preflight_and_reports_expired_without_network() {
         EXPIRED_HANDOFF,
     ]);
     let (stdout, stderr) = streams(&out);
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "stdout={stdout} stderr={stderr}"
-    );
+    assert_eq!(out.status.code(), Some(1), "过期 handoff 应返回退出码 1");
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("stdout 应是合法 JSON");
     assert_eq!(value["command"], "download");
     assert_eq!(value["done"], 0);
@@ -235,7 +216,7 @@ fn expired_handoff_passes_preflight_and_reports_expired_without_network() {
     assert_eq!(failures.len(), 1);
     assert!(
         failures[0].as_str().unwrap_or("").contains("已过期"),
-        "failures={failures:?}"
+        "失败项应提示预签名链接已过期"
     );
     assert_no_secrets(&format!("{stdout}{stderr}"));
     assert_out_dir_empty(&dir);

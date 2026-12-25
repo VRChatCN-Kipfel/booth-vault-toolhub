@@ -1367,12 +1367,8 @@ mod tests {
             "https://user:pass@s6.booth.pm/a.zip",
             "https://s6.booth.pm:8443/a.zip",
         ] {
-            let err = validate_download_url(bad).expect_err(bad);
-            assert!(
-                !err.user_message().contains(bad),
-                "错误不应回显原始 URL: {}",
-                err.user_message()
-            );
+            let err = validate_download_url(bad).expect_err("非法直链应被拒绝");
+            assert!(!err.user_message().contains(bad), "错误不应回显原始 URL");
         }
     }
 
@@ -1468,7 +1464,7 @@ mod tests {
             assert_eq!(
                 parse_official_handoff(&bad),
                 Err(DeeplinkError::InvalidFilename),
-                "bad_name={bad_name}"
+                "非法文件名应被拒绝"
             );
         }
 
@@ -1887,8 +1883,7 @@ mod tests {
         .unwrap_err();
         assert!(
             !err.user_message().contains("TOPSECRET"),
-            "网络错误不得泄露 URL 签名：{}",
-            err.user_message()
+            "网络错误不得泄露 URL 签名"
         );
     }
 

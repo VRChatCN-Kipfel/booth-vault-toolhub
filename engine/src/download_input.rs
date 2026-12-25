@@ -608,24 +608,16 @@ mod tests {
 
     fn single_error(text: &str) -> InputError {
         let input = parse(text);
-        assert!(
-            input.targets.is_empty(),
-            "不应产出 target: {:?}",
-            input.targets
-        );
-        assert!(
-            input.deeplinks.is_empty(),
-            "不应产出 deeplink: {:?}",
-            input.deeplinks
-        );
-        assert_eq!(input.errors.len(), 1, "应恰好一个错误: {:?}", input.errors);
+        assert!(input.targets.is_empty(), "不应产出 target");
+        assert!(input.deeplinks.is_empty(), "不应产出 deeplink");
+        assert_eq!(input.errors.len(), 1, "应恰好一个错误");
         input.errors.into_iter().next().unwrap()
     }
 
     fn assert_no_leak(err: &InputError, secrets: &[&str]) {
         for secret in secrets {
-            assert!(!err.token.contains(secret), "token 泄漏 {secret}");
-            assert!(!err.message.contains(secret), "message 泄漏 {secret}");
+            assert!(!err.token.contains(secret), "token 泄漏");
+            assert!(!err.message.contains(secret), "message 泄漏");
         }
     }
 
@@ -657,13 +649,9 @@ mod tests {
         ];
         for (input, expected) in cases {
             let got = parse(input);
-            assert_eq!(got.targets, vec![expected.to_string()], "input={input}");
-            assert!(got.deeplinks.is_empty(), "input={input}");
-            assert!(
-                got.errors.is_empty(),
-                "input={input} errors={:?}",
-                got.errors
-            );
+            assert_eq!(got.targets, vec![expected.to_string()]);
+            assert!(got.deeplinks.is_empty());
+            assert!(got.errors.is_empty());
         }
     }
 
@@ -672,7 +660,7 @@ mod tests {
         let https_dl = "https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=7654321";
         let got = parse(https_dl);
         assert!(got.targets.is_empty(), "deeplink 绝不能产出假商品 ID");
-        assert!(got.errors.is_empty(), "errors={:?}", got.errors);
+        assert!(got.errors.is_empty());
         assert_eq!(got.deeplinks.len(), 1);
         assert_eq!(got.deeplinks[0].kind, DeeplinkKind::HttpsDeeplink);
         assert!(
@@ -685,7 +673,7 @@ mod tests {
         );
         let got_h = parse(&handoff);
         assert!(got_h.targets.is_empty(), "handoff 绝不能产出假商品 ID");
-        assert!(got_h.errors.is_empty(), "errors={:?}", got_h.errors);
+        assert!(got_h.errors.is_empty());
         assert_eq!(got_h.deeplinks.len(), 1);
         assert_eq!(got_h.deeplinks[0].kind, DeeplinkKind::OfficialHandoff);
         assert!(
@@ -696,7 +684,7 @@ mod tests {
         let tool = "boothvault://deeplink?url=https%3A%2F%2Fbooth.pm%2Fdownloadables%2F12345678%2Fdeeplink%3Fclient%3Dbooth-library-manager%26variation_id%3D7654321";
         let got_t = parse(tool);
         assert!(got_t.targets.is_empty());
-        assert!(got_t.errors.is_empty(), "errors={:?}", got_t.errors);
+        assert!(got_t.errors.is_empty());
         assert_eq!(got_t.deeplinks.len(), 1);
         assert_eq!(got_t.deeplinks[0].kind, DeeplinkKind::ToolScheme);
         assert!(crate::id::parse_discrete(tool).is_empty());
@@ -711,16 +699,46 @@ mod tests {
             err.token,
             "https://booth.pm/downloadables/12345678/deeplink"
         );
-        assert!(err.message.contains("client"), "msg={}", err.message);
+        assert!(err.message.contains("client"));
         assert_no_leak(
             &err,
-            &["SECRET", "X-Amz-Signature", "variation_id", "?", "7654321"],
+            &[
+                "SECRET",
+                "X-Amz-Signature",
+                "variation_id",
+                "?",
+                "dlurl",
+                "7654321",
+            ],
         );
 
-        let paid_dl = "https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&order_id=20260101&X-Amz-Signature=SECRET";
-        let err = single_error(paid_dl);
+        let encoded_dlurl = "https://booth.pm/downloadables/12345678/deeplink?dlurl=https%3A%2F%2Fbooth.pm%2Fdownloadables%2F9999999%3FX-Amz-Signature%3DSECRET&item_id=7437723&order_id=20260101";
+        let err = single_error(encoded_dlurl);
         assert_eq!(err.kind, InputErrorKind::PaidUnsupported);
-        assert_no_leak(&err, &["SECRET", "20260101", "order_id"]);
+        assert_eq!(
+            err.token,
+            "https://booth.pm/downloadables/12345678/deeplink"
+        );
+        assert_no_leak(
+            &err,
+            &[
+                "SECRET", "dlurl", "9999999", "7437723", "20260101", "order_id",
+            ],
+        );
+
+        let plain_dlurl = "https://booth.pm/downloadables/12345678/deeplink?dlurl=https://booth.pm/downloadables/9999999?X-Amz-Signature=SECRET&order_id=20260101";
+        let err = single_error(plain_dlurl);
+        assert_eq!(err.kind, InputErrorKind::PaidUnsupported);
+        assert_eq!(
+            err.token,
+            "https://booth.pm/downloadables/12345678/deeplink"
+        );
+        assert_no_leak(&err, &["SECRET", "dlurl", "9999999", "20260101"]);
+
+        let dated = "https://booth.pm/downloadables/12345678/deeplink?expires=20260101&order_id=98765&item_id=7437723&variation_id=7654321";
+        let err = single_error(dated);
+        assert_eq!(err.kind, InputErrorKind::PaidUnsupported);
+        assert_no_leak(&err, &["20260101", "98765", "7437723", "7654321"]);
 
         let relative = "/downloadables/12345678/deeplink?X-Amz-Signature=SECRET";
         let err = single_error(relative);
@@ -728,30 +746,31 @@ mod tests {
         assert_eq!(err.token, "/downloadables/12345678/deeplink");
         assert_no_leak(&err, &["SECRET", "X-Amz-Signature"]);
 
-        let schemeless =
-            "12345shop.booth.pm/downloadables/12345678/deeplink?X-Amz-Signature=SECRET";
-        let err = single_error(schemeless);
+        let subdomain =
+            "https://muffin.booth.pm/downloadables/12345678/deeplink?X-Amz-Signature=SECRET";
+        let err = single_error(subdomain);
         assert_eq!(err.kind, InputErrorKind::InvalidDeeplink);
         assert_eq!(
             err.token,
-            "12345shop.booth.pm/downloadables/12345678/deeplink"
+            "https://muffin.booth.pm/downloadables/12345678/deeplink"
         );
-        assert_no_leak(&err, &["SECRET", "X-Amz-Signature"]);
+        assert_no_leak(&err, &["SECRET"]);
 
-        let userinfo = "https://user:secret@booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&X-Amz-Signature=SECRET";
-        let err = single_error(userinfo);
+        let markdown =
+            "**https://booth.pm/downloadables/12345678/deeplink?X-Amz-Signature=SECRET**";
+        let err = single_error(markdown);
         assert_eq!(err.kind, InputErrorKind::InvalidDeeplink);
         assert_eq!(
             err.token,
             "https://booth.pm/downloadables/12345678/deeplink"
         );
-        assert_no_leak(&err, &["user", "secret", "SECRET"]);
+        assert_no_leak(&err, &["SECRET", "X-Amz-Signature"]);
     }
 
     #[test]
-    fn invalid_handoff_and_paid_order_id_fail_closed_without_leaks() {
-        let bad_dlurl = "booth-library-manager://item-import?dlurl=REDACTED&downloadable_filename=7437723_sample.zip&item_id=7437723&variation_id=7654321";
-        let err = single_error(bad_dlurl);
+    fn invalid_handoff_is_rejected_with_redacted_token() {
+        let handoff = "booth-library-manager://item-import?dlurl=REDACTED&downloadable_filename=7437723_sample.zip&item_id=7437723&variation_id=7654321";
+        let err = single_error(handoff);
         assert_eq!(err.kind, InputErrorKind::InvalidHandoff);
         assert_eq!(err.token, "booth-library-manager://item-import");
         assert_no_leak(
@@ -766,6 +785,15 @@ mod tests {
             ],
         );
 
+        let encoded_dlurl = "booth-library-manager://item-import?dlurl=https%3A%2F%2Fbooth.pm%2Fdownloadables%2F12345678%2Fdeeplink%3FX-Amz-Signature%3DSECRET&item_id=7437723&order_id=20260101";
+        let err = single_error(encoded_dlurl);
+        assert_eq!(err.kind, InputErrorKind::InvalidHandoff);
+        assert_eq!(err.token, "booth-library-manager://item-import");
+        assert_no_leak(
+            &err,
+            &["SECRET", "dlurl", "12345678", "7437723", "20260101"],
+        );
+
         let paid_handoff = format!(
             "booth-library-manager://item-import?dlurl={VALID_DLURL_ENCODED}&item_id=7437723&order_id=ORDER123&variation_id=7654321"
         );
@@ -774,10 +802,25 @@ mod tests {
         assert_eq!(err.token, "booth-library-manager://item-import");
         assert_no_leak(&err, &["SECRET", "ORDER123", "7437723", "7654321", "dlurl"]);
 
+        let plain_dlurl = "booth-library-manager://item-import?dlurl=https://booth.pm/downloadables/12345678/deeplink?X-Amz-Signature=SECRET&build_date=20260101&variation_id=7654321";
+        let err = single_error(plain_dlurl);
+        assert_eq!(err.kind, InputErrorKind::InvalidHandoff);
+        assert_eq!(err.token, "booth-library-manager://item-import");
+        assert_no_leak(
+            &err,
+            &["SECRET", "dlurl", "12345678", "20260101", "7654321"],
+        );
+
         let no_slashes = "booth-library-manager:item-import?dlurl=REDACTED&item_id=7437723";
         let err = single_error(no_slashes);
         assert_eq!(err.kind, InputErrorKind::InvalidHandoff);
         assert_eq!(err.token, "booth-library-manager:item-import");
+        assert_no_leak(&err, &["REDACTED", "dlurl", "7437723"]);
+
+        let upper = "BOOTH-LIBRARY-MANAGER://item-import?dlurl=REDACTED&item_id=7437723";
+        let err = single_error(upper);
+        assert_eq!(err.kind, InputErrorKind::InvalidHandoff);
+        assert_eq!(err.token, "BOOTH-LIBRARY-MANAGER://item-import");
         assert_no_leak(&err, &["REDACTED", "dlurl", "7437723"]);
 
         let recursive_tool = "boothvault://deeplink?url=boothvault%3A%2F%2Fdeeplink%3Furl%3Dhttps%253A%252F%252Fbooth.pm%252Fdownloadables%252F1%252Fdeeplink%253Fclient%253Dbooth-library-manager";
@@ -808,17 +851,9 @@ mod tests {
         ];
         for input in cases {
             let got = parse(input);
-            assert!(
-                got.targets.is_empty(),
-                "input={input} targets={:?}",
-                got.targets
-            );
-            assert!(got.deeplinks.is_empty(), "input={input}");
-            assert!(
-                got.errors.is_empty(),
-                "input={input} errors={:?}",
-                got.errors
-            );
+            assert!(got.targets.is_empty());
+            assert!(got.deeplinks.is_empty());
+            assert!(got.errors.is_empty());
         }
     }
 
@@ -844,82 +879,482 @@ mod tests {
         ];
         for input in cases {
             let got = parse(input);
-            assert!(got.targets.is_empty(), "input={input}");
-            assert!(got.deeplinks.is_empty(), "input={input}");
-            assert!(got.errors.is_empty(), "input={input}");
+            assert!(got.targets.is_empty());
+            assert!(got.deeplinks.is_empty());
+            assert!(got.errors.is_empty());
         }
     }
 
     #[test]
-    fn invalid_item_and_downloadables_urls_fail_closed() {
-        let err = single_error("https://booth.pm/ja/items/abc");
-        assert_eq!(err.kind, InputErrorKind::InvalidItemUrl);
+    fn schemeless_booth_hosts_cover_digits_and_underscores() {
+        let got = parse("my_shop.booth.pm/items/7437723?variation_id=7654321");
+        assert_eq!(got.targets, vec!["7437723"]);
+        assert!(got.errors.is_empty());
 
-        let err = single_error("https://booth.pm/downloadables/12345");
+        for input in [
+            "12345shop.booth.pm/items?page=1",
+            "my_shop.booth.pm/items?page=1",
+            "muffin.booth.pm?page=1",
+        ] {
+            let got = parse(input);
+            assert!(got.targets.is_empty());
+            assert!(got.errors.is_empty());
+        }
+
+        let deeplink = "12345shop.booth.pm/downloadables/12345678/deeplink?X-Amz-Signature=SECRET";
+        let err = single_error(deeplink);
+        assert_eq!(err.kind, InputErrorKind::InvalidDeeplink);
+        assert_eq!(
+            err.token,
+            "12345shop.booth.pm/downloadables/12345678/deeplink"
+        );
+        assert_no_leak(&err, &["SECRET", "X-Amz-Signature"]);
+    }
+
+    #[test]
+    fn invalid_item_urls_fail_closed() {
+        let invalid = "https://booth.pm/ja/items/abc";
+        let err = single_error(invalid);
+        assert_eq!(err.kind, InputErrorKind::InvalidItemUrl);
+        assert_eq!(err.token, invalid);
+        assert_eq!(
+            err.message,
+            "BOOTH 商品链接缺少有效商品 ID，请使用 /items/<id> 形式：https://booth.pm/ja/items/abc"
+        );
+
+        let err = single_error("https://booth.pm/ja/items/7437723abc");
+        assert_eq!(err.kind, InputErrorKind::InvalidItemUrl);
+        assert_eq!(err.token, "https://booth.pm/ja/items/7437723abc");
+
+        let err = single_error(
+            "https://booth.pm/ja/items/abc?X-Amz-Signature=SECRET&variation_id=7654321",
+        );
+        assert_eq!(err.kind, InputErrorKind::InvalidItemUrl);
+        assert_eq!(err.token, "https://booth.pm/ja/items/abc");
+        assert_no_leak(&err, &["SECRET", "X-Amz-Signature", "7654321", "?"]);
+
+        let err = single_error("booth.pm/ja/items/abc");
+        assert_eq!(err.kind, InputErrorKind::InvalidItemUrl);
+        assert_eq!(err.token, "booth.pm/ja/items/abc");
+
+        let err = single_error("/items/abc");
+        assert_eq!(err.kind, InputErrorKind::InvalidItemUrl);
+        assert_eq!(err.token, "/items/abc");
+
+        let err = single_error("https://booth.pm/ja/items/abcはこちら");
+        assert_eq!(err.kind, InputErrorKind::InvalidItemUrl);
+        assert_eq!(err.token, "https://booth.pm/ja/items/abc");
+
+        let err = single_error("https://user:secret@booth.pm/ja/items/abc?token=SECRET");
+        assert_eq!(err.kind, InputErrorKind::InvalidItemUrl);
+        assert_eq!(err.token, "https://booth.pm/ja/items/abc");
+        assert_no_leak(&err, &["user", "secret", "SECRET", "token"]);
+    }
+
+    #[test]
+    fn downloadable_urls_without_deeplink_fail_closed() {
+        let unsupported = "https://booth.pm/downloadables/12345";
+        let err = single_error(unsupported);
         assert_eq!(err.kind, InputErrorKind::UnsupportedUrl);
+        assert_eq!(err.token, unsupported);
+        assert_eq!(
+            err.message,
+            "暂不支持该 BOOTH 下载链接，请改用商品页链接或裸 ID：https://booth.pm/downloadables/12345"
+        );
 
         let err = single_error(
             "https://booth.pm/downloadables/12345?X-Amz-Signature=SECRET&order_id=20260101",
         );
         assert_eq!(err.kind, InputErrorKind::UnsupportedUrl);
+        assert_eq!(err.token, "https://booth.pm/downloadables/12345");
         assert_no_leak(&err, &["SECRET", "20260101", "order_id", "?"]);
+
+        let err = single_error("/downloadables/12345");
+        assert_eq!(err.kind, InputErrorKind::UnsupportedUrl);
+        assert_eq!(err.token, "/downloadables/12345");
+
+        let err = single_error("https://muffin.booth.pm/downloadables/12345");
+        assert_eq!(err.kind, InputErrorKind::UnsupportedUrl);
+        assert_eq!(err.token, "https://muffin.booth.pm/downloadables/12345");
+
+        let err = single_error("https://booth.pm/downloadables");
+        assert_eq!(err.kind, InputErrorKind::UnsupportedUrl);
+        assert_eq!(err.token, "https://booth.pm/downloadables");
     }
 
     #[test]
-    fn bare_ids_and_chat_paste_preserve_legacy_behavior() {
+    fn bare_ids_preserve_legacy_boundaries() {
         assert_eq!(
             targets("follow 7437723 plus 88888"),
             vec!["7437723", "88888"]
         );
+        assert_eq!(targets("id88888name"), vec!["88888"]);
+        assert_eq!(targets("7437723, 88888"), vec!["7437723", "88888"]);
+        assert_eq!(targets("123888889"), vec!["123888889"]);
+        assert_eq!(targets("88"), Vec::<String>::new());
+        assert_eq!(targets("7437723 7437723 7437723"), vec!["7437723"]);
+        assert_eq!(targets("88888"), vec!["88888"]);
+        assert_eq!(targets("2026-01-01 order 7437723"), vec!["7437723"]);
+    }
+
+    #[test]
+    fn fullwidth_and_mixed_numeric_runs_are_ignored() {
         assert_eq!(targets("１２３４５"), Vec::<String>::new());
+        assert_eq!(targets("１7437723１"), Vec::<String>::new());
+        assert_eq!(targets("7437723１"), Vec::<String>::new());
+        assert_eq!(targets("１7437723"), Vec::<String>::new());
         assert_eq!(
-            targets("参见 https://booth.pm/ja/items/7437723。"),
+            targets("7437723 １２３４５ 88888"),
+            vec!["7437723", "88888"]
+        );
+        assert_eq!(
+            targets("文字１２３４５https://booth.pm/items/7437723"),
             vec!["7437723"]
+        );
+        for input in ["１２３４５", "１7437723１", "7437723１"] {
+            assert!(parse(input).errors.is_empty());
+        }
+    }
+
+    #[test]
+    fn mixed_url_and_bare_ids_put_urls_first() {
+        assert_eq!(
+            targets("7437723 https://booth.pm/ja/items/88888"),
+            vec!["88888", "7437723"]
+        );
+        assert_eq!(
+            targets("https://booth.pm/ja/items/7437723 and 88888"),
+            vec!["7437723", "88888"]
         );
         assert_eq!(
             targets("88888 and https://booth.pm/ja/items/7437723"),
             vec!["7437723", "88888"]
         );
+        assert_eq!(
+            targets("https://booth.pm/ja/items/7437723 88888 7437723"),
+            vec!["7437723", "88888"]
+        );
+        assert_eq!(
+            targets("https://booth.pm/ja/items/7437723, 88888"),
+            vec!["7437723", "88888"]
+        );
+        assert_eq!(
+            targets("https://booth.pm/ja/items/7437723. 88888"),
+            vec!["7437723", "88888"]
+        );
     }
 
     #[test]
-    fn resolve_keeps_valid_deeplinks_and_never_turns_into_shop() {
-        let dl = "https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=7654321";
-        let req = resolve_non_empty(&[], Some(dl)).unwrap();
-        assert!(req.item_ids.is_empty());
-        assert_eq!(req.shop, None);
-        assert_eq!(req.deeplinks.len(), 1);
-
-        let mixed = resolve_non_empty(
-            &[
-                "https://booth.pm/ja/items/7437723".to_string(),
-                dl.to_string(),
-            ],
-            None,
-        )
-        .unwrap();
-        assert_eq!(mixed.item_ids, vec!["7437723"]);
-        assert_eq!(mixed.deeplinks.len(), 1);
-
-        let bad_dl = "https://booth.pm/downloadables/12345678/deeplink?X-Amz-Signature=SECRET";
-        let err = resolve_non_empty(&["7437723".to_string(), bad_dl.to_string()], Some("muffin"))
-            .unwrap_err();
-        assert!(matches!(err, ResolveError::Invalid(_)));
+    fn chat_paste_surroundings_are_tolerated() {
+        assert_eq!(
+            targets("链接：https://booth.pm/ja/items/7437723"),
+            vec!["7437723"]
+        );
+        assert_eq!(
+            targets("（https://booth.pm/ja/items/7437723）"),
+            vec!["7437723"]
+        );
+        assert_eq!(
+            targets("(https://booth.pm/ja/items/7437723)"),
+            vec!["7437723"]
+        );
+        assert_eq!(
+            targets("https://booth.pm/ja/items/7437723はこちら"),
+            vec!["7437723"]
+        );
+        assert_eq!(
+            targets("参见 https://booth.pm/ja/items/7437723。"),
+            vec!["7437723"]
+        );
+        assert_eq!(
+            targets("[商品](https://booth.pm/ja/items/7437723)"),
+            vec!["7437723"]
+        );
+        assert_eq!(
+            targets("<https://booth.pm/ja/items/7437723>"),
+            vec!["7437723"]
+        );
+        assert_eq!(
+            targets("「https://booth.pm/ja/items/7437723」"),
+            vec!["7437723"]
+        );
     }
 
     #[test]
-    fn path_dot_segments_normalize_before_matching() {
-        let got = parse("https://booth.pm/items/7437723/../8888888");
-        assert_eq!(got.targets, vec!["8888888"]);
+    fn mixed_valid_item_and_bad_deeplink_keep_both_targets_and_errors() {
+        let deeplink = "https://booth.pm/downloadables/12345678/deeplink?variation_id=7654321&X-Amz-Signature=SECRET";
+        let text = format!("https://booth.pm/ja/items/7437723 {deeplink}");
+        let got = parse(&text);
+        assert_eq!(got.targets, vec!["7437723"]);
+        assert_eq!(got.errors.len(), 1);
+        assert_eq!(got.errors[0].kind, InputErrorKind::InvalidDeeplink);
+        assert_eq!(
+            got.errors[0].token,
+            "https://booth.pm/downloadables/12345678/deeplink"
+        );
+        assert_no_leak(&got.errors[0], &["SECRET", "7654321", "variation_id"]);
+
+        let reversed = format!("{deeplink} https://booth.pm/ja/items/7437723");
+        let got = parse(&reversed);
+        assert_eq!(got.targets, vec!["7437723"]);
+        assert_eq!(got.errors.len(), 1);
+        assert_eq!(got.errors[0].kind, InputErrorKind::InvalidDeeplink);
+
+        let handoff = "booth-library-manager://item-import?dlurl=REDACTED&item_id=7437723";
+        let got = parse(&format!("7437723 {handoff}"));
+        assert_eq!(got.targets, vec!["7437723"]);
+        assert_eq!(got.errors.len(), 1);
+        assert_eq!(got.errors[0].kind, InputErrorKind::InvalidHandoff);
+        assert_no_leak(&got.errors[0], &["REDACTED", "dlurl", "7437723"]);
+    }
+
+    #[test]
+    fn duplicate_errors_are_deduplicated() {
+        let deeplink = "https://booth.pm/downloadables/12345678/deeplink?X-Amz-Signature=SECRET";
+        let got = parse(&format!("{deeplink} {deeplink}"));
+        assert!(got.targets.is_empty());
+        assert_eq!(got.errors.len(), 1);
+
+        let handoff = "booth-library-manager://item-import?dlurl=REDACTED";
+        let got = parse(&format!("{handoff} {handoff}"));
+        assert!(got.targets.is_empty());
+        assert_eq!(got.errors.len(), 1);
+    }
+
+    #[test]
+    fn distinct_errors_keep_text_order() {
+        let text = "booth-library-manager://item-import?dlurl=REDACTED https://booth.pm/downloadables/1/deeplink?X-Amz-Signature=SECRET /items/abc";
+        let got = parse(text);
+        assert!(got.targets.is_empty());
+        let kinds: Vec<_> = got.errors.iter().map(|error| error.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                InputErrorKind::InvalidHandoff,
+                InputErrorKind::InvalidDeeplink,
+                InputErrorKind::InvalidItemUrl,
+            ]
+        );
+    }
+
+    #[test]
+    fn long_tokens_truncate_to_80_chars() {
+        let invalid = format!("https://booth.pm/ja/items/{}", "a".repeat(100));
+        let err = single_error(&invalid);
+        assert_eq!(err.kind, InputErrorKind::InvalidItemUrl);
+        assert_eq!(err.token.chars().count(), 80);
+        assert!(err.token.starts_with("https://booth.pm/ja/items/"));
+        assert!(err.message.ends_with(&err.token));
+
+        let deeplink = format!(
+            "https://booth.pm/downloadables/1/deeplink?X-Amz-Signature={}",
+            "S".repeat(200)
+        );
+        let err = single_error(&deeplink);
+        assert_eq!(err.token, "https://booth.pm/downloadables/1/deeplink");
+        assert!(!err.message.contains("SSSS"));
+    }
+
+    #[test]
+    fn userinfo_is_stripped_from_tokens() {
+        let got = parse("https://user:secret@booth.pm/ja/items/7437723");
+        assert_eq!(got.targets, vec!["7437723"]);
         assert!(got.errors.is_empty());
 
-        let traversed = parse(
-            "https://booth.pm/items/7437723/../../downloadables/12345678/deeplink?X-Amz-Signature=SECRET",
+        let err = single_error("https://user:secret@booth.pm/ja/items/abc?token=SECRET");
+        assert_eq!(err.token, "https://booth.pm/ja/items/abc");
+        assert_no_leak(&err, &["user", "secret", "SECRET", "token"]);
+
+        let err = single_error(
+            "https://user:secret@booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&X-Amz-Signature=SECRET",
         );
-        assert!(traversed.targets.is_empty());
-        assert_eq!(traversed.errors.len(), 1);
-        assert_eq!(traversed.errors[0].kind, InputErrorKind::InvalidDeeplink);
-        assert_no_leak(&traversed.errors[0], &["SECRET", "X-Amz-Signature"]);
+        assert_eq!(err.kind, InputErrorKind::InvalidDeeplink);
+        assert_eq!(
+            err.token,
+            "https://booth.pm/downloadables/12345678/deeplink"
+        );
+        assert_no_leak(&err, &["user", "secret", "SECRET"]);
+    }
+
+    #[test]
+    fn resolve_merges_items_and_dedupes() {
+        let request = resolve_download_request(
+            &[
+                "7437723".to_string(),
+                "https://booth.pm/ja/items/88888".to_string(),
+                "7437723".to_string(),
+                "https://booth.pm/items/88888".to_string(),
+            ],
+            None,
+        );
+        assert_eq!(request.item_ids, vec!["7437723", "88888"]);
+        assert!(request.deeplinks.is_empty());
+        assert_eq!(request.shop, None);
+        assert!(request.errors.is_empty());
+    }
+
+    #[test]
+    fn resolve_shop_fallbacks_preserve_legacy() {
+        let cases = [
+            ("muffin", "muffin"),
+            ("  muffin  ", "muffin"),
+            ("https://muffin.booth.pm/", "muffin"),
+            ("https://muffin.booth.pm", "muffin"),
+            ("muffin.booth.pm", "muffin.booth.pm"),
+            ("https://shop12345.booth.pm/items?page=1", "shop12345"),
+            ("shop12345.booth.pm/items?page=1", "shop12345"),
+            ("12345shop.booth.pm/items?page=1", "12345shop"),
+            ("my_shop.booth.pm/items?page=1", "my_shop"),
+            ("muffin.booth.pm/items?page=1", "muffin"),
+            ("muffin.booth.pm?page=1", "muffin"),
+            ("muffin/", "muffin"),
+        ];
+        for (raw, expected) in cases {
+            let request = resolve_download_request(&[], Some(raw));
+            assert_eq!(request.shop.as_deref(), Some(expected));
+            assert!(request.item_ids.is_empty());
+            assert!(request.deeplinks.is_empty());
+            assert!(request.errors.is_empty());
+        }
+    }
+
+    #[test]
+    fn resolve_empty_shop_is_none() {
+        for shop in [None, Some(""), Some("   ")] {
+            let request = resolve_download_request(&[], shop);
+            assert!(request.item_ids.is_empty());
+            assert!(request.deeplinks.is_empty());
+            assert_eq!(request.shop, None);
+            assert!(request.errors.is_empty());
+        }
+    }
+
+    #[test]
+    fn resolve_shop_item_link_merges_into_items() {
+        let request = resolve_download_request(
+            &["7437723".to_string()],
+            Some("https://booth.pm/ja/items/8888888?variation_id=7654321"),
+        );
+        assert_eq!(request.item_ids, vec!["7437723", "8888888"]);
+        assert_eq!(request.shop, None);
+        assert!(request.errors.is_empty());
+    }
+
+    #[test]
+    fn resolve_shop_deeplink_or_handoff_never_becomes_shop() {
+        let valid_dl = "https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=7654321";
+        let request = resolve_download_request(&[], Some(valid_dl));
+        assert!(request.item_ids.is_empty());
+        assert_eq!(request.shop, None);
+        assert_eq!(request.deeplinks.len(), 1);
+        assert!(request.errors.is_empty());
+
+        let bad_deeplink =
+            "https://booth.pm/downloadables/12345678/deeplink?X-Amz-Signature=SECRET";
+        let request = resolve_download_request(&[], Some(bad_deeplink));
+        assert!(request.item_ids.is_empty());
+        assert!(request.deeplinks.is_empty());
+        assert_eq!(request.shop, None);
+        assert_eq!(request.errors.len(), 1);
+        assert_eq!(request.errors[0].kind, InputErrorKind::InvalidDeeplink);
+        assert_no_leak(&request.errors[0], &["SECRET"]);
+
+        let handoff = "booth-library-manager://item-import?dlurl=REDACTED&item_id=7437723";
+        let request = resolve_download_request(&[], Some(handoff));
+        assert!(request.item_ids.is_empty());
+        assert!(request.deeplinks.is_empty());
+        assert_eq!(request.shop, None);
+        assert_eq!(request.errors.len(), 1);
+        assert_eq!(request.errors[0].kind, InputErrorKind::InvalidHandoff);
+        assert_no_leak(&request.errors[0], &["REDACTED", "dlurl", "7437723"]);
+    }
+
+    #[test]
+    fn resolve_shop_with_item_and_deeplink_keeps_both() {
+        let valid_req = resolve_download_request(
+            &[],
+            Some(
+                "https://booth.pm/ja/items/8888888 https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager",
+            ),
+        );
+        assert_eq!(valid_req.item_ids, vec!["8888888"]);
+        assert_eq!(valid_req.deeplinks.len(), 1);
+        assert_eq!(valid_req.shop, None);
+        assert!(valid_req.errors.is_empty());
+
+        let bad_req = resolve_download_request(
+            &[],
+            Some(
+                "https://booth.pm/ja/items/8888888 https://booth.pm/downloadables/12345678/deeplink?X-Amz-Signature=SECRET",
+            ),
+        );
+        assert_eq!(bad_req.item_ids, vec!["8888888"]);
+        assert_eq!(bad_req.shop, None);
+        assert_eq!(bad_req.errors.len(), 1);
+        assert_eq!(bad_req.errors[0].kind, InputErrorKind::InvalidDeeplink);
+    }
+
+    #[test]
+    fn resolve_items_external_urls_are_ignored() {
+        let request =
+            resolve_download_request(&["https://example.com/items/9999999".to_string()], None);
+        assert!(request.item_ids.is_empty());
+        assert!(request.deeplinks.is_empty());
+        assert_eq!(request.shop, None);
+        assert!(request.errors.is_empty());
+
+        let request = resolve_download_request(
+            &["https://example.com/items/9999999 https://booth.pm/ja/items/7437723".to_string()],
+            None,
+        );
+        assert_eq!(request.item_ids, vec!["7437723"]);
+        assert!(request.errors.is_empty());
+    }
+
+    #[test]
+    fn resolve_non_booth_shop_url_is_not_a_shop() {
+        let request = resolve_download_request(&[], Some("https://example.com/items/9999999"));
+        assert!(request.item_ids.is_empty());
+        assert_eq!(request.shop, None);
+        assert!(request.errors.is_empty());
+
+        let request = resolve_download_request(&[], Some("example.com"));
+        assert_eq!(request.shop, None);
+        assert!(request.errors.is_empty());
+    }
+
+    #[test]
+    fn resolve_items_errors_keep_valid_shop_but_errors_surface() {
+        let deeplink = "https://booth.pm/downloadables/12345678/deeplink?X-Amz-Signature=SECRET";
+        let request = resolve_download_request(&[deeplink.to_string()], Some("muffin"));
+        assert!(request.item_ids.is_empty());
+        assert_eq!(request.shop.as_deref(), Some("muffin"));
+        assert_eq!(request.errors.len(), 1);
+        assert_eq!(request.errors[0].kind, InputErrorKind::InvalidDeeplink);
+    }
+
+    #[test]
+    fn resolve_dedupes_errors_across_items_and_shop() {
+        let deeplink = "https://booth.pm/downloadables/12345678/deeplink?X-Amz-Signature=SECRET";
+        let request = resolve_download_request(
+            &[deeplink.to_string(), deeplink.to_string()],
+            Some(deeplink),
+        );
+        assert!(request.item_ids.is_empty());
+        assert_eq!(request.shop, None);
+        assert_eq!(request.errors.len(), 1);
+    }
+
+    #[test]
+    fn format_input_errors_joins_messages_with_chinese_semicolon() {
+        let got = parse("https://booth.pm/downloadables/1/deeplink /items/abc");
+        assert_eq!(got.errors.len(), 2);
+        let joined = format_input_errors(&got.errors);
+        assert_eq!(
+            joined,
+            format!("{}；{}", got.errors[0].message, got.errors[1].message)
+        );
+        assert_eq!(format_input_errors(&[]), "");
     }
 
     #[test]
@@ -937,56 +1372,110 @@ mod tests {
                 format!("\"{expected}\"")
             );
         }
+        let error = parse("https://booth.pm/downloadables/12345")
+            .errors
+            .into_iter()
+            .next()
+            .unwrap();
+        let value = serde_json::to_value(&error).unwrap();
+        assert_eq!(value["token"], "https://booth.pm/downloadables/12345");
+        assert_eq!(value["kind"], "unsupported_url");
+        assert!(
+            value["message"]
+                .as_str()
+                .unwrap()
+                .contains("暂不支持该 BOOTH 下载链接")
+        );
     }
 
     #[test]
-    fn regression_dedup_order_truncation_and_shop_fallbacks() {
-        let bad_dl = "https://booth.pm/downloadables/12345678/deeplink?X-Amz-Signature=SECRET";
-        let got = parse(&format!("{bad_dl} {bad_dl}"));
-        assert_eq!(got.errors.len(), 1);
-
-        let ordered = parse(
-            "booth-library-manager://item-import?dlurl=bad https://booth.pm/downloadables/1/deeplink?X-Amz-Signature=SECRET /items/abc",
-        );
-        let kinds: Vec<_> = ordered.errors.iter().map(|e| e.kind).collect();
-        assert_eq!(
-            kinds,
-            vec![
-                InputErrorKind::InvalidHandoff,
-                InputErrorKind::InvalidDeeplink,
-                InputErrorKind::InvalidItemUrl,
-            ]
-        );
-
-        let long_invalid = format!("https://booth.pm/ja/items/{}", "a".repeat(100));
-        let err = single_error(&long_invalid);
-        assert_eq!(err.token.chars().count(), 80);
-
-        for (raw, expected) in [
-            ("muffin", "muffin"),
-            ("https://muffin.booth.pm/", "muffin"),
-            ("https://shop12345.booth.pm/items?page=1", "shop12345"),
-            ("12345shop.booth.pm/items?page=1", "12345shop"),
-            ("my_shop.booth.pm/items?page=1", "my_shop"),
-            ("muffin.booth.pm?page=1", "muffin"),
+    fn path_segments_match_ascii_case_insensitively() {
+        for input in [
+            "https://booth.pm/ja/ITEMS/7437723",
+            "https://booth.pm/Items/7437723?variation_id=7654321",
+            "/ITEMS/7437723",
         ] {
-            let req = resolve_download_request(&[], Some(raw));
-            assert_eq!(req.shop.as_deref(), Some(expected), "raw={raw}");
-            assert!(req.item_ids.is_empty());
-            assert!(req.deeplinks.is_empty());
-            assert!(req.errors.is_empty());
+            let got = parse(input);
+            assert_eq!(got.targets, vec!["7437723"]);
+            assert!(got.errors.is_empty());
         }
 
-        let got_case = parse("https://booth.pm/ja/ITEMS/7437723");
-        assert_eq!(got_case.targets, vec!["7437723"]);
+        let valid_upper =
+            "https://booth.pm/DOWNLOADABLES/12345678/DEEPLINK?client=booth-library-manager";
+        let got_valid = parse(valid_upper);
+        assert!(got_valid.targets.is_empty());
+        assert!(got_valid.errors.is_empty());
+        assert_eq!(got_valid.deeplinks.len(), 1);
 
-        let joined = format_input_errors(&ordered.errors);
-        assert_eq!(
-            joined,
-            format!(
-                "{}；{}；{}",
-                ordered.errors[0].message, ordered.errors[1].message, ordered.errors[2].message
-            )
+        for input in [
+            "https://booth.pm/DOWNLOADABLES/12345678/DEEPLINK?X-Amz-Signature=SECRET",
+            "/Downloadables/12345678/Deeplink?X-Amz-Signature=SECRET",
+        ] {
+            let err = single_error(input);
+            assert_eq!(err.kind, InputErrorKind::InvalidDeeplink);
+            assert_no_leak(&err, &["SECRET", "X-Amz-Signature"]);
+        }
+
+        let err = single_error("https://booth.pm/DOWNLOADABLES/12345");
+        assert_eq!(err.kind, InputErrorKind::UnsupportedUrl);
+    }
+
+    #[test]
+    fn path_dot_segments_are_normalized_before_matching() {
+        for input in [
+            "https://booth.pm/items/7437723/../8888888",
+            "/items/7437723/../8888888",
+        ] {
+            let got = parse(input);
+            assert_eq!(got.targets, vec!["8888888"]);
+            assert!(got.errors.is_empty());
+        }
+
+        for input in [
+            "https://booth.pm/ja/items/7437723/..",
+            "https://booth.pm/ja/items/7437723/../",
+        ] {
+            let collapsed = parse(input);
+            assert!(collapsed.targets.is_empty());
+            assert!(collapsed.errors.is_empty());
+        }
+
+        let traversed = parse(
+            "https://booth.pm/items/7437723/../../downloadables/12345678/deeplink?X-Amz-Signature=SECRET",
         );
+        assert!(traversed.targets.is_empty());
+        assert!(traversed.deeplinks.is_empty());
+        assert_eq!(traversed.errors.len(), 1);
+        assert_eq!(traversed.errors[0].kind, InputErrorKind::InvalidDeeplink);
+        assert_no_leak(&traversed.errors[0], &["SECRET", "X-Amz-Signature"]);
+    }
+
+    #[test]
+    fn resolve_or_message_unifies_validation() {
+        let ok =
+            resolve_or_message(&["7437723".to_string()], Some("muffin")).expect("合法输入应通过");
+        assert_eq!(ok.item_ids, vec!["7437723"]);
+        assert_eq!(ok.shop.as_deref(), Some("muffin"));
+
+        assert_eq!(
+            resolve_or_message(&[], None).unwrap_err(),
+            EMPTY_TARGET_MESSAGE
+        );
+        assert_eq!(
+            resolve_non_empty(&["https://example.com/items/9999999".to_string()], None)
+                .unwrap_err(),
+            ResolveError::EmptyTarget
+        );
+
+        let err = resolve_or_message(
+            &[
+                "https://booth.pm/downloadables/12345678/deeplink?X-Amz-Signature=SECRET"
+                    .to_string(),
+            ],
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("client"));
+        assert!(!err.contains("SECRET"));
     }
 }
