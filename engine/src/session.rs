@@ -112,38 +112,33 @@ pub fn session_cookie() -> Option<String> {
     cookie_cell().lock().ok().and_then(|g| g.clone())
 }
 
-/// 同 [`make_session`]，但**不跟随重定向**（供登录态探针判定 302 目标），
-/// 且带总超时与连接超时。
+/// 同 [`make_session`]，但**不跟随重定向**且带总超时与连接超时。
 ///
-/// 超时**只加在这里**：`.timeout()` 是整个请求的总时限，加进下载链路会把
-/// 正常的大文件下载掐断。详见 [`PROBE_TIMEOUT`]。
+/// 用于登录态探针与 BOOTH deeplink 0B `302` 兑换（均走探针超时 [`PROBE_TIMEOUT`]）。
+/// **严禁用于文件流下载**：`.timeout()` 是整个请求的总时限，加进下载链路会掐断大文件下载。
 pub fn make_session_no_redirect(config: &AppConfig, cookie: Option<&str>) -> Client {
     build_client(config, cookie, false, true)
 }
 
-/// 预签名下载直链专用客户端：不跟随重定向、不设全局总超时、不携带登录 Cookie。
+/// 预签名下载直链专用客户端：不跟随重定向、不设全局总超时、不挂 cookie jar。
 ///
 /// 原因：
 ///   - #118 E1-4 实测 `s6.booth.pm` 过期后返回 `301 -> https://booth.pm/downloadables/<id>`，
 ///     必须禁止跟随以识别过期并阻止跳向非白名单域；
 ///   - 下载链路严禁加 `.timeout()`（避免掐断大文件下载）；
-///   - 预签名 URL 自带签名，无需向 CDN 暴露 BOOTH 会话 Cookie。
+///   - 预签名 URL 自带签名，完全不挂 jar（连 `adult=t` 也不发），避免向 CDN 暴露会话 Cookie。
 pub(crate) fn make_download_no_redirect(config: &AppConfig) -> Client {
-    let mut builder = Client::builder()
-        .user_agent(UA)
-        .default_headers(default_headers())
-        .redirect(reqwest::redirect::Policy::none());
-    if proxy_disabled(config) {
-        builder = builder.no_proxy();
-    } else if let Some(proxy) = resolve_proxy(config)
-        && let Ok(p) = reqwest::Proxy::all(&proxy)
-    {
-        builder = builder.proxy(p);
-    }
-    builder.build().expect("reqwest download client build")
+    client_builder(config, false, false)
+        .build()
+        .expect("reqwest download client build")
 }
 
-fn build_client(config: &AppConfig, cookie: Option<&str>, follow: bool, probe: bool) -> Client {
+/// 共享客户端构造器：统一 UA、默认头、重定向策略、探针超时与代理三态（防配置漂移）。
+fn client_builder(
+    config: &AppConfig,
+    follow: bool,
+    probe: bool,
+) -> reqwest::blocking::ClientBuilder {
     let mut builder = Client::builder()
         .user_agent(UA)
         .default_headers(default_headers());
@@ -162,12 +157,18 @@ fn build_client(config: &AppConfig, cookie: Option<&str>, follow: bool, probe: b
     {
         builder = builder.proxy(p);
     }
+    builder
+}
+
+fn build_client(config: &AppConfig, cookie: Option<&str>, follow: bool, probe: bool) -> Client {
     // cookie **恒经 jar 挂载**：`parse_cookie` 内部保证至少带上年龄门 cookie。
     // 不挂 jar 就无法携带 `adult=t`，R-18 详情会拿到年龄确认页；
     // 而改用显式 `Cookie` 头则会让 reqwest 整段跳过 jar、丢掉用户会话。
     let jar = Arc::new(parse_cookie(cookie.map(str::trim).unwrap_or("")));
-    builder = builder.cookie_provider(jar);
-    builder.build().expect("reqwest client build")
+    client_builder(config, follow, probe)
+        .cookie_provider(jar)
+        .build()
+        .expect("reqwest client build")
 }
 
 /// 年龄门 cookie：BOOTH 对 R-18 商品会先弹年龄确认页。
@@ -1089,5 +1090,41 @@ mod tests {
         );
         assert!(s.pairs.len() <= 6, "保留条数过多：{}", s.pairs.len());
         assert!(sent_header(raw).contains("_plaza_session_nktz7u=SESS"));
+    }
+
+    #[test]
+    fn download_no_redirect_never_sends_cookie_even_when_configured() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+
+        let cfg = AppConfig {
+            cookie: Some("_plaza_session_nktz7u=SECRET_SESS; cf_clearance=CF".to_string()),
+            proxy_enabled: Some(false),
+            ..AppConfig::default()
+        };
+        let client = make_download_no_redirect(&cfg);
+        let resp = client
+            .get(format!("http://127.0.0.1:{port}/file.zip"))
+            .send()
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let req = handle.join().unwrap().to_ascii_lowercase();
+        assert!(!req.contains("cookie:"), "下载客户端不得发送 Cookie 头");
+        assert!(!req.contains("adult=t"), "下载客户端不得发送 adult Cookie");
+        assert!(
+            !req.contains("authorization:"),
+            "下载客户端不得发送 Authorization 头"
+        );
     }
 }

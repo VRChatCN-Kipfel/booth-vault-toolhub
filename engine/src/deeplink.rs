@@ -1,4 +1,4 @@
-//! BOOTH deeplink 单文件下载核心（ADR-0001 v1.0，模型 B 主路径 + handoff 校验）。
+//! BOOTH deeplink 单文件下载核心（ADR-0001 v1.1，模型 B 主路径 + handoff 校验）。
 //!
 //! 行为与安全契约：
 //!   - 预签名 `dlurl` 与 https deeplink 一律封装为 `SecretUrl`，不落盘、不进日志或错误串；
@@ -6,7 +6,7 @@
 //!   - 下载直链仅允许 `https://*.booth.pm`（#118 E1-2/E1-5 实测 `s6.booth.pm` / `cdn-s6.booth.pm`）；
 //!   - 下载客户端禁止跟随重定向且不设总超时：`301/302 -> booth.pm/downloadables/*` 识别为过期
 //!     （#118 E1-4 实测），模型 B 最多自动重取 1 次，无 Cookie handoff 不重取；
-//!   - 付费/已购路径在 #118 E1-6 核验前保持 fail-closed（`order_id` 非空或确证付费即拒）。
+//!   - 付费/已购路径在 #118 E1-6 核验前保持 fail-closed（`order_id` 非空、元数据不可得或非确定免费即拒）。
 
 use std::fmt;
 use std::io::{Read, Write};
@@ -17,11 +17,11 @@ use reqwest::Url;
 use reqwest::blocking::{Client, Response};
 use serde::Serialize;
 
-use crate::clean::{sanitize, sanitize_filename};
+use crate::clean::sanitize_filename;
 use crate::config::AppConfig;
 use crate::cover::{COVER_FILENAME, download_cover, looks_html};
 use crate::download::{self, part_path, sleep_rate_limit};
-use crate::fetch::{ItemJson, fetch_item, free_downloads, parse_price, thumb_from_json};
+use crate::fetch::{ItemJson, fetch_item, parse_price, thumb_from_json};
 use crate::http::{cf_mitigation, collect_diag_headers};
 use crate::integrity::{PackageHealth, package_health_of};
 use crate::organize::{is_locally_valid, target_folder, write_booth_txt};
@@ -40,7 +40,6 @@ pub const MAX_EXCHANGE_RETRIES_ON_EXPIRED: usize = 1;
 
 const CHUNK: usize = 1 << 16;
 const MAX_DIAG_BODY_BYTES: usize = 8192;
-const FALLBACK_CATEGORY_DIR: &str = "未分类";
 
 const RESERVED_WIN_NAMES: &[&str] = &[
     "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
@@ -184,6 +183,8 @@ pub enum DeeplinkError {
     MissingClient,
     InvalidFilename,
     PaidUnsupported,
+    MetadataMissing,
+    MetadataFetchFailed(String),
     SessionInvalid,
     Blocked { status: u16, cf: bool },
     Expired { can_retry: bool },
@@ -206,6 +207,15 @@ impl DeeplinkError {
             Self::PaidUnsupported => {
                 "暂不支持通过 deeplink 下载付费或已购商品，请在浏览器或官方 BOOTH Library Manager 下载"
                     .to_string()
+            }
+            Self::MetadataMissing => {
+                "缺少商品元数据（item_id），无法确认是否免费或已购，已按安全策略拒绝下载；请在浏览器或官方 BOOTH Library Manager 下载"
+                    .to_string()
+            }
+            Self::MetadataFetchFailed(detail) => {
+                format!(
+                    "无法获取商品元数据以确认免费/已购属性，已拒绝下载（{detail}）"
+                )
             }
             Self::SessionInvalid => {
                 "BOOTH 登录态无效或已过期，请到设置页更新 Cookie（CLI/MCP 用 --cookie）"
@@ -268,7 +278,7 @@ pub struct DeeplinkOutcome {
 
 pub fn is_booth_host(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    host == "booth.pm" || (host.ends_with(".booth.pm") && valid_dns_domain(&host))
+    host == "booth.pm" || (host.ends_with(".booth.pm") && valid_booth_subdomain(&host))
 }
 
 fn is_download_cdn_host(host: &str) -> bool {
@@ -277,6 +287,18 @@ fn is_download_cdn_host(host: &str) -> bool {
         return false;
     }
     valid_dns_domain(&host)
+}
+
+fn valid_booth_subdomain(host: &str) -> bool {
+    !host.is_empty()
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
 }
 
 fn valid_dns_domain(host: &str) -> bool {
@@ -676,6 +698,12 @@ pub fn classify_exchange_response(
         if let Ok(dlurl) = validate_download_url(loc) {
             return Ok(ExchangeOutcome::DirectUrl(dlurl));
         }
+        if is_downloadables_expiry_redirect(loc) {
+            return Err(DeeplinkError::UnexpectedResponse {
+                status,
+                reason: "BOOTH 重定向回下载页，未下发有效下载直链",
+            });
+        }
         return Err(DeeplinkError::UnexpectedResponse {
             status,
             reason: "重定向目标不在允许的白名单内",
@@ -769,19 +797,19 @@ fn is_downloadables_expiry_redirect(location: &str) -> bool {
             .split('/')
             .filter(|s| !s.is_empty())
             .collect();
-        return segs.len() >= 2 && segs[0].eq_ignore_ascii_case("downloadables");
+        return segs.len() == 2 && segs[0].eq_ignore_ascii_case("downloadables");
     }
     let Ok(url) = Url::parse(location) else {
         return false;
     };
-    let Some(host) = url.host_str() else {
+    let Some(host) = extract_domain(&url) else {
         return false;
     };
-    if !is_booth_host(host) {
+    if !is_booth_host(&host) || is_download_cdn_host(&host) {
         return false;
     }
     let segs: Vec<&str> = url.path().split('/').filter(|s| !s.is_empty()).collect();
-    segs.len() >= 2 && segs[0].eq_ignore_ascii_case("downloadables")
+    segs.len() == 2 && segs[0].eq_ignore_ascii_case("downloadables")
 }
 
 fn looks_like_s3_expired(body: &str) -> bool {
@@ -822,7 +850,11 @@ fn exchange_deeplink_at(
     classify_exchange_response(status, location.as_deref(), &diag, &body)
 }
 
-/// 付费守卫（ADR-0001 D3，#118 E1-6 核验前 fail-closed）。
+/// 付费守卫（ADR-0001 D3/SI-9，#118 E1-6 核验前 fail-closed）。
+///
+/// 仅在确认免费时放行：
+///   - 命中具体 variation：`Some(0)` 放行、`Some(n != 0)` 拒绝、`None` 回落商品级确定性免费判定；
+///   - 商品级判定：要求商品价格确定为 0 且不存在任何付费 variation（未知价格 `-1` 一律拒绝）。
 pub fn check_item_paid_guard(
     item: &ItemJson,
     variation_id: Option<&str>,
@@ -830,17 +862,25 @@ pub fn check_item_paid_guard(
     if let Some(vid) = variation_id
         && let Some(matched) = item.variations.iter().find(|v| v.id == vid)
     {
-        if matched.price.unwrap_or(0) > 0 {
-            return Err(DeeplinkError::PaidUnsupported);
-        }
-        return Ok(());
+        return match matched.price {
+            Some(0) => Ok(()),
+            Some(_) => Err(DeeplinkError::PaidUnsupported),
+            None => check_item_level_free(item),
+        };
     }
-    if free_downloads(item).is_empty() {
-        let item_paid = parse_price(&item.price) > 0;
-        let any_var_paid = item.variations.iter().any(|v| v.price.unwrap_or(0) > 0);
-        if item_paid || any_var_paid {
-            return Err(DeeplinkError::PaidUnsupported);
-        }
+    check_item_level_free(item)
+}
+
+fn check_item_level_free(item: &ItemJson) -> Result<(), DeeplinkError> {
+    if parse_price(&item.price) != 0 {
+        return Err(DeeplinkError::PaidUnsupported);
+    }
+    let has_paid_variation = item
+        .variations
+        .iter()
+        .any(|v| v.price.is_some_and(|p| p != 0));
+    if has_paid_variation {
+        return Err(DeeplinkError::PaidUnsupported);
     }
     Ok(())
 }
@@ -868,7 +908,7 @@ pub fn download_deeplink(
                 can_retry,
             )
         },
-        |item_id| fetch_item(&meta_client, item_id).ok(),
+        |item_id| fetch_item(&meta_client, item_id),
         |thumb, folder| download_cover(&meta_client, thumb, folder).map(|_| ()),
         icon_fn,
         SystemTime::now,
@@ -889,7 +929,7 @@ fn download_deeplink_with<FEx, FDl, FMeta, FCover, FIcon, FNow>(
 where
     FEx: FnMut(&HttpsDeeplink) -> Result<ExchangeOutcome, DeeplinkError>,
     FDl: FnMut(&SecretUrl, &Path, bool) -> Result<(), DeeplinkError>,
-    FMeta: FnMut(&str) -> Option<ItemJson>,
+    FMeta: FnMut(&str) -> Result<ItemJson, String>,
     FCover: Fn(&str, &Path) -> Result<(), String>,
     FIcon: Fn(&Path, &Path) -> Result<(), String>,
     FNow: Fn() -> SystemTime,
@@ -899,28 +939,33 @@ where
         DeeplinkKind::HttpsDeeplink | DeeplinkKind::ToolScheme
     );
 
+    if let DeeplinkTarget::Handoff(payload) = &input.target {
+        let now = now_fn();
+        if TtlBudget::from_dlurl(&payload.dlurl, now).is_expired(now) {
+            return Err(DeeplinkError::Expired { can_retry: false });
+        }
+    }
+
     let mut resolved = match &input.target {
         DeeplinkTarget::Https(link) => resolve_from_exchange(link, exchange_fn(link)?),
         DeeplinkTarget::Handoff(payload) => payload.clone(),
     };
 
-    let item_meta = resolved.item_id.as_deref().and_then(&mut fetch_meta_fn);
-    if let Some(ref item) = item_meta {
-        check_item_paid_guard(item, resolved.variation_id.as_deref())?;
-    }
+    // ADR-0001 D3/D7/SI-9：元数据缺失或不可得时默认拒绝，不得跳过付费守卫降级落盘。
+    let Some(item_id) = resolved.item_id.clone() else {
+        return Err(DeeplinkError::MetadataMissing);
+    };
+    let item = fetch_meta_fn(&item_id).map_err(DeeplinkError::MetadataFetchFailed)?;
+    check_item_paid_guard(&item, resolved.variation_id.as_deref())?;
 
     let filename = resolve_filename(&resolved);
-    let target_dir = resolve_target_dir(opts.out_root, item_meta.as_ref(), &resolved, &filename);
+    let target_dir = target_folder(opts.out_root, &item, &item_id);
     let dest_file = target_dir.join(&filename);
 
     if opts.dry_run {
-        if TtlBudget::from_dlurl(&resolved.dlurl, now_fn()).is_expired(now_fn()) && !can_reexchange
-        {
-            return Err(DeeplinkError::Expired { can_retry: false });
-        }
         return Ok(DeeplinkOutcome {
             label: input.label.clone(),
-            item_id: resolved.item_id.clone(),
+            item_id: Some(item_id),
             filename,
             target_dir,
             dest_file,
@@ -932,57 +977,60 @@ where
 
     std::fs::create_dir_all(&target_dir)
         .map_err(|e| DeeplinkError::Io(format!("创建目录失败 {}: {e}", target_dir.display())))?;
-    if let Some(ref item) = item_meta {
-        write_booth_txt(&target_dir, item);
-    }
+    write_booth_txt(&target_dir, &item);
 
+    let max_retries = if can_reexchange {
+        MAX_EXCHANGE_RETRIES_ON_EXPIRED
+    } else {
+        0
+    };
+    let mut retries = 0usize;
     let mut retried_on_expiry = false;
     let skipped = if is_locally_valid(&dest_file) {
         true
     } else {
-        let mut attempt_expired_retry = false;
-        let now = now_fn();
-        if TtlBudget::from_dlurl(&resolved.dlurl, now).is_expired(now) {
-            if can_reexchange {
-                if let DeeplinkTarget::Https(link) = &input.target {
-                    resolved = resolve_from_exchange(link, exchange_fn(link)?);
-                    attempt_expired_retry = true;
+        loop {
+            let now = now_fn();
+            if TtlBudget::from_dlurl(&resolved.dlurl, now).is_expired(now) {
+                if retries < max_retries
+                    && let DeeplinkTarget::Https(link) = &input.target
+                {
+                    retries += 1;
                     retried_on_expiry = true;
+                    resolved = resolve_from_exchange(link, exchange_fn(link)?);
+                    continue;
                 }
-            } else {
                 return Err(DeeplinkError::Expired { can_retry: false });
             }
-        }
 
-        let first_can_retry = can_reexchange && !attempt_expired_retry;
-        match download_fn(&resolved.dlurl, &dest_file, first_can_retry) {
-            Ok(()) => {}
-            Err(DeeplinkError::Expired { .. }) if first_can_retry => {
-                if let DeeplinkTarget::Https(link) = &input.target {
-                    resolved = resolve_from_exchange(link, exchange_fn(link)?);
-                    retried_on_expiry = true;
-                    download_fn(&resolved.dlurl, &dest_file, false)?;
-                } else {
+            let can_retry_after = retries < max_retries;
+            match download_fn(&resolved.dlurl, &dest_file, can_retry_after) {
+                Ok(()) => break,
+                Err(DeeplinkError::Expired { .. }) if can_retry_after => {
+                    if let DeeplinkTarget::Https(link) = &input.target {
+                        retries += 1;
+                        retried_on_expiry = true;
+                        resolved = resolve_from_exchange(link, exchange_fn(link)?);
+                        continue;
+                    }
                     return Err(DeeplinkError::Expired { can_retry: false });
                 }
+                Err(DeeplinkError::Expired { .. }) => {
+                    return Err(DeeplinkError::Expired { can_retry: false });
+                }
+                Err(e) => return Err(e),
             }
-            Err(DeeplinkError::Expired { .. }) => {
-                return Err(DeeplinkError::Expired { can_retry: false });
-            }
-            Err(e) => return Err(e),
         }
         false
     };
 
-    if let Some(ref item) = item_meta {
-        let thumb = thumb_from_json(item);
-        let cover = target_dir.join(COVER_FILENAME);
-        if !thumb.is_empty() && !cover.exists() {
-            let _ = cover_fn(&thumb, &target_dir);
-        }
-        if cover.is_file() {
-            let _ = icon_fn(&cover, &target_dir);
-        }
+    let thumb = thumb_from_json(&item);
+    let cover = target_dir.join(COVER_FILENAME);
+    if !thumb.is_empty() && !cover.exists() {
+        let _ = cover_fn(&thumb, &target_dir);
+    }
+    if cover.is_file() {
+        let _ = icon_fn(&cover, &target_dir);
     }
 
     if !skipped {
@@ -991,7 +1039,7 @@ where
 
     Ok(DeeplinkOutcome {
         label: input.label.clone(),
-        item_id: resolved.item_id,
+        item_id: Some(item_id),
         filename,
         target_dir,
         dest_file,
@@ -1039,37 +1087,6 @@ fn resolve_filename(payload: &HandoffPayload) -> String {
         Some(id) => format!("downloadable_{id}.bin"),
         None => "deeplink_file.bin".to_string(),
     }
-}
-
-fn resolve_target_dir(
-    out_root: &Path,
-    item_meta: Option<&ItemJson>,
-    payload: &HandoffPayload,
-    filename: &str,
-) -> PathBuf {
-    if let (Some(item), Some(item_id)) = (item_meta, payload.item_id.as_deref()) {
-        return target_folder(out_root, item, item_id);
-    }
-    let stem = filename
-        .rsplit_once('.')
-        .map(|(s, _)| s)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(filename);
-    let clean_stem = sanitize(stem, 50);
-    let key = match (
-        payload.item_id.as_deref(),
-        payload.downloadable_id.as_deref(),
-        payload.variation_id.as_deref(),
-    ) {
-        (Some(id), _, Some(vid)) => format!("{id}_v{vid}"),
-        (None, Some(dl), Some(vid)) => format!("dl{dl}_v{vid}"),
-        (Some(id), _, None) => id.to_string(),
-        (None, Some(dl), None) => format!("dl{dl}"),
-        (None, None, Some(vid)) => format!("v{vid}"),
-        (None, None, None) => "deeplink".to_string(),
-    };
-    let folder = sanitize(&format!("{key}_{clean_stem}"), 80);
-    out_root.join(FALLBACK_CATEGORY_DIR).join(folder)
 }
 
 fn download_presigned_at(
@@ -1582,6 +1599,19 @@ mod tests {
             classify_exchange_response(302, Some("https://evil.com/x.zip"), "", b""),
             Err(DeeplinkError::UnexpectedResponse { status: 302, .. })
         ));
+        let back_to_dl = classify_exchange_response(
+            302,
+            Some("https://booth.pm/downloadables/12345678"),
+            "",
+            b"",
+        )
+        .unwrap_err();
+        assert!(matches!(
+            back_to_dl,
+            DeeplinkError::UnexpectedResponse { status: 302, .. }
+        ));
+        assert!(back_to_dl.user_message().contains("重定向回下载页"));
+        assert!(!back_to_dl.user_message().contains("Cookie"));
     }
 
     #[test]
@@ -1600,6 +1630,20 @@ mod tests {
             classify_download_status(
                 302,
                 Some("https://booth.pm/downloadables/12345678?variation_id=1"),
+                "",
+                b"",
+                false
+            ),
+            Err(DeeplinkError::Expired { can_retry: false })
+        );
+        assert_eq!(
+            classify_download_status(307, Some("/downloadables/12345678"), "", b"", true),
+            Err(DeeplinkError::Expired { can_retry: true })
+        );
+        assert_eq!(
+            classify_download_status(
+                308,
+                Some("/downloadables/12345678?variation_id=1"),
                 "",
                 b"",
                 false
@@ -1636,7 +1680,11 @@ mod tests {
         let expired_resp = b"HTTP/1.1 301 Moved Permanently\r\nLocation: https://booth.pm/downloadables/12345678\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
 
         let (base, seen) = mock_http_server(vec![expired_resp, ok_resp]);
-        let dl_client = make_download_no_redirect(&AppConfig::default());
+        let dl_client = make_download_no_redirect(&AppConfig {
+            cookie: Some("_plaza_session_nktz7u=SECRET_SESS".to_string()),
+            proxy_enabled: Some(false),
+            ..AppConfig::default()
+        });
         let input = parse_deeplink(SAMPLE_DEEPLINK).unwrap();
         let now = parse_amz_date("20261224T120000Z").unwrap();
         let mut exchange_calls = 0usize;
@@ -1674,7 +1722,7 @@ mod tests {
                 )
             },
             |_| {
-                Some(ItemJson {
+                Ok(ItemJson {
                     id: "7437723".to_string(),
                     name: "Sample Free".to_string(),
                     price: serde_json::json!(0),
@@ -1691,7 +1739,36 @@ mod tests {
         assert!(outcome.retried_on_expiry);
         assert!(!outcome.skipped);
         assert!(outcome.dest_file.is_file());
-        assert_eq!(seen.lock().unwrap().len(), 2);
+        {
+            let requests = seen.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            for raw_req in requests.iter() {
+                let lower = raw_req.to_ascii_lowercase();
+                assert!(!lower.contains("cookie:"), "CDN 下载请求不得携带 Cookie 头");
+                assert!(
+                    !lower.contains("authorization:"),
+                    "CDN 下载请求不得携带 Authorization 头"
+                );
+            }
+        }
+
+        let booth_txt = std::fs::read_to_string(outcome.target_dir.join("booth.txt")).unwrap();
+        let target_dir_str = outcome.target_dir.display().to_string();
+        let dest_file_str = outcome.dest_file.display().to_string();
+        for leak in ["X-Amz", "SECRETSIG", "s6.booth.pm", "cdn-s6.booth.pm"] {
+            assert!(
+                !booth_txt.contains(leak),
+                "booth.txt 不得包含预签名下载链接"
+            );
+            assert!(
+                !target_dir_str.contains(leak),
+                "目录名不得包含预签名下载链接"
+            );
+            assert!(
+                !dest_file_str.contains(leak),
+                "文件名不得包含预签名下载链接"
+            );
+        }
 
         let second_outcome = download_deeplink_with(
             &input,
@@ -1712,7 +1789,7 @@ mod tests {
             },
             |_, _, _| panic!("已存在有效文件时应幂等跳过，不得重新下载"),
             |_| {
-                Some(ItemJson {
+                Ok(ItemJson {
                     id: "7437723".to_string(),
                     name: "Sample Free".to_string(),
                     price: serde_json::json!(0),
@@ -1735,6 +1812,12 @@ mod tests {
         let (base, _) = mock_http_server(vec![expired.clone(), expired.clone(), expired]);
         let dl_client = make_download_no_redirect(&AppConfig::default());
         let now = parse_amz_date("20261224T120000Z").unwrap();
+        let free_item = ItemJson {
+            id: "7437723".to_string(),
+            name: "Free Asset".to_string(),
+            price: serde_json::json!(0),
+            ..ItemJson::default()
+        };
 
         let input_b = parse_deeplink(SAMPLE_DEEPLINK).unwrap();
         let mut ex_calls = 0usize;
@@ -1748,25 +1831,29 @@ mod tests {
             },
             |_| {
                 ex_calls += 1;
-                Ok(ExchangeOutcome::DirectUrl(
-                    validate_download_url(SAMPLE_DLURL).unwrap(),
-                ))
+                Ok(ExchangeOutcome::Handoff(HandoffPayload {
+                    dlurl: validate_download_url(SAMPLE_DLURL).unwrap(),
+                    downloadable_filename: Some("a.zip".to_string()),
+                    item_id: Some("7437723".to_string()),
+                    variation_id: Some("7654321".to_string()),
+                    downloadable_id: Some("12345678".to_string()),
+                }))
             },
             |_, dest, can_retry| {
                 download_presigned_at(&dl_client, &format!("{base}/f.zip"), dest, false, can_retry)
             },
-            |_| None,
+            |_| Ok(free_item.clone()),
             |_, _| Ok(()),
             |_, _| Ok(()),
             || now,
         )
         .unwrap_err();
-        assert_eq!(ex_calls, 2, "最多重取 1 次（总计 2 次兑换）");
+        assert_eq!(ex_calls, 1 + MAX_EXCHANGE_RETRIES_ON_EXPIRED);
         assert_eq!(err_b, DeeplinkError::Expired { can_retry: false });
 
         let encoded_dlurl = "https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Fsample.zip%3FX-Amz-Date%3D20261224T120000Z%26X-Amz-Expires%3D180%26X-Amz-Signature%3DSECRETSIG";
         let input_h = parse_deeplink(&format!(
-            "booth-library-manager://item-import?dlurl={encoded_dlurl}&downloadable_filename=a.zip"
+            "booth-library-manager://item-import?dlurl={encoded_dlurl}&item_id=7437723&downloadable_filename=a.zip"
         ))
         .unwrap();
         let mut dl_calls = 0usize;
@@ -1783,7 +1870,7 @@ mod tests {
                 dl_calls += 1;
                 download_presigned_at(&dl_client, &format!("{base}/f.zip"), dest, false, can_retry)
             },
-            |_| None,
+            |_| Ok(free_item.clone()),
             |_, _| Ok(()),
             |_, _| Ok(()),
             || now,
@@ -1815,7 +1902,7 @@ mod tests {
             |_| panic!("handoff 不应兑换"),
             |_, _, _| panic!("付费商品不得触发下载"),
             |_| {
-                Some(ItemJson {
+                Ok(ItemJson {
                     id: "7437723".to_string(),
                     name: "Paid Asset".to_string(),
                     price: serde_json::json!(1500),
@@ -1834,28 +1921,162 @@ mod tests {
         .unwrap_err();
         assert_eq!(err, DeeplinkError::PaidUnsupported);
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+
+        let null_var_paid_item = ItemJson {
+            id: "7437723".to_string(),
+            name: "Paid Asset".to_string(),
+            price: serde_json::json!(1500),
+            variations: vec![crate::fetch::VariationJson {
+                id: "555".to_string(),
+                price: None,
+                downloadable: None,
+            }],
+            ..ItemJson::default()
+        };
+        assert_eq!(
+            check_item_paid_guard(&null_var_paid_item, Some("555")),
+            Err(DeeplinkError::PaidUnsupported)
+        );
+
+        let unknown_price_item = ItemJson {
+            id: "7437723".to_string(),
+            name: "Unknown Price".to_string(),
+            price: serde_json::json!(null),
+            variations: vec![],
+            ..ItemJson::default()
+        };
+        assert_eq!(
+            check_item_paid_guard(&unknown_price_item, None),
+            Err(DeeplinkError::PaidUnsupported)
+        );
+
+        let mixed_free_var = ItemJson {
+            id: "7437723".to_string(),
+            name: "Mixed Asset".to_string(),
+            price: serde_json::json!(0),
+            variations: vec![
+                crate::fetch::VariationJson {
+                    id: "100".to_string(),
+                    price: Some(0),
+                    downloadable: None,
+                },
+                crate::fetch::VariationJson {
+                    id: "200".to_string(),
+                    price: Some(1200),
+                    downloadable: None,
+                },
+            ],
+            ..ItemJson::default()
+        };
+        assert_eq!(check_item_paid_guard(&mixed_free_var, Some("100")), Ok(()));
+        assert_eq!(
+            check_item_paid_guard(&mixed_free_var, Some("200")),
+            Err(DeeplinkError::PaidUnsupported)
+        );
+        assert_eq!(
+            check_item_paid_guard(&mixed_free_var, None),
+            Err(DeeplinkError::PaidUnsupported)
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn fallback_dir_isolates_variations_of_same_item() {
-        let out_root = Path::new("C:/vault");
-        let p1 = HandoffPayload {
-            dlurl: validate_download_url(SAMPLE_DLURL).unwrap(),
-            downloadable_filename: Some("pack.zip".to_string()),
-            item_id: Some("7437723".to_string()),
-            variation_id: Some("1001".to_string()),
-            downloadable_id: Some("11".to_string()),
-        };
-        let p2 = HandoffPayload {
-            variation_id: Some("1002".to_string()),
-            ..p1.clone()
-        };
-        let d1 = resolve_target_dir(out_root, None, &p1, "pack.zip");
-        let d2 = resolve_target_dir(out_root, None, &p2, "pack.zip");
-        assert_ne!(d1, d2, "同商品不同 variation 不得互相覆盖");
-        assert!(d1.starts_with(out_root.join(FALLBACK_CATEGORY_DIR)));
-        assert!(d2.starts_with(out_root.join(FALLBACK_CATEGORY_DIR)));
+    fn missing_or_unfetchable_metadata_fails_closed_without_creating_dir() {
+        let dir = tmpdir("meta_fail_closed");
+        let now = parse_amz_date("20261224T120000Z").unwrap();
+        let encoded_dlurl = "https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Fpack.zip%3FX-Amz-Date%3D20261224T120000Z%26X-Amz-Expires%3D180%26X-Amz-Signature%3DSECRETSIG";
+
+        let handoff_no_id = parse_deeplink(&format!(
+            "booth-library-manager://item-import?dlurl={encoded_dlurl}&downloadable_filename=pack.zip"
+        ))
+        .unwrap();
+        let err_missing = download_deeplink_with(
+            &handoff_no_id,
+            &DeeplinkDownloadOptions {
+                out_root: &dir,
+                dry_run: false,
+                rate_limit: 0.0,
+                keep_failed: false,
+            },
+            |_| panic!("handoff 不应兑换"),
+            |_, _, _| panic!("缺少元数据时不得触发下载"),
+            |_| panic!("缺 item_id 时不应调用 fetch_item"),
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+            || now,
+        )
+        .unwrap_err();
+        assert_eq!(err_missing, DeeplinkError::MetadataMissing);
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+
+        let direct_url_exchange = parse_deeplink(SAMPLE_DEEPLINK).unwrap();
+        let err_direct = download_deeplink_with(
+            &direct_url_exchange,
+            &DeeplinkDownloadOptions {
+                out_root: &dir,
+                dry_run: false,
+                rate_limit: 0.0,
+                keep_failed: false,
+            },
+            |_| {
+                Ok(ExchangeOutcome::DirectUrl(
+                    validate_download_url(SAMPLE_DLURL).unwrap(),
+                ))
+            },
+            |_, _, _| panic!("无 item_id 时不得触发下载"),
+            |_| panic!("无 item_id 时不应调用 fetch_item"),
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+            || now,
+        )
+        .unwrap_err();
+        assert_eq!(err_direct, DeeplinkError::MetadataMissing);
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+
+        let handoff_with_id = parse_deeplink(&format!(
+            "booth-library-manager://item-import?dlurl={encoded_dlurl}&item_id=7437723&downloadable_filename=pack.zip"
+        ))
+        .unwrap();
+        let err_fetch = download_deeplink_with(
+            &handoff_with_id,
+            &DeeplinkDownloadOptions {
+                out_root: &dir,
+                dry_run: false,
+                rate_limit: 0.0,
+                keep_failed: false,
+            },
+            |_| panic!("handoff 不应兑换"),
+            |_, _, _| panic!("元数据拉取失败时不得触发下载"),
+            |_| Err("HTTP 503".to_string()),
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+            || now,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err_fetch,
+            DeeplinkError::MetadataFetchFailed("HTTP 503".to_string())
+        );
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn booth_host_rejects_malformed_dns_labels_while_cdn_stays_strict_rfc() {
+        assert!(is_booth_host("booth.pm"));
+        assert!(is_booth_host("my_shop.booth.pm"));
+        assert!(is_booth_host("12345shop.booth.pm"));
+        assert!(!is_booth_host("-.booth.pm"));
+        assert!(!is_booth_host("a..booth.pm"));
+        assert!(!is_booth_host("evilbooth.pm"));
+        assert!(!is_booth_host("booth.pm.evil.com"));
+
+        assert!(is_download_cdn_host("s6.booth.pm"));
+        assert!(is_download_cdn_host("cdn-s6.booth.pm"));
+        assert!(!is_download_cdn_host("my_shop.booth.pm"));
+        assert!(!is_download_cdn_host("booth.pm"));
+        assert!(!is_download_cdn_host("-.booth.pm"));
     }
 
     #[test]

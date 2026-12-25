@@ -13,8 +13,8 @@ use reqwest::Url;
 use serde::Serialize;
 
 use crate::deeplink::{
-    DeeplinkError, DeeplinkInput, OFFICIAL_HANDOFF_SCHEME, TOOL_SCHEME, parse_https_deeplink,
-    parse_official_handoff, parse_tool_scheme,
+    DeeplinkError, DeeplinkInput, OFFICIAL_HANDOFF_SCHEME, TOOL_SCHEME, is_booth_host,
+    parse_https_deeplink, parse_official_handoff, parse_tool_scheme,
 };
 use crate::id::shop_subdomain;
 
@@ -228,20 +228,23 @@ fn url_spans(text: &str) -> Vec<(usize, usize)> {
     merged
         .into_iter()
         .filter_map(|(start, end)| {
-            let trimmed = trim_url_end(&text[start..end]);
+            let trimmed = trim_url_end(&text[start..end], &text[..start]);
             (!trimmed.is_empty()).then(|| (start, start + trimmed.len()))
         })
         .collect()
 }
 
-fn trim_url_end(mut span: &str) -> &str {
+fn trim_url_end<'a>(mut span: &'a str, prefix: &str) -> &'a str {
     let has_query = span.contains('?');
+    let trim_underscore = !has_query || prefix.ends_with('_');
+    let trim_tilde = !has_query || prefix.ends_with('~');
     loop {
         let next = span.trim_end_matches(|ch: char| {
             matches!(
                 ch,
                 ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '\'' | '"' | '*'
-            ) || (!has_query && matches!(ch, '_' | '~'))
+            ) || (trim_underscore && ch == '_')
+                || (trim_tilde && ch == '~')
         });
         if next.len() != span.len() {
             span = next;
@@ -417,11 +420,6 @@ fn analyze_path_with_raw(path: &str, raw_with_scheme: Option<&str>) -> Outcome {
 
 fn is_ascii_digits(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn is_booth_host(host: &str) -> bool {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    host == "booth.pm" || host.ends_with(".booth.pm")
 }
 
 fn leading_scheme(raw: &str) -> Option<(&str, bool)> {
@@ -1477,5 +1475,33 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("client"));
         assert!(!err.contains("SECRET"));
+    }
+
+    #[test]
+    fn markdown_symmetric_delimiters_and_query_trailing_underscores() {
+        let italic_dl = "_https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=7654321_";
+        let got = parse(italic_dl);
+        assert!(got.errors.is_empty());
+        assert_eq!(got.deeplinks.len(), 1);
+
+        let strike_dl = "~~https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=7654321~~";
+        let got_strike = parse(strike_dl);
+        assert!(got_strike.errors.is_empty());
+        assert_eq!(got_strike.deeplinks.len(), 1);
+
+        let raw_with_sig_underscore = "https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&sig=abc_";
+        let got_sig = parse(raw_with_sig_underscore);
+        assert!(got_sig.errors.is_empty());
+        assert_eq!(got_sig.deeplinks.len(), 1);
+
+        for malformed in [
+            "https://-.booth.pm/items/7437723",
+            "https://a..booth.pm/items/7437723",
+        ] {
+            let got_bad = parse(malformed);
+            assert!(got_bad.targets.is_empty());
+            assert!(got_bad.deeplinks.is_empty());
+            assert!(got_bad.errors.is_empty());
+        }
     }
 }

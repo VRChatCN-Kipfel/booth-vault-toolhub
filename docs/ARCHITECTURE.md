@@ -65,7 +65,7 @@ booth-vault-toolhub/
 | `session` | 构建 HTTP 会话（Cookie Jar、代理、UA） | `make_session` |
 | `http` | HTTP 封装：403/429 指数退避、重试上限 | `get`（退避逻辑，封顶 `MAX_BACKOFF_SECS`） |
 | `download` | 免费商品下载：断点续传、假文件校验、限速 | `download_one` |
-| `deeplink` | BOOTH deeplink 单文件下载：模型 B Cookie 兑换（302 handoff/`dlurl`）、`*.booth.pm` 白名单、`301` 过期重取（最多 1 次）、付费守卫与确定性归档 | `parse_deeplink` / `validate_download_url` / `exchange_deeplink` / `download_deeplink` |
+| `deeplink` | BOOTH deeplink 单文件下载：模型 B Cookie 兑换（302 handoff/`dlurl`）、`*.booth.pm` 白名单、`301` 过期重取（最多 1 次）、付费守卫（元数据缺失默认拒绝）与单文件归档 | `parse_deeplink` / `validate_download_url` / `exchange_deeplink` / `download_deeplink` |
 | `download_input` | 下载输入解析（CLI/MCP/GUI 共用）：`items`/`shop` → 商品 ID、合法 deeplink（https / `booth-vault-toolhub://` / handoff）与店铺；非法/越界/付费 `order_id` fail-closed | `parse_download_input` / `resolve_download_request` / `resolve_or_message` |
 | `id` | 商品 ID 与店铺子域解析（文件名 7 位 ID / 文本散链）；`parse_discrete` 委托 `download_input`（URL 按 BOOTH path、裸 ID 只扫 URL span 外） | `parse_discrete` / `extract_id` / `shop_subdomain` |
 | `organize` | 归档整理：压缩包 → 按 ID 分类目录 + 封面/图标 | `organize_archive` / `default_icon_fn` |

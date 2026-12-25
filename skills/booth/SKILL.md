@@ -134,7 +134,7 @@ CLI 与 MCP 共用同一个结构体，字段不会各自漂移。但两端的�
 
 - **店铺**：位置参数 `SHOP` 与 `--shop SHOP` 等价、**二选一**（同时给出会被 clap 拒绝）。接受店铺 URL/子域名，也可放商品链接（此时并入商品列表且不再翻店）。
 - **商品**：`--items URL|ID` 可多次（每次一个链接/裸 ID/deeplink；一个值里也可粘贴含多个链接/ID 的文本）。支持 BOOTH `/items/<id>` 链接、裸数字 ID（5 位及以上）以及单文件 BOOTH deeplink（`https://<booth>/downloadables/<id>/deeplink?client=...`、`booth-vault-toolhub://deeplink?url=...`、`booth-library-manager://item-import?...`）。链接只取 path 上的 `/items/<id>`，`variation_id`、日期等 query/fragment 数字绝不被当商品 ID。
-- **deeplink 边界与 fail-closed**：模型 B（https deeplink / `booth-vault-toolhub://`）使用应用 Cookie 做 no-redirect 兑换，过期最多自动重取 1 次；`booth-library-manager://` 直下白名单 `*.booth.pm` 预签名 `dlurl`（不重取）。缺少 `client`、非白名单域名、路径穿越、递归 `booth-vault-toolhub://` 以及付费/已购（`order_id` 非空或确证付费商品）一律**整单拒绝**（退出码 `2`、不联网、不落盘）；非 BOOTH 链接在 `--items` 中静默忽略。
+- **deeplink 边界与 fail-closed**：模型 B（https deeplink / `booth-vault-toolhub://`）使用应用 Cookie 做 no-redirect 兑换，过期最多自动重取 1 次；`booth-library-manager://` 直下白名单 `*.booth.pm` 预签名 `dlurl`（不重取）。缺少 `client`、非白名单域名、路径穿越、递归 `booth-vault-toolhub://`、付费/已购（`order_id` 非空或非确定免费）以及商品元数据缺失/拉取失败一律**拒绝**（输入预检失败退出码 `2`、运行期拒绝退出码 `1`，均不落盘）；非 BOOTH 链接在 `--items` 中静默忽略。
 - **`--json` 错误形态**：`{"command":"error","error":"…","errors":[{"token":"…","kind":"…","message":"…"}]}`；`kind` 为 `invalid_deeplink` / `invalid_handoff` / `paid_unsupported` / `invalid_item_url` / `unsupported_url`，`token` 已脱敏（去除 query/fragment/userinfo，截断 80 字）。
 - **示例**：
 
