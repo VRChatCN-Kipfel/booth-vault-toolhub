@@ -1,0 +1,141 @@
+# BOOTH Vault Toolhub Helper（非官方浏览器扩展）
+
+> **非官方声明**：本扩展是 `booth-vault-toolhub` 项目的**非官方**辅助工具，与 BOOTH / pixiv / BOOTH Library Manager 没有任何官方隶属、合作或背书关系。本扩展采用 Apache-2.0 许可证，完全独立实现，不包含任何第三方 GPL/AGPL 代码，也不使用 BOOTH / pixiv 商标。
+
+本扩展在 BOOTH 商品页的每个可下载项（variation）旁添加一个独立醒目的 **「BOOTH Vault Toolhub 下载（非官方）」** 按钮以及轻量的 **「复制链接」** 按钮：
+
+- 主按钮使用原生 `<a href="booth-vault-toolhub://deeplink?url=...">` 唤起本地 `BOOTH Vault Toolhub` 桌面端（保留浏览器同步用户手势，内置 1.5s 防连点去抖）；
+- 辅助按钮「复制链接」仅在用户**显式点击**时将当前单个文件的 `https://booth.pm/downloadables/<id>/deeplink?client=booth-library-manager...` 链接复制到剪贴板，作为未安装客户端或未注册协议时的手动粘贴降级入口；
+- 一次点击只对应当前单个可下载文件，**不批量、不整店、不后台抓取**。
+
+> **关于登录态**：通过本扩展经 `booth-vault-toolhub://` 唤起下载时，桌面端采用模型 B（应用侧用已配置的 Cookie 兑换下载链接），**不承诺「全应用免登录」**；需在 `BOOTH Vault Toolhub` 设置页或配置中保持有效 BOOTH Cookie。
+
+---
+
+## 隐私与零权限边界
+
+本扩展严格遵循 ADR-0001 的最小权限与安全不变量：
+
+- **零权限**：`"permissions": []`，不申请 `cookies`、`webRequest`、`<all_urls>`、`downloads`、`host_permissions` 等任何权限；
+- **零后台**：不包含 `background` / `service_worker`，仅在匹配 `https://*.booth.pm/items/*` 与 `https://*.booth.pm/*/items/*` 的商品页以 `document_idle` 运行轻量内容脚本；
+- **零数据采集**：不读取 `document.cookie`，不发起 `fetch` / `XMLHttpRequest`，无任何第三方请求、遥测或远程代码；Firefox 变体明确声明 `"data_collection_permissions": { "required": ["none"] }`；
+- **严格校验与不篡改**：仅只读解析 DOM 属性 `[data-dropdown-items]` 中满足 `https://booth.pm/downloadables/<纯数字>/deeplink` 且 `client=booth-library-manager` 的条目，原样保留 `client` 参数不删改；URL 总长上限 2048 字符；不向控制台输出完整敏感链接；
+- **安全 DOM 操作**：仅使用 `document.createElement` 与 `textContent` 构建节点，绝不使用 `innerHTML` / `eval` / `new Function`。
+
+---
+
+## 与官方 BOOTH Library Manager 共存说明
+
+- 本扩展**不隐藏、不替换、不移动、不包裹、不自动点击**任何 BOOTH 官方下载按钮、「その他のDL方法」下拉菜单或官方 BOOTH Library Manager（BLM）入口；
+- 本扩展仅在每个 `[data-dropdown-items]` 容器的同级紧邻位置插入独立的 `.bvt-action-bar` 按钮栏；
+- 不修改页面脚本、网络请求或页面全局变量；卸载或禁用本扩展后刷新页面即可完全无残留，官方 BLM 可独立正常使用。
+
+---
+
+## 三种安装方式
+
+> 依据 ADR-0001 D6 决策，本扩展目前采用**离线包分发**，不上架 Chrome Web Store / Edge Add-ons。
+
+### 方式一（推荐 / Edge & Chrome）：离线 `.crx` + 用户级 `HKCU` 白名单
+
+1. 获取发布包或本地构建产物 `booth-vault-toolhub-extension-chromium.crx` 以及打包时输出的 32 位 Chromium Extension ID（由 `a`–`p` 组成，固定发布私钥签名后 ID 固定）。
+2. 为避免 Chromium 正式版拦截非商店离线 `.crx`，在当前用户注册表（`HKCU`，无需管理员权限）写入扩展 ID 白名单：
+   - **Microsoft Edge**：
+     - 注册表路径：`HKCU\Software\Policies\Microsoft\Edge\ExtensionInstallAllowlist`
+     - 新建字符串值（`REG_SZ`），名称为 `1`（若已有条目请递增序号），数值数据为 32 位 Extension ID。
+     - 如需允许从本地文件或指定发布源拖入安装，可同步配置 `HKCU\Software\Policies\Microsoft\Edge\ExtensionInstallSources`（例如 `file:///*` 或实际发布 URL 模式）。
+   - **Google Chrome**：
+     - 注册表路径：`HKCU\Software\Policies\Google\Chrome\ExtensionInstallAllowlist`（及 `ExtensionInstallSources`）。
+3. 重启浏览器，在 `edge://policy` 或 `chrome://policy` 确认策略生效，再打开 `edge://extensions` / `chrome://extensions` 拖入 `.crx` 安装。
+
+> **实测状态如实说明**：Edge 160 上已验证用户级 `HKCU` 扩展策略可生效；**Chrome 正式版的 `HKCU` 策略生效情况、以及 Edge / Chrome 重启后的 `.crx` 保活状态仍待人工真机验收**。若浏览器策略受限，请改用方式二。
+
+### 方式二（Chromium 零注册表备选）：`chromium-unpacked.zip` 开发者模式加载
+
+无需修改任何注册表：
+
+1. 解压 `booth-vault-toolhub-extension-chromium-unpacked.zip`（或直接使用 `extension/dist/chromium-unpacked/`）到一个不会被随意删除的本地目录；
+2. 打开 `edge://extensions` 或 `chrome://extensions`；
+3. 开启右上角 **「开发者模式」**；
+4. 点击 **「加载解压缩的扩展」**，选择包含 `manifest.json` 的目录即可。
+
+### 方式三（Firefox 140+）：AMO Unlisted 签名 `.xpi` / 临时调试加载
+
+`manifest.firefox.json` 已按 Mozilla 2025-11 规范配置显式 `gecko.id`、`"strict_min_version": "140.0"` 及 `"data_collection_permissions": { "required": ["none"] }`：
+
+- **正式版 Firefox 永久安装**：Firefox 正式版要求 `.xpi` 经 Mozilla 签名。发布方可将 `booth-vault-toolhub-extension-firefox.xpi` 提交至 AMO 的 **免费 Unlisted（不公开上架）** 通道完成签名后离线分发，用户直接拖入 `about:addons` 安装。
+- **本地开发 / 测试临时加载**（重启后自动卸载）：
+  1. 打开 `about:debugging#/runtime/this-firefox`；
+  2. 点击 **「临时载入附加组件…」**；
+  3. 选择 `extension/dist/firefox-unpacked/manifest.json` 或 `booth-vault-toolhub-extension-firefox.xpi`。
+
+---
+
+## 手动降级粘贴（无扩展 / 未注册协议时）
+
+若当前浏览器未安装扩展，或系统尚未注册 `booth-vault-toolhub://` 协议：
+
+- 点击扩展注入的 **「复制链接」** 按钮，将当前单文件的 `https://booth.pm/downloadables/<id>/deeplink?client=booth-library-manager...` 链接复制到剪贴板；
+- 直接粘贴到 `BOOTH Vault Toolhub` GUI 下载输入框，或通过 CLI 执行下载命令；
+- 切勿在公开 issue、日志或聊天中粘贴包含真实 Cookie 或预签名 `dlurl` 的敏感链接。
+
+---
+
+## 本地测试与打包
+
+要求：Node.js（零第三方 npm 依赖，仅使用 Node 内置模块）。
+
+### 运行全部自动化单元测试
+
+```bash
+node --test extension/tests/*.test.mjs
+```
+
+或在 `extension/` 目录下运行：
+
+```bash
+node --test
+```
+
+### 打包离线产物
+
+1. **本地测试打包**（未提供私钥时使用临时内存 RSA-2048 密钥，**不落盘 `.pem`**，仅用于本地测试）：
+
+```bash
+node extension/scripts/pack.mjs
+```
+
+2. **正式发布签名打包**（传入固定 RSA-2048 PEM 私钥以保证 Chromium Extension ID 稳定；**严禁将 `.pem` 私钥提交入 git**）：
+
+```bash
+# 方式 A：CLI 参数
+node extension/scripts/pack.mjs --key /path/to/release-signing-key.pem
+
+# 方式 B：环境变量
+EXTENSION_CRX_KEY_PATH=/path/to/release-signing-key.pem node extension/scripts/pack.mjs
+```
+
+产物输出到 `extension/dist/`（已被 `extension/.gitignore` 忽略）：
+
+- `extension/dist/chromium-unpacked/`
+- `extension/dist/booth-vault-toolhub-extension-chromium-unpacked.zip`
+- `extension/dist/booth-vault-toolhub-extension-chromium.crx`
+- `extension/dist/firefox-unpacked/`
+- `extension/dist/booth-vault-toolhub-extension-firefox.xpi`
+
+---
+
+## 人工真机 E2E 验收清单（对照 #122）
+
+以下项目无法仅靠无头单测覆盖，须在真实浏览器环境逐项实测并记录版本号与结果：
+
+- [ ] **Edge 离线 `.crx` 安装与重启保活**：配置 `HKCU` 白名单后拖入固定私钥签名的 `.crx`，完全退出并重启 Edge 后扩展仍启用且无拦截提示。
+- [ ] **Chrome 正式版 `HKCU` 策略与 `.crx` 重启保活**：验证 Chrome `HKCU\Software\Policies\Google\Chrome\ExtensionInstallAllowlist` 生效、`.crx` 安装及重启后保活状态（如 Chrome 正式版仍限制非域控设备，如实记录并引导使用 `chromium-unpacked.zip`）。
+- [ ] **Chromium `chromium-unpacked.zip` 开发者模式加载**：解压加载后刷新 BOOTH 商品页，确认零报错且样式正常。
+- [ ] **Firefox 140+ 临时加载与 AMO Unlisted `.xpi` 签名验收**：先经 `about:debugging` 验证内容脚本与协议唤起，再经 AMO Unlisted 签名后验证正式版 Firefox 永久安装。
+- [ ] **真实 BOOTH 商品页视觉与交互 E2E**：
+  - [ ] 单 variation 与多 variation 免费商品页均在各自 `[data-dropdown-items]` 同级紧邻位置显示独立按钮，未隐藏/遮挡/改动官方按钮与「その他のDL方法」菜单；
+  - [ ] 点击主按钮触发 `booth-vault-toolhub://deeplink?url=...` 协议唤起确认弹窗，成功拉起本地 `BOOTH Vault Toolhub` 且 1.5s 内连点不重复触发；
+  - [ ] 点击「复制链接」按钮后剪贴板内容为完整合法 `https://booth.pm/downloadables/<id>/deeplink?client=booth-library-manager...`，不点击主按钮时不自动改动剪贴板；
+  - [ ] 控制台无未捕获异常、无敏感 URL 打印，Network 面板无扩展发起的额外网络请求；
+  - [ ] 禁用/卸载扩展并刷新页面后无任何 DOM/样式残留，官方 BLM 入口正常可用。

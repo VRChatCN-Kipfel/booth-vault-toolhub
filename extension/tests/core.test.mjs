@@ -1,0 +1,549 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+import {
+  ACTION_BAR_ATTR,
+  DOWNLOADABLE_ID_ATTR,
+  INJECTED_ATTR,
+  LAUNCH_DEBOUNCE_MS,
+  MAX_SCHEME_URL_LENGTH,
+  REQUIRED_CLIENT,
+  SCHEME,
+  SCHEME_PREFIX,
+  buildSchemeUrl,
+  createActionBar,
+  decodeHtmlEntities,
+  extractValidDeeplinks,
+  injectForContainer,
+  parseDropdownItems,
+  parseSchemeUrl,
+  redactDeeplinkForLog,
+  scanAndInject,
+  validateBoothDeeplinkUrl,
+} from '../src/core.mjs';
+
+class StubClassList {
+  constructor(el) {
+    this.el = el;
+    this.set = new Set();
+  }
+  add(...names) {
+    for (const n of names) this.set.add(n);
+    this.el._className = [...this.set].join(' ');
+  }
+  remove(...names) {
+    for (const n of names) this.set.delete(n);
+    this.el._className = [...this.set].join(' ');
+  }
+  contains(name) {
+    return this.set.has(name);
+  }
+}
+
+class StubElement {
+  constructor(tagName) {
+    this.tagName = tagName.toUpperCase();
+    this.nodeType = 1;
+    this.attributes = new Map();
+    this.children = [];
+    this.parentNode = null;
+    this.textContent = '';
+    this.listeners = new Map();
+    this.classList = new StubClassList(this);
+    this._className = '';
+  }
+
+  get className() {
+    return this._className;
+  }
+
+  set className(val) {
+    this._className = val;
+    this.classList.set = new Set(String(val).split(/\s+/).filter(Boolean));
+  }
+
+  get nextSibling() {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.children.indexOf(this);
+    return idx >= 0 && idx + 1 < this.parentNode.children.length
+      ? this.parentNode.children[idx + 1]
+      : null;
+  }
+
+  get nextElementSibling() {
+    return this.nextSibling;
+  }
+
+  setAttribute(name, value) {
+    this.attributes.set(name, String(value));
+  }
+
+  getAttribute(name) {
+    return this.attributes.has(name) ? this.attributes.get(name) : null;
+  }
+
+  appendChild(child) {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  insertBefore(newNode, refNode) {
+    newNode.parentNode = this;
+    if (!refNode) {
+      this.children.push(newNode);
+      return newNode;
+    }
+    const idx = this.children.indexOf(refNode);
+    if (idx === -1) {
+      this.children.push(newNode);
+    } else {
+      this.children.splice(idx, 0, newNode);
+    }
+    return newNode;
+  }
+
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) {
+      this.listeners.set(type, []);
+    }
+    this.listeners.get(type).push(fn);
+  }
+
+  dispatchClick() {
+    let defaultPrevented = false;
+    const event = {
+      preventDefault() {
+        defaultPrevented = true;
+      },
+    };
+    for (const fn of this.listeners.get('click') || []) {
+      fn(event);
+    }
+    return { defaultPrevented };
+  }
+
+  findAll(predicate) {
+    const out = [];
+    const walk = (node) => {
+      if (predicate(node)) out.push(node);
+      for (const child of node.children) walk(child);
+    };
+    walk(this);
+    return out;
+  }
+}
+
+function createStubDocument() {
+  const root = new StubElement('body');
+  return {
+    body: root,
+    createElement(tag) {
+      return new StubElement(tag);
+    },
+    querySelectorAll(selector) {
+      if (selector === '[data-dropdown-items]') {
+        return root.findAll((el) => el.getAttribute('data-dropdown-items') !== null);
+      }
+      return [];
+    },
+  };
+}
+
+test('constants match ADR-0001 v1.1 protocol contract', () => {
+  assert.equal(SCHEME, 'booth-vault-toolhub');
+  assert.equal(SCHEME_PREFIX, 'booth-vault-toolhub://deeplink?url=');
+  assert.equal(MAX_SCHEME_URL_LENGTH, 2048);
+  assert.equal(REQUIRED_CLIENT, 'booth-library-manager');
+});
+
+test('parseDropdownItems parses #118 E4-2 sanitized 2-entry array and filters strictly by client=booth-library-manager', () => {
+  const rawJson = JSON.stringify([
+    {
+      text: 'BOOTH Library ManagerでDL',
+      deeplinkDownloadableUrl:
+        'https://booth.pm/downloadables/1000001/deeplink?client=booth-library-manager&variation_id=2000001',
+      fallbackUrl: 'https://booth.pm/announcements/893',
+      fallbackMessage: 'BOOTH Library Manager が起動しませんでした。',
+    },
+    {
+      text: 'VRoid Hubで開く',
+      deeplinkDownloadableUrl:
+        'https://booth.pm/downloadables/1000001/deeplink?client=vroid&type=zip&variation_id=2000001',
+      fallbackUrl: 'https://hub.vroid.com/',
+      fallbackMessage: 'VRoid 連携',
+    },
+  ]);
+
+  const parsed = parseDropdownItems(rawJson);
+  assert.equal(parsed.length, 2);
+
+  const valid = extractValidDeeplinks(rawJson);
+  assert.equal(valid.length, 1);
+  assert.equal(valid[0].downloadableId, '1000001');
+  assert.equal(valid[0].variationId, '2000001');
+  assert.equal(
+    valid[0].httpsDeeplink,
+    'https://booth.pm/downloadables/1000001/deeplink?client=booth-library-manager&variation_id=2000001'
+  );
+  assert.equal(
+    valid[0].schemeUrl,
+    'booth-vault-toolhub://deeplink?url=' + encodeURIComponent(valid[0].httpsDeeplink)
+  );
+});
+
+test('parseDropdownItems handles HTML entity encoded attributes and unicode escapes', () => {
+  const htmlEscaped =
+    '[&quot;ignored&quot;,{&quot;text&quot;:&quot;Other Label&quot;,&quot;deeplinkDownloadableUrl&quot;:&quot;https://booth.pm/downloadables/7777777/deeplink?client=booth-library-manager\\u0026variation_id=8888888&quot;}]';
+
+  assert.equal(decodeHtmlEntities('&quot;a&amp;b&#39;&#x22;'), '"a&b\'"');
+
+  const valid = extractValidDeeplinks(htmlEscaped);
+  assert.equal(valid.length, 1);
+  assert.equal(valid[0].downloadableId, '7777777');
+  assert.equal(valid[0].variationId, '8888888');
+  assert.ok(valid[0].httpsDeeplink.includes('client=booth-library-manager&variation_id=8888888'));
+});
+
+test('parseDropdownItems gracefully degrades on malformed JSON, non-arrays, and empty values', () => {
+  assert.deepEqual(parseDropdownItems(null), []);
+  assert.deepEqual(parseDropdownItems(undefined), []);
+  assert.deepEqual(parseDropdownItems(''), []);
+  assert.deepEqual(parseDropdownItems('   '), []);
+  assert.deepEqual(parseDropdownItems('{not valid json'), []);
+  assert.deepEqual(parseDropdownItems('{"deeplinkDownloadableUrl":"https://booth.pm/downloadables/1/deeplink?client=booth-library-manager"}'), []);
+  assert.deepEqual(extractValidDeeplinks('[{}, {"deeplinkDownloadableUrl": ""}, {"deeplinkDownloadableUrl": null}]'), []);
+});
+
+test('validateBoothDeeplinkUrl enforces strict https, booth.pm host, numeric downloadable ID, client param, and rejects control chars', () => {
+  const ok = validateBoothDeeplinkUrl(
+    'https://booth.pm/downloadables/1234567/deeplink?client=booth-library-manager&variation_id=7654321'
+  );
+  assert.equal(ok.ok, true);
+  assert.equal(ok.downloadableId, '1234567');
+  assert.equal(ok.variationId, '7654321');
+  assert.equal(
+    ok.url,
+    'https://booth.pm/downloadables/1234567/deeplink?client=booth-library-manager&variation_id=7654321'
+  );
+
+  const rejectedCases = [
+    ['http protocol', 'http://booth.pm/downloadables/1234567/deeplink?client=booth-library-manager'],
+    ['javascript protocol', 'javascript:alert(1)'],
+    ['handoff protocol', 'booth-library-manager://item-import?dlurl=https://s6.booth.pm/x'],
+    ['subdomain host', 'https://shop.booth.pm/downloadables/1234567/deeplink?client=booth-library-manager'],
+    ['lookalike host', 'https://booth.pm.evil.example/downloadables/1234567/deeplink?client=booth-library-manager'],
+    ['credentials in URL', 'https://user:pass@booth.pm/downloadables/1234567/deeplink?client=booth-library-manager'],
+    ['explicit port', 'https://booth.pm:8443/downloadables/1234567/deeplink?client=booth-library-manager'],
+    ['non-numeric id', 'https://booth.pm/downloadables/abc123/deeplink?client=booth-library-manager'],
+    ['path traversal', 'https://booth.pm/downloadables/1234567/../deeplink?client=booth-library-manager'],
+    ['extra path segment', 'https://booth.pm/downloadables/1234567/deeplink/extra?client=booth-library-manager'],
+    ['missing client', 'https://booth.pm/downloadables/1234567/deeplink?variation_id=1'],
+    ['wrong client', 'https://booth.pm/downloadables/1234567/deeplink?client=vroid'],
+    ['duplicate client', 'https://booth.pm/downloadables/1234567/deeplink?client=booth-library-manager&client=other'],
+    ['fragment present', 'https://booth.pm/downloadables/1234567/deeplink?client=booth-library-manager#frag'],
+    ['newline injection', 'https://booth.pm/downloadables/1234567/deeplink?client=booth-library-manager\n'],
+    ['carriage return', 'https://booth.pm/downloadables/1234567/deeplink?client=booth-library-manager\r&x=1'],
+    ['tab character', 'https://booth.pm/downloadables/1234567/deeplink?client=booth-library-manager\t'],
+    ['null byte', 'https://booth.pm/downloadables/1234567/deeplink?client=booth-library-manager\u0000'],
+    ['leading space', ' https://booth.pm/downloadables/1234567/deeplink?client=booth-library-manager'],
+  ];
+
+  for (const [label, url] of rejectedCases) {
+    const res = validateBoothDeeplinkUrl(url);
+    assert.equal(res.ok, false, `Expected rejection for ${label}`);
+  }
+});
+
+test('buildSchemeUrl and parseSchemeUrl preserve lossless round-trip and enforce 2048-char ceiling', () => {
+  const source =
+    'https://booth.pm/downloadables/3000123/deeplink?client=booth-library-manager&variation_id=9000456';
+  const built = buildSchemeUrl(source);
+  assert.equal(built.ok, true);
+  assert.ok(built.schemeUrl.startsWith(SCHEME_PREFIX));
+  assert.ok(built.schemeUrl.length <= MAX_SCHEME_URL_LENGTH);
+
+  const parsed = parseSchemeUrl(built.schemeUrl);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.httpsDeeplink, source);
+  assert.equal(parsed.downloadableId, '3000123');
+  assert.equal(parsed.variationId, '9000456');
+
+  const baseOversized =
+    'https://booth.pm/downloadables/3000123/deeplink?client=booth-library-manager&pad=';
+  const baseEncodedLen = SCHEME_PREFIX.length + encodeURIComponent(baseOversized).length;
+  const exactLimitUrl = baseOversized + 'a'.repeat(MAX_SCHEME_URL_LENGTH - baseEncodedLen);
+  const atLimit = buildSchemeUrl(exactLimitUrl);
+  assert.equal(atLimit.ok, true);
+  assert.equal(atLimit.schemeUrl.length, MAX_SCHEME_URL_LENGTH);
+  assert.equal(parseSchemeUrl(atLimit.schemeUrl).ok, true);
+
+  const overLimitUrl = exactLimitUrl + 'a';
+  const tooLong = buildSchemeUrl(overLimitUrl);
+  assert.equal(tooLong.ok, false);
+  assert.equal(tooLong.reason, 'exceeds_max_length');
+
+  assert.equal(parseSchemeUrl(built.schemeUrl + '&extra=1').ok, false);
+  assert.equal(parseSchemeUrl(built.schemeUrl + '#hash').ok, false);
+  assert.equal(parseSchemeUrl('boothvault://deeplink?url=' + encodeURIComponent(source)).ok, false);
+});
+
+test('redactDeeplinkForLog never leaks sensitive IDs or unknown tokens', () => {
+  const valid =
+    'https://booth.pm/downloadables/9998887/deeplink?client=booth-library-manager&variation_id=1122334&token=secret';
+  const redacted = redactDeeplinkForLog(valid);
+  assert.equal(redacted, 'https://booth.pm/downloadables/<id>/deeplink?client=booth-library-manager');
+  assert.ok(!redacted.includes('9998887'));
+  assert.ok(!redacted.includes('secret'));
+  assert.equal(redactDeeplinkForLog('https://s6.booth.pm/file.zip?X-Amz-Signature=deadbeef'), '<redacted>');
+});
+
+test('multi-variation injection binds each container independently, preserves official controls, and is idempotent', () => {
+  const doc = createStubDocument();
+
+  const variation1 = doc.createElement('div');
+  variation1.className = 'variation-item';
+  const officialBtn1 = doc.createElement('a');
+  officialBtn1.textContent = '無料ダウンロード';
+  const dropdown1 = doc.createElement('div');
+  dropdown1.className = 'js-download-free-button';
+  dropdown1.setAttribute('data-test', 'other-downloads-button');
+  dropdown1.setAttribute(
+    'data-dropdown-items',
+    JSON.stringify([
+      {
+        text: 'BOOTH Library ManagerでDL',
+        deeplinkDownloadableUrl:
+          'https://booth.pm/downloadables/1111111/deeplink?client=booth-library-manager&variation_id=501',
+      },
+      {
+        text: 'VRoid',
+        deeplinkDownloadableUrl:
+          'https://booth.pm/downloadables/1111111/deeplink?client=vroid&variation_id=501',
+      },
+    ])
+  );
+  variation1.appendChild(officialBtn1);
+  variation1.appendChild(dropdown1);
+
+  const variation2 = doc.createElement('div');
+  variation2.className = 'variation-item';
+  const dropdown2 = doc.createElement('div');
+  dropdown2.className = 'js-download-free-button';
+  dropdown2.setAttribute(
+    'data-dropdown-items',
+    JSON.stringify([
+      {
+        text: 'BOOTH Library ManagerでDL',
+        deeplinkDownloadableUrl:
+          'https://booth.pm/downloadables/2222222/deeplink?client=booth-library-manager&variation_id=502',
+      },
+    ])
+  );
+  variation2.appendChild(dropdown2);
+
+  const variation3Invalid = doc.createElement('div');
+  const dropdown3 = doc.createElement('div');
+  dropdown3.setAttribute('data-dropdown-items', '[{"text":"VRoid only","deeplinkDownloadableUrl":"https://booth.pm/downloadables/3333333/deeplink?client=vroid"}]');
+  variation3Invalid.appendChild(dropdown3);
+
+  doc.body.appendChild(variation1);
+  doc.body.appendChild(variation2);
+  doc.body.appendChild(variation3Invalid);
+
+  const firstRun = scanAndInject(doc);
+  assert.equal(firstRun.containersScanned, 3);
+  assert.equal(firstRun.buttonsInjected, 2);
+
+  // Coexistence: official button and dropdown untouched in variation1, action bar inserted as sibling after dropdown1.
+  assert.equal(variation1.children.length, 3);
+  assert.equal(variation1.children[0], officialBtn1);
+  assert.equal(variation1.children[1], dropdown1);
+  assert.equal(variation1.children[2].getAttribute(ACTION_BAR_ATTR), '1');
+  assert.equal(variation1.children[2].getAttribute(DOWNLOADABLE_ID_ATTR), '1111111');
+  assert.equal(dropdown1.getAttribute(INJECTED_ATTR), '1');
+
+  assert.equal(variation2.children.length, 2);
+  assert.equal(variation2.children[0], dropdown2);
+  assert.equal(variation2.children[1].getAttribute(DOWNLOADABLE_ID_ATTR), '2222222');
+
+  // Invalid / non-BLM container must not receive any injected node.
+  assert.equal(variation3Invalid.children.length, 1);
+  assert.equal(dropdown3.getAttribute(INJECTED_ATTR), null);
+
+  // Verify href binding does not cross variations.
+  const link1 = variation1.children[2].children[0];
+  const link2 = variation2.children[1].children[0];
+  assert.equal(link1.tagName, 'A');
+  assert.equal(link1.getAttribute('rel'), 'noopener noreferrer');
+  assert.equal(parseSchemeUrl(link1.getAttribute('href')).downloadableId, '1111111');
+  assert.equal(parseSchemeUrl(link2.getAttribute('href')).downloadableId, '2222222');
+
+  // Idempotency: re-running scanAndInject must inject 0 duplicate buttons.
+  const secondRun = scanAndInject(doc);
+  assert.equal(secondRun.buttonsInjected, 0);
+  assert.equal(variation1.children.length, 3);
+  assert.equal(variation2.children.length, 2);
+
+  // Single-container re-check.
+  const thirdRun = injectForContainer(doc, dropdown1);
+  assert.equal(thirdRun.skipped, true);
+  assert.equal(thirdRun.injected, 0);
+});
+
+test('launch button preserves synchronous first click gesture, debounces rapid double-clicks, and copy button only copies on explicit click', async () => {
+  const doc = createStubDocument();
+  let fakeNow = 10000;
+  const timers = [];
+  const copied = [];
+
+  const entry = buildSchemeUrl(
+    'https://booth.pm/downloadables/4444444/deeplink?client=booth-library-manager&variation_id=601'
+  );
+  const bar = createActionBar(doc, entry, {
+    now: () => fakeNow,
+    setTimeout: (fn, ms) => {
+      timers.push({ fn, ms });
+      return timers.length;
+    },
+    copyText: (text) => {
+      copied.push(text);
+      return Promise.resolve();
+    },
+  });
+
+  const [launchLink, copyBtn] = bar.children;
+  assert.equal(copied.length, 0, 'Must never auto-copy to clipboard');
+
+  // First click: MUST NOT call preventDefault so browser processes native <a href> gesture.
+  const click1 = launchLink.dispatchClick();
+  assert.equal(click1.defaultPrevented, false);
+  assert.equal(launchLink.classList.contains('bvt-launch-btn--launched'), true);
+  assert.equal(copied.length, 0, 'Clicking main launch button must not touch clipboard');
+
+  // Rapid second click within 1.5s debounce window: MUST be prevented.
+  fakeNow += 500;
+  const click2 = launchLink.dispatchClick();
+  assert.equal(click2.defaultPrevented, true);
+
+  // After debounce expires: reset timer and allow next click.
+  fakeNow += LAUNCH_DEBOUNCE_MS;
+  timers[0].fn();
+  assert.equal(launchLink.classList.contains('bvt-launch-btn--launched'), false);
+  const click3 = launchLink.dispatchClick();
+  assert.equal(click3.defaultPrevented, false);
+
+  // Explicit click on copy button copies the validated https deeplink.
+  const copyClick = copyBtn.dispatchClick();
+  assert.equal(copyClick.defaultPrevented, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(copied, [entry.httpsDeeplink]);
+  assert.equal(copyBtn.textContent, '已复制');
+});
+
+test('static security audit: source scripts contain zero forbidden APIs (document.cookie, fetch, XHR, eval, innerHTML)', () => {
+  const testDir = path.dirname(fileURLToPath(import.meta.url));
+  const srcFiles = ['core.js', 'core.mjs', 'content.js'];
+  const forbiddenPatterns = [
+    /\bdocument\.cookie\b/,
+    /\bfetch\s*\(/,
+    /\bXMLHttpRequest\b/,
+    /\beval\s*\(/,
+    /\bnew\s+Function\b/,
+    /\.innerHTML\b/,
+    /\.outerHTML\b/,
+    /\binsertAdjacentHTML\b/,
+  ];
+
+  for (const name of srcFiles) {
+    const code = fs.readFileSync(path.join(testDir, '..', 'src', name), 'utf8');
+    for (const pattern of forbiddenPatterns) {
+      assert.equal(
+        pattern.test(code),
+        false,
+        `Forbidden pattern ${pattern} matched in extension/src/${name}`
+      );
+    }
+  }
+});
+
+test('browser classic-script execution: core.js + content.js run in isolated world without module, clean up global, and observe dynamic DOM', () => {
+  const testDir = path.dirname(fileURLToPath(import.meta.url));
+  const coreCode = fs.readFileSync(path.join(testDir, '..', 'src', 'core.js'), 'utf8');
+  const contentCode = fs.readFileSync(path.join(testDir, '..', 'src', 'content.js'), 'utf8');
+
+  const doc = createStubDocument();
+  doc.readyState = 'complete';
+  const variation1 = doc.createElement('div');
+  const dropdown1 = doc.createElement('div');
+  dropdown1.setAttribute(
+    'data-dropdown-items',
+    JSON.stringify([
+      {
+        deeplinkDownloadableUrl:
+          'https://booth.pm/downloadables/5555555/deeplink?client=booth-library-manager&variation_id=701',
+      },
+    ])
+  );
+  variation1.appendChild(dropdown1);
+  doc.body.appendChild(variation1);
+
+  let observerCallback = null;
+  let scheduledFn = null;
+  class StubMutationObserver {
+    constructor(cb) {
+      observerCallback = cb;
+    }
+    observe() {}
+  }
+
+  const sandbox = {
+    document: doc,
+    URL,
+    MutationObserver: StubMutationObserver,
+    setTimeout(fn) {
+      scheduledFn = fn;
+      return 1;
+    },
+    Date,
+    Promise,
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(coreCode, sandbox);
+  vm.runInContext(contentCode, sandbox);
+
+  assert.equal('__BVT_CORE__' in sandbox, false, 'content.js should remove isolated-world global reference');
+  assert.equal(variation1.children.length, 2);
+  assert.equal(variation1.children[1].getAttribute(DOWNLOADABLE_ID_ATTR), '5555555');
+
+  // Mutation containing only our own injected bar must NOT schedule a rescan.
+  observerCallback([{ addedNodes: [variation1.children[1]] }]);
+  assert.equal(scheduledFn, null);
+
+  // Dynamic variation addition MUST trigger coalesced rescan and inject once.
+  const variation2 = doc.createElement('div');
+  const dropdown2 = doc.createElement('div');
+  dropdown2.setAttribute(
+    'data-dropdown-items',
+    JSON.stringify([
+      {
+        deeplinkDownloadableUrl:
+          'https://booth.pm/downloadables/6666666/deeplink?client=booth-library-manager&variation_id=702',
+      },
+    ])
+  );
+  variation2.appendChild(dropdown2);
+  doc.body.appendChild(variation2);
+
+  observerCallback([{ addedNodes: [variation2] }]);
+  assert.equal(typeof scheduledFn, 'function');
+  scheduledFn();
+  assert.equal(variation2.children.length, 2);
+  assert.equal(variation2.children[1].getAttribute(DOWNLOADABLE_ID_ATTR), '6666666');
+});
+
