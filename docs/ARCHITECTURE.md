@@ -50,6 +50,7 @@ booth-vault-toolhub/
 ├── booth-cli/         ← `booth` 二进制：全部子命令 + `booth mcp` stdio server
 ├── booth-shell/       ← 文件夹图标 CLI 通用入口（按平台分发 shell/win 或 shell/mac）
 ├── booth-mcp/         ← 零依赖兼容转发壳（转发到 `booth mcp`，纯 std）
+├── booth-dict/        ← 空壳 crate：只把 lindera-ipadic 的 build.rs 编进来，产出外置 ipadic 词典
 ├── gui/               ← Tauri v2 + React 19 桌面应用
 │   ├── src/           ← React 前端
 │   └── src-tauri/     ← Rust 后端（Tauri commands）

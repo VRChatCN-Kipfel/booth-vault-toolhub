@@ -62,6 +62,7 @@ BOOTH 素材统一管理工具 —— VRChat / XR 创作者的 BOOTH 资产全�
 | `booth-cli` | `booth-cli/` | `booth` 二进制：全部子命令 + `booth mcp` stdio server（rmcp） | 三平台 |
 | `booth-shell` | `booth-shell/` | 文件夹图标 CLI 通用入口（set/reset/audit），按平台分发 shell-win / shell-mac | 三平台 |
 | `booth-mcp` | `booth-mcp/` | 零依赖兼容转发壳：转发到 `booth mcp`（老 `.mcp.json` 免迁移） | 三平台 |
+| `booth-dict` | `booth-dict/` | 空壳 crate：触发 `lindera-ipadic` 的 build.rs 产出外置 `dict/ipadic` 词典（不入二进制） | 三平台 |
 | `gui` | `gui/` | Tauri v2 + React 19 桌面应用 | 三平台 |
 
 ## 快速开始
