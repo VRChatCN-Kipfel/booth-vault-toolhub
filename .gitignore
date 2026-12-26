@@ -4,7 +4,7 @@
 
 # 构建产物
 /target/
-/.lindera-cache/
+/.lindera-cache*/
 /gui/node_modules/
 /gui/dist/
 /gui/src-tauri/gen/schemas/
