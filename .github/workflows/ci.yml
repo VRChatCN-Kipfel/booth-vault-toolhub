@@ -154,7 +154,14 @@ jobs:
         run: npm ci
       - name: Clippy (workspace)
         run: cargo clippy --all-targets --all-features -- -D warnings
+      # ipadic 词典不嵌入二进制：先产出到 target/<triple>/release/dict/ipadic，
+      # 测试与打包共用（测试经 BOOTH_IPADIC_DIR 找到它，打包随 artifact 走）。
+      - name: Build ipadic dictionary
+        shell: bash
+        run: bash .github/scripts/build-ipadic.sh "target/${{ matrix.rust_target }}/release/dict"
       - name: Test (workspace)
+        env:
+          BOOTH_IPADIC_DIR: ${{ github.workspace }}/target/${{ matrix.rust_target }}/release/dict/ipadic
         run: cargo test --workspace
       - name: Build frontend
         working-directory: gui
@@ -236,6 +243,7 @@ jobs:
             target/${{ matrix.rust_target }}/release/booth.exe
             target/${{ matrix.rust_target }}/release/booth-mcp.exe
             target/${{ matrix.rust_target }}/release/booth-shell.exe
+            target/${{ matrix.rust_target }}/release/dict/ipadic/**
           if-no-files-found: warn
           retention-days: 14
 
@@ -264,10 +272,16 @@ jobs:
           components: rustfmt, clippy
           targets: ${{ matrix.rust_target }}
       - uses: Swatinem/rust-cache@v2
+      # ipadic 词典不嵌入二进制：产出到 target/release/dict/ipadic（测试 + 打包共用）。
+      - name: Build ipadic dictionary
+        shell: bash
+        run: bash .github/scripts/build-ipadic.sh "target/release/dict"
       # shell_win/shell_mac 依赖已按 target 门控，macOS 可完整编译检查（含 booth-shell 的 shell_mac 分支）
       - name: Clippy (workspace)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Test (workspace)
+        env:
+          BOOTH_IPADIC_DIR: ${{ github.workspace }}/target/release/dict/ipadic
         run: cargo test --workspace
 
       # 编译 macOS booth 二进制（booth + booth-mcp；booth-shell 跨平台独立 crate，仅 Windows 分发）
@@ -278,6 +292,7 @@ jobs:
           mkdir -p stage
           cp target/release/booth stage/
           cp target/release/booth-mcp stage/
+          cp -R target/release/dict stage/dict
       # 记录版本元数据：仅 tag 触发时写入 tag 名（与 windows job 保持一致）。
       # macOS 工件同样必须携带 version.txt：release 聚合 job 的「Inject bundle version」
       # 依赖它判定发布 tag，缺失会静默退化为 Nightly Build（实测 dmg 版本号为 0.0.0，
@@ -309,7 +324,12 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Build ipadic dictionary
+        shell: bash
+        run: bash .github/scripts/build-ipadic.sh "target/release/dict"
       - name: Clippy (engine)
         run: cargo clippy -p engine --all-targets --all-features -- -D warnings
       - name: Test (engine)
+        env:
+          BOOTH_IPADIC_DIR: ${{ github.workspace }}/target/release/dict/ipadic
         run: cargo test -p engine

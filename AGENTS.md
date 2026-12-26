@@ -184,6 +184,21 @@ cd gui && npm run tauri dev # GUI 开发
     PATH 写**用户级 HKCU**（perMachine 安装也写当前用户），卸载按原生机制清理
     （MSI `Environment` 表 `Action=set Part=last` / NSIS `EnVar::DeleteValue`），
     重装幂等不重复追加（NSIS 已实测）。改动须重新实测安装/卸载/重装。
+22. **ipadic 词典外置（不嵌入二进制）**：`engine` 的 `lindera` 不开 `embed-ipadic`
+    （每一进制省 ~45 MB）。运行期按 `BOOTH_IPADIC_DIR` → exe 同目录 `dict/ipadic`
+    → macOS `../Resources/dict/ipadic` 查找，以 `metadata.json` 判有效；缺失/加载失败
+    一律降级为原词检索，诊断只写 **stderr**（stdout 是 MCP 的 JSON-RPC 通道）。
+    - 产出：`cargo build -p booth-dict` + `LINDERA_BUILD_DICTIONARY_CACHE_DIR=<dir>`
+      让 `lindera-ipadic` 的 build.rs 把词典建到缓存目录而不嵌入；CI/本地用
+      `.github/scripts/build-ipadic.sh <输出根>` 一条命令完成并拷成 `<输出根>/ipadic`。
+    - 分发：`gui/scripts/stage-cli.mjs` 把它复制到 `gui/src-tauri/binaries/dict/ipadic`，
+      由 `tauri.conf.json` 的 `bundle.resources`（`binaries/dict/ipadic` → `dict/ipadic`）进
+      MSI/NSIS（vendor 模板自带 `{{resources}}` 处理）/dmg（Contents/Resources）；便携版由
+      `release.yml` 拷进 `dist/*/dict`。
+    - `gui/src-tauri/build.rs` 兜底建空 `binaries/dict/ipadic`：tauri-build 每次 cargo build
+      都会遍历 `bundle.resources` 源目录，目录不存在直接编译失败（未打包的开发者会踩）。
+    - kana 单测依赖词典：未找到时跳过并提示；`BOOTH_IPADIC_DIR` 已设却无效则**断言失败**
+      （CI 靠它保证真跑）。
 
 ## 已修复的原实现缺陷（记录备查，不得回退）
 
