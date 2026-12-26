@@ -9,6 +9,7 @@ import { invoke } from '@tauri-apps/api/core';
 
 interface AppConfigState {
   boothRoot: string;
+  defaultBoothRoot: string;
   proxy: boolean;
   proxyUrl: string;
   cookie: string;
@@ -28,6 +29,7 @@ interface AppConfigState {
 
 interface TomlSettings {
   boothRoot: string;
+  defaultBoothRoot?: string;
   proxy: boolean;
   proxyUrl: string;
   cookie: string;
@@ -53,6 +55,7 @@ async function loadLegacyStore(): Promise<Partial<AppConfigState> | null> {
 
 export const useAppConfigStore = create<AppConfigState>((set, get) => ({
   boothRoot: '',
+  defaultBoothRoot: '',
   proxy: true,
   proxyUrl: '',
   cookie: '',
@@ -83,10 +86,13 @@ export const useAppConfigStore = create<AppConfigState>((set, get) => ({
   hydrate: async () => {
     try {
       const cfg = await invoke<TomlSettings>('load_app_config');
+      const defaultBoothRoot = cfg.defaultBoothRoot ?? '';
+      set({ defaultBoothRoot });
       const empty = !cfg.boothRoot && !cfg.proxyUrl && !cfg.cookie;
       if (!empty) {
         set({
           boothRoot: cfg.boothRoot ?? '',
+          defaultBoothRoot,
           proxy: cfg.proxy ?? true,
           proxyUrl: cfg.proxyUrl ?? '',
           cookie: cfg.cookie ?? '',

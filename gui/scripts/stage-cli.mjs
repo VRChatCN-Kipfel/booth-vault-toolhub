@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -53,6 +53,24 @@ const boothSrc = picked.get(boothKey)[0];
 const boothMcpSrc = picked.get(mcpKey)[0];
 const boothShellSrc = isWin ? picked.get("booth-shell.exe")[0] : "";
 const projectOut = dirname(boothSrc);
+
+// ipadic 词典（外置资源）：tauri.conf.json 的 bundle.resources 指向
+// src-tauri/binaries/dict/ipadic，打包前必须就位。
+const dictDirs = candidates
+  .map((dir) => join(dir, "dict", "ipadic"))
+  .filter((dir) => existsSync(join(dir, "metadata.json")))
+  .map((dir) => [dir, statSync(dir).mtimeMs])
+  .sort((a, b) => b[1] - a[1]);
+if (dictDirs.length === 0) {
+  console.error("[stage-cli] 缺少 ipadic 词典：target/**/release/dict/ipadic/metadata.json");
+  console.error("[stage-cli] 请先执行 node .github/scripts/build-ipadic.mjs target/release/dict");
+  process.exit(1);
+}
+const dictSrc = dictDirs[0][0];
+const dictDest = join(scriptDir, "..", "src-tauri", "binaries", "dict", "ipadic");
+rmSync(dictDest, { recursive: true, force: true });
+cpSync(dictSrc, dictDest, { recursive: true });
+console.log("[stage-cli] ipadic dictionary -> " + dictSrc);
 
 if (!isWin) {
   const macCliDir = join(scriptDir, "..", "src-tauri", "binaries");

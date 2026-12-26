@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 /// 便携版标记文件名（zip 内 exe 旁）。
-pub const PORTABLE_MARKER: &str = "portable.txt";
+pub const PORTABLE_MARKER: &str = engine::config::PORTABLE_MARKER;
 
 /// 是否便携模式：exe 目录存在 portable.txt。
 pub fn is_portable() -> bool {

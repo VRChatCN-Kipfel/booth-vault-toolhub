@@ -1,4 +1,4 @@
-//! booth CLI：统一入口（download / organize / search / audit + shell 图标命令）。
+//! booth CLI：统一入口（download / organize / search / audit + shell 图标命令 + `mcp` stdio server）。
 //!
 //! 支持 `--json` 结构化输出（MCP 依赖）与语义化退出码：
 //!   0 = 全部成功
@@ -10,8 +10,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-#[path = "booth/commands.rs"]
 mod commands;
+mod mcp;
 
 #[derive(Parser)]
 #[command(
@@ -79,7 +79,7 @@ struct SearchArgs {
     /// 跳过内容缓存，强制联网（仅 `--query`）。
     #[arg(long)]
     no_cache: bool,
-    /// 归档根目录。
+    /// 归档根目录（默认读配置 download_root，未配置时使用默认目录）。
     #[arg(long)]
     base_dir: Option<PathBuf>,
     /// description 加权：说明文中每个命中词的加分（缺省读配置，配置缺省 = 关闭）。
@@ -111,7 +111,7 @@ enum Command {
         /// 散链链接/裸 ID/BOOTH deeplink（https / booth-vault-toolhub:// / booth-library-manager://）。
         #[arg(long)]
         items: Vec<String>,
-        /// 输出根目录（默认读配置 download_root）。
+        /// 输出根目录（默认读配置 download_root，未配置时使用默认目录）。
         #[arg(long)]
         out: Option<PathBuf>,
         /// 只检查不实际下载。
@@ -129,7 +129,7 @@ enum Command {
         /// BOOTH archive file(s)。
         #[arg(required = true)]
         archive: Vec<PathBuf>,
-        /// 输出根目录。
+        /// 输出根目录（默认读配置 download_root，未配置时使用默认目录）。
         #[arg(long)]
         out: Option<PathBuf>,
         /// 强制指定商品 ID（文件名无 ID 时用）。
@@ -153,7 +153,7 @@ enum Command {
     Search(Box<SearchArgs>),
     /// 全库文件夹图标三件套完整性巡检 + 自动修复。
     Audit {
-        /// 巡检根目录。
+        /// 巡检根目录（默认读配置 download_root，未配置时使用默认目录）。
         #[arg(long)]
         base: Option<PathBuf>,
         /// 只扫描不修复。
@@ -176,7 +176,7 @@ enum Command {
     },
     /// 联网比对免费文件名版本，报告可补全项；`--fix` 补免费文件（需 Cookie）。
     VersionAudit {
-        /// 巡检根目录。
+        /// 巡检根目录（默认读配置 download_root，未配置时使用默认目录）。
         #[arg(long)]
         base: Option<PathBuf>,
         /// 对可更新项补免费文件。
@@ -188,7 +188,7 @@ enum Command {
     },
     /// 列出归档库存（ID / 标题 / 类目 / 路径）。走持久化索引，稳态秒开。
     Library {
-        /// 归档根目录。
+        /// 归档根目录（默认读配置 download_root，未配置时使用默认目录）。
         #[arg(long)]
         base: Option<PathBuf>,
         /// 忽略索引强制重扫（索引漏掉的变化用这条兜底）。
@@ -248,7 +248,7 @@ enum Command {
         /// 待入库的目录或文件（可多个；目录递归展开）。
         #[arg(required = true)]
         dirs: Vec<PathBuf>,
-        /// 归档根目录（默认读配置 download_root）。
+        /// 归档根目录（默认读配置 download_root，未配置时使用默认目录）。
         #[arg(long)]
         out: Option<PathBuf>,
         /// 只出报告，不移动、不归档、不联网。
@@ -272,7 +272,7 @@ enum Command {
     /// 与 `intake` 严格分工：intake 判「尚未入库」的散落文件（文件域），本命令判
     /// 「已入库但放错类目」的 ID 目录（目录域）。两者输入域不重叠，可串联使用。
     Mismatch {
-        /// 库根目录（默认读配置 download_root）。
+        /// 库根目录（默认读配置 download_root，未配置时使用默认目录）。
         #[arg(long)]
         base: Option<PathBuf>,
         /// 强制重归档到官方分类（既有内容就地留档为「旧版本_<时间戳>」）。
@@ -289,6 +289,8 @@ enum Command {
     Watch(CollectionsArgs),
     /// 已购素材清单（与 watch 共用存储，语义偏重「作者发布新版本」）。
     Own(CollectionsArgs),
+    /// 以 stdio MCP server 运行（stdout 仅供 JSON-RPC 帧，诊断走 stderr）。
+    Mcp,
 }
 
 #[derive(Subcommand)]

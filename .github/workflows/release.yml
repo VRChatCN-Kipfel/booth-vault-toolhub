@@ -204,6 +204,7 @@ jobs:
              binaries/target/${{ matrix.rust_target }}/release/booth-mcp.exe \
              binaries/target/${{ matrix.rust_target }}/release/booth-shell.exe \
              target/${{ matrix.rust_target }}/release/
+          cp -R binaries/target/${{ matrix.rust_target }}/release/dict target/${{ matrix.rust_target }}/release/
 
       # ---- macOS：把 CI booth/mcp 放回 release target（macOS 无 booth-shell；打包含在 Build bundle）----
       - name: Stage booth binaries (macOS)
@@ -214,6 +215,7 @@ jobs:
           cp binaries/booth \
              binaries/booth-mcp \
              target/${{ matrix.rust_target }}/release/
+          cp -R binaries/dict target/${{ matrix.rust_target }}/release/
 
       # 注入打包版本号：release 打包的 GUI 从仓库 checkout（默认 0.0.0），
       # 必须用发布 tag（version.txt，workflow_dispatch 用输入 tag）注入 Cargo.toml，
@@ -292,6 +294,7 @@ jobs:
           [ -f "$GUI_BIN" ] || GUI_BIN=target/${{ matrix.rust_target }}/release/booth-vault-toolhub.exe
           cp "$GUI_BIN" dist/lite/booth-vault-toolhub.exe
           cp target/${{ matrix.rust_target }}/release/booth.exe target/${{ matrix.rust_target }}/release/booth-mcp.exe target/${{ matrix.rust_target }}/release/booth-shell.exe dist/lite/
+          cp -R target/${{ matrix.rust_target }}/release/dict dist/lite/dict
           touch dist/lite/portable.txt
           cd dist/lite && 7z a -r -tzip booth-vault-toolhub-${{ matrix.arch }}-lite.zip .
 
@@ -327,6 +330,7 @@ jobs:
           [ -f "$GUI_BIN" ] || GUI_BIN=target/${{ matrix.rust_target }}/release/booth-vault-toolhub.exe
           cp "$GUI_BIN" dist/full/booth-vault-toolhub.exe
           cp target/${{ matrix.rust_target }}/release/booth.exe target/${{ matrix.rust_target }}/release/booth-mcp.exe target/${{ matrix.rust_target }}/release/booth-shell.exe dist/full/
+          cp -R target/${{ matrix.rust_target }}/release/dict dist/full/dict
           touch dist/full/portable.txt
           if [ -d dist/full/runtime ] && [ -n "$(ls -A dist/full/runtime 2>/dev/null)" ]; then
             mv dist/full/runtime/* dist/full/

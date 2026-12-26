@@ -4,8 +4,10 @@ members = [
     "engine",
     "shell/win",
     "shell/mac",
+    "booth-cli",
     "booth-shell",
     "booth-mcp",
+    "booth-dict",
     "gui/src-tauri",
 ]
 

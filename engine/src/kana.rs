@@ -4,8 +4,8 @@
 //! 日文汉字名，若只按原写法检索，会漏掉作者用假名写法上架的同款商品；反向同理。
 //!
 //! 实现：ipadic 词典 + 形态素分析取 `reading` 字段（片假名），再派生平假名写法。
-//! 词典经 `embed-ipadic` 编译进二进制——**这会增加约 46MB**，故整个模块挂在
-//! cargo feature `kana` 下（默认开启），可用 `--no-default-features` 关掉换取小体积。
+//! 词典不嵌入二进制，运行期从外部目录加载（查找顺序见 [`resolve_dict_dir`]）；
+//! 找不到或加载失败一律降级为「只用原词检索」，诊断只写 stderr（stdout 是 MCP 通道）。
 //!
 //! 边界（实测，勿擅自扩展）：
 //!   - 中文词（如「铃铛」）在 ipadic 里没有条目，`reading` 返回 `*`，本模块输出为空
@@ -13,18 +13,63 @@
 //!   - 需求说明、兼容要求等长句不应走这里：变体只对**短检索词**有意义。
 
 use std::borrow::Cow;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use lindera::dictionary::load_dictionary;
+use lindera::dictionary::load_fs_dictionary_with_options;
 use lindera::mode::Mode;
 use lindera::segmenter::Segmenter;
+
+/// 词典目录查找顺序：`BOOTH_IPADIC_DIR` → exe 同目录 `dict/ipadic`
+/// → macOS `../Resources/dict/ipadic`（.app 的 Contents/Resources）。
+///
+/// 以 `metadata.json` 是否存在判有效：它随词典一起产出，缺它的目录 loader 必失败。
+fn resolve_dict_dir(env_dir: Option<&OsStr>, exe: &Path) -> Option<PathBuf> {
+    let has_metadata = |dir: &Path| dir.join("metadata.json").is_file();
+    if let Some(dir) = env_dir {
+        let path = PathBuf::from(dir);
+        if has_metadata(&path) {
+            return Some(path);
+        }
+    }
+    let exe_dir = exe.parent()?;
+    [
+        exe_dir.join("dict").join("ipadic"),
+        exe_dir
+            .join("..")
+            .join("Resources")
+            .join("dict")
+            .join("ipadic"),
+    ]
+    .into_iter()
+    .find(|dir| has_metadata(dir))
+}
+
+fn dictionary_dir() -> Option<PathBuf> {
+    let env_dir = std::env::var_os("BOOTH_IPADIC_DIR");
+    let exe = std::env::current_exe().ok()?;
+    resolve_dict_dir(env_dir.as_deref(), &exe)
+}
 
 /// 词典缺失时一律返回空（降级为「只用原词检索」），绝不 panic。
 fn segmenter() -> Option<&'static Segmenter> {
     static SEG: OnceLock<Option<Segmenter>> = OnceLock::new();
     SEG.get_or_init(|| {
-        let dict = load_dictionary("embedded://ipadic").ok()?;
-        Some(Segmenter::new(Mode::Normal, dict, None))
+        let Some(dir) = dictionary_dir() else {
+            eprintln!(
+                "booth: 未找到 ipadic 词典（dict/ipadic），日文读音变体不可用；可用 BOOTH_IPADIC_DIR 指定目录"
+            );
+            return None;
+        };
+        // 明文读而非 mmap：mmap 持有的句柄会在 Windows 上卡住安装器升级/卸载。
+        match load_fs_dictionary_with_options(&dir, false) {
+            Ok(dict) => Some(Segmenter::new(Mode::Normal, dict, None)),
+            Err(e) => {
+                eprintln!("booth: ipadic 词典加载失败（{}）: {e}", dir.display());
+                None
+            }
+        }
     })
     .as_ref()
 }
@@ -133,8 +178,30 @@ pub fn reading_variants(text: &str, max: usize) -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock should be after epoch")
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("booth-kana-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir should be creatable");
+        dir
+    }
+
     #[test]
     fn kanji_gets_reading_variant() {
+        if dictionary_dir().is_none() {
+            // 本地开发可能没产出词典；CI 设了 BOOTH_IPADIC_DIR，那就必须真跑。
+            assert!(
+                std::env::var_os("BOOTH_IPADIC_DIR").is_none(),
+                "BOOTH_IPADIC_DIR 已设置但里面没有可用词典（缺 metadata.json）"
+            );
+            eprintln!(
+                "跳过：未找到 ipadic 词典（设 BOOTH_IPADIC_DIR 或放 exe 同目录 dict/ipadic）"
+            );
+            return;
+        }
         let v = reading_variants("信濃", MAX_VARIANTS);
         assert!(!v.is_empty(), "汉字词必须产出读音变体");
         assert!(
@@ -142,6 +209,36 @@ mod tests {
                 .any(|s| s.contains("シナノ") || s.contains("しなの")),
             "读音应包含 シノノ/しなの，实际：{v:?}"
         );
+    }
+
+    #[test]
+    fn dict_dir_prefers_env_then_exe_sibling() {
+        let env_dir = temp_dir("env");
+        std::fs::write(env_dir.join("metadata.json"), b"{}").expect("metadata stub writable");
+        let app = temp_dir("app");
+        let exe = app.join("booth");
+        assert_eq!(
+            resolve_dict_dir(Some(env_dir.as_os_str()), &exe),
+            Some(env_dir.clone())
+        );
+
+        let sibling = app.join("dict").join("ipadic");
+        std::fs::create_dir_all(&sibling).expect("sibling dir should be creatable");
+        std::fs::write(sibling.join("metadata.json"), b"{}").expect("metadata stub writable");
+        let scratch = temp_dir("scratch");
+        let missing = scratch.join("nope");
+        assert_eq!(
+            resolve_dict_dir(Some(missing.as_os_str()), &exe),
+            Some(sibling)
+        );
+
+        let loose = temp_dir("loose");
+        assert_eq!(resolve_dict_dir(None, &loose.join("booth")), None);
+
+        let _ = std::fs::remove_dir_all(&env_dir);
+        let _ = std::fs::remove_dir_all(&app);
+        let _ = std::fs::remove_dir_all(&scratch);
+        let _ = std::fs::remove_dir_all(&loose);
     }
 
     #[test]

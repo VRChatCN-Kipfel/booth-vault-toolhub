@@ -1,4 +1,4 @@
-//! MCP 工具定义：download / organize / search / audit。
+//! MCP 工具定义（`booth mcp` 入口）：十三工具。
 //!
 //! 全部复用 engine crate，JSON 输入输出与 CLI 一致；
 //! 限速策略（三端统一）在 engine::download 内部保证，此处不绕过。
@@ -388,11 +388,13 @@ impl BoothServer {
     )]
     async fn download(&self, Parameters(params): Parameters<DownloadParams>) -> CallToolResult {
         let config = load_config();
-        let out_root = match params.out.or(config.download_root.clone()) {
-            Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
-            _ => {
-                return tool_error("未指定输出目录：用 out 或配置文件 download_root");
-            }
+        let out_root = match resolve_mcp_root(
+            &config,
+            params.out.as_deref(),
+            "未指定输出目录：用 out 或配置文件 download_root",
+        ) {
+            Ok(r) => r.path,
+            Err(e) => return e,
         };
         let request = match preflight_download_inputs(&params.items, params.shop.as_deref()) {
             Ok(request) => request,
@@ -483,11 +485,13 @@ impl BoothServer {
     )]
     async fn organize(&self, Parameters(params): Parameters<OrganizeParams>) -> CallToolResult {
         let config = load_config();
-        let out_root = match params.out.or(config.download_root.clone()) {
-            Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
-            _ => {
-                return tool_error("未指定输出目录：用 out 或配置文件 download_root");
-            }
+        let out_root = match resolve_mcp_root(
+            &config,
+            params.out.as_deref(),
+            "未指定输出目录：用 out 或配置文件 download_root",
+        ) {
+            Ok(r) => r.path,
+            Err(e) => return e,
         };
         let client = make_session(
             &config,
@@ -591,11 +595,13 @@ impl BoothServer {
         if params.files.is_empty() {
             return tool_error("未指定输入：要么给 files（按名归档），要么给 query（纯检索）");
         }
-        let base = match params.base_dir.or(config.download_root.clone()) {
-            Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
-            _ => {
-                return tool_error("未指定归档目录：用 base_dir 或配置文件 download_root");
-            }
+        let base = match resolve_mcp_root(
+            &config,
+            params.base_dir.as_deref(),
+            "未指定归档目录：用 base_dir 或配置文件 download_root",
+        ) {
+            Ok(r) => r.path,
+            Err(e) => return e,
         };
         let client = make_session(
             &config,
@@ -665,13 +671,28 @@ impl BoothServer {
     )]
     async fn audit(&self, Parameters(params): Parameters<AuditParams>) -> CallToolResult {
         let config = load_config();
-        let base = match params.base.or(config.download_root.clone()) {
-            Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
-            _ => {
-                return tool_error("未指定巡检根目录：用 base 或配置文件 download_root");
-            }
+        let resolved = match resolve_mcp_root(
+            &config,
+            params.base.as_deref(),
+            "未指定巡检根目录：用 base 或配置文件 download_root",
+        ) {
+            Ok(r) => r,
+            Err(e) => return e,
         };
+        let base = resolved.path;
         if !base.is_dir() {
+            if resolved.source == engine::config::RootSource::Default {
+                let result = AuditResult {
+                    command: "audit".to_string(),
+                    total_dirs: 0,
+                    problem_dirs: 0,
+                    fixed: 0,
+                    no_cover: 0,
+                    failed: 0,
+                };
+                let text = serde_json::to_string_pretty(&result).unwrap_or_default();
+                return CallToolResult::success(vec![ContentBlock::text(text)]);
+            }
             return tool_error(&format!("FATAL: {} 不存在", base.display()));
         }
         let fix = !params.dry_run && !params.no_fix;
@@ -721,13 +742,26 @@ impl BoothServer {
         Parameters(params): Parameters<VersionAuditParams>,
     ) -> CallToolResult {
         let config = load_config();
-        let base = match params.base.or(config.download_root.clone()) {
-            Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
-            _ => {
-                return tool_error("未指定巡检根目录：用 base 或配置文件 download_root");
-            }
+        let resolved = match resolve_mcp_root(
+            &config,
+            params.base.as_deref(),
+            "未指定巡检根目录：用 base 或配置文件 download_root",
+        ) {
+            Ok(r) => r,
+            Err(e) => return e,
         };
+        let base = resolved.path;
         if !base.is_dir() {
+            if resolved.source == engine::config::RootSource::Default {
+                let result = VersionAuditResult {
+                    command: "version-audit".to_string(),
+                    updateable: 0,
+                    fixed: 0,
+                    failures: Vec::new(),
+                };
+                let text = serde_json::to_string_pretty(&result).unwrap_or_default();
+                return CallToolResult::success(vec![ContentBlock::text(text)]);
+            }
             return tool_error(&format!("FATAL: {} 不存在", base.display()));
         }
         let client = make_session(
@@ -791,13 +825,25 @@ impl BoothServer {
     )]
     async fn library(&self, Parameters(params): Parameters<LibraryParams>) -> CallToolResult {
         let config = load_config();
-        let base = match params.base.or(config.download_root.clone()) {
-            Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
-            _ => {
-                return tool_error("未指定归档根目录：用 base 或配置文件 download_root");
-            }
+        let resolved = match resolve_mcp_root(
+            &config,
+            params.base.as_deref(),
+            "未指定归档根目录：用 base 或配置文件 download_root",
+        ) {
+            Ok(r) => r,
+            Err(e) => return e,
         };
+        let base = resolved.path;
         if !base.is_dir() {
+            if resolved.source == engine::config::RootSource::Default {
+                let result = LibraryResult {
+                    command: "library".to_string(),
+                    total: 0,
+                    items: Vec::new(),
+                };
+                let text = serde_json::to_string_pretty(&result).unwrap_or_default();
+                return CallToolResult::success(vec![ContentBlock::text(text)]);
+            }
             return tool_error(&format!("FATAL: {} 不存在", base.display()));
         }
         // 走持久化索引：稳态下只 stat 各分类目录，不再逐商品扫一遍。
@@ -1111,9 +1157,13 @@ impl BoothServer {
         if params.dirs.is_empty() {
             return tool_error("dirs 不能为空：至少给一个目录或文件");
         }
-        let out_root = match params.out.or(config.download_root.clone()) {
-            Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
-            _ => return tool_error("未指定归档根目录：用 out 或配置文件 download_root"),
+        let out_root = match resolve_mcp_root(
+            &config,
+            params.out.as_deref(),
+            "未指定归档根目录：用 out 或配置文件 download_root",
+        ) {
+            Ok(r) => r.path,
+            Err(e) => return e,
         };
         let on_unknown = params.on_unknown.as_deref().unwrap_or("report");
         let on_ambiguous = params.on_ambiguous.as_deref().unwrap_or("ask");
@@ -1168,11 +1218,28 @@ impl BoothServer {
     )]
     async fn mismatch(&self, Parameters(params): Parameters<MismatchParams>) -> CallToolResult {
         let config = load_config();
-        let base = match params.base.or(config.download_root.clone()) {
-            Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
-            _ => return tool_error("未指定库根目录：用 base 或配置文件 download_root"),
+        let resolved = match resolve_mcp_root(
+            &config,
+            params.base.as_deref(),
+            "未指定库根目录：用 base 或配置文件 download_root",
+        ) {
+            Ok(r) => r,
+            Err(e) => return e,
         };
+        let base = resolved.path;
         if !base.is_dir() {
+            if resolved.source == engine::config::RootSource::Default {
+                let out = serde_json::json!({
+                    "command": "mismatch",
+                    "total": 0,
+                    "fixed": 0,
+                    "failures": [],
+                    "items": [],
+                });
+                return CallToolResult::success(vec![ContentBlock::text(
+                    serde_json::to_string_pretty(&out).unwrap_or_default(),
+                )]);
+            }
             return tool_error(&format!("FATAL: {} 不存在", base.display()));
         }
         let cookie = engine::config::resolve_cookie(params.cookie.as_deref(), &config);
@@ -1245,6 +1312,15 @@ impl BoothServer {
 /// 工具级错误（调用方可见）。
 fn tool_error(msg: &str) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(msg.to_string())])
+}
+
+/// 三级解析归档根目录：显式参数 > 配置 `download_root` > 缺省目录。
+fn resolve_mcp_root(
+    config: &engine::config::AppConfig,
+    arg: Option<&str>,
+    missing_msg: &str,
+) -> Result<engine::config::ResolvedRoot, CallToolResult> {
+    engine::config::resolve_download_root_str(config, arg).ok_or_else(|| tool_error(missing_msg))
 }
 
 /// 联网前统一解析下载输入：解析错误与空目标在这里就被拦下（与 CLI/GUI 共用 engine 规则）。
@@ -1553,5 +1629,28 @@ mod tests {
         .expect("合法输入应通过预检");
         assert_eq!(request.item_ids, vec!["7437723"]);
         assert_eq!(request.shop.as_deref(), Some("shop12345"));
+    }
+
+    #[test]
+    fn resolve_mcp_root_follows_arg_config_default_priority() {
+        let cfg = engine::config::AppConfig {
+            download_root: Some("D:/BoothConfig".to_string()),
+            ..engine::config::AppConfig::default()
+        };
+
+        let arg_root = resolve_mcp_root(&cfg, Some("E:/BoothArg"), "missing").expect("arg wins");
+        assert_eq!(arg_root.source, engine::config::RootSource::Arg);
+        assert_eq!(arg_root.path, std::path::PathBuf::from("E:/BoothArg"));
+
+        let cfg_root = resolve_mcp_root(&cfg, Some("  "), "missing").expect("blank falls back");
+        assert_eq!(cfg_root.source, engine::config::RootSource::Config);
+        assert_eq!(cfg_root.path, std::path::PathBuf::from("D:/BoothConfig"));
+
+        let empty_cfg = engine::config::AppConfig::default();
+        if let Some(default_path) = engine::config::default_download_root() {
+            let def_root = resolve_mcp_root(&empty_cfg, None, "missing").expect("default root");
+            assert_eq!(def_root.source, engine::config::RootSource::Default);
+            assert_eq!(def_root.path, default_path);
+        }
     }
 }

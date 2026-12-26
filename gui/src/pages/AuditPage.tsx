@@ -41,6 +41,8 @@ type Filter = 'all' | 'missing' | 'updateable' | 'mismatch';
 
 export function AuditPage() {
   const boothRoot = useAppConfigStore((s) => s.boothRoot);
+  const defaultBoothRoot = useAppConfigStore((s) => s.defaultBoothRoot);
+  const effectiveRoot = boothRoot || defaultBoothRoot;
   const cookie = useAppConfigStore((s) => s.cookie);
   const setStatus = useUiStore((s) => s.setStatus);
   const scan = useLatestTask('audit');
@@ -84,7 +86,7 @@ export function AuditPage() {
   const verPct = verTask && verTask.total > 0 ? (verTask.done / verTask.total) * 100 : verTask?.status === 'done' ? 100 : 0;
 
   async function launch(kind: TaskKind, cmd: string, args: Record<string, unknown>, label?: string) {
-    if (!boothRoot) return;
+    if (!effectiveRoot) return;
     setStarting(kind);
     try {
       await runTask(cmd, args, { kind, label });
@@ -134,8 +136,8 @@ export function AuditPage() {
           </PanelLabel>
           <Row>
             <AccentButton
-              onClick={() => void launch('audit', 'audit', { base: boothRoot, dryRun: true, noFix: true })}
-              disabled={scanning || !boothRoot}
+              onClick={() => void launch('audit', 'audit', { base: boothRoot || null, dryRun: true, noFix: true })}
+              disabled={scanning || !effectiveRoot}
             >
               {scanning ? '巡检中…' : '开始巡检'}
             </AccentButton>
@@ -145,7 +147,7 @@ export function AuditPage() {
             {!linux && (
               <>
                 <SecondaryButton
-                  onClick={() => void launch('audit_fix', 'audit', { base: boothRoot, dryRun: false, noFix: false }, '修复三件套')}
+                  onClick={() => void launch('audit_fix', 'audit', { base: boothRoot || null, dryRun: false, noFix: false }, '修复三件套')}
                   disabled={fixing || missing === 0}
                 >
                   修复缺失三件套
@@ -186,8 +188,8 @@ export function AuditPage() {
           <Muted>联网比对官方分类。可勾选后只纠正选中项；不选则全量。</Muted>
           <Row>
             <AccentButton
-              onClick={() => void launch('mismatch_audit', 'mismatch_audit', { base: boothRoot })}
-              disabled={scanning || mismatching || !boothRoot}
+              onClick={() => void launch('mismatch_audit', 'mismatch_audit', { base: boothRoot || null })}
+              disabled={scanning || mismatching || !effectiveRoot}
             >
               {mismatching ? '检测中…' : '检测错位'}
             </AccentButton>
@@ -197,11 +199,11 @@ export function AuditPage() {
             <AccentButton
               onClick={() =>
                 void launch('fix_mismatch', 'fix_mismatch', {
-                  base: boothRoot,
+                  base: boothRoot || null,
                   ids: picked.length ? picked : null,
                 })
               }
-              disabled={fixingMismatch || !boothRoot}
+              disabled={fixingMismatch || !effectiveRoot}
             >
               {fixingMismatch ? '纠正中…' : picked.length ? `纠正选中（${picked.length}）` : '一键纠正错位'}
             </AccentButton>
@@ -250,8 +252,8 @@ export function AuditPage() {
           <Muted>比对远程免费文件名与本地文件名版本。付费无免费文件不进入结果，不自动下。</Muted>
           <Row>
             <AccentButton
-              onClick={() => void launch('version_audit', 'version_audit', { base: boothRoot })}
-              disabled={versioning || !boothRoot}
+              onClick={() => void launch('version_audit', 'version_audit', { base: boothRoot || null })}
+              disabled={versioning || !effectiveRoot}
             >
               {versioning ? '版本巡检中…' : '开始版本巡检'}
             </AccentButton>

@@ -10,6 +10,7 @@
 
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
+import { useAppConfigStore } from './appConfigStore';
 
 export interface LibraryRow {
   id: string;
@@ -35,21 +36,23 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   error: '',
 
   load: async (root, force = false) => {
-    if (!root) {
+    const defaultBoothRoot = useAppConfigStore.getState().defaultBoothRoot;
+    const effectiveRoot = root || defaultBoothRoot;
+    if (!effectiveRoot) {
       set({ items: [], loadedFor: '', error: '', loading: false });
       return;
     }
-    const switched = get().loadedFor !== root;
+    const switched = get().loadedFor !== effectiveRoot;
     if (switched) {
-      set({ items: [], loadedFor: root, error: '' });
+      set({ items: [], loadedFor: effectiveRoot, error: '' });
     }
     const hasCache = !switched && get().items.length > 0;
     if (!hasCache || force) {
       set({ loading: true });
     }
     try {
-      const rows = await invoke<LibraryRow[]>('list_library', { base: root, force });
-      set({ items: rows, loadedFor: root, error: '' });
+      const rows = await invoke<LibraryRow[]>('list_library', { base: root || null, force });
+      set({ items: rows, loadedFor: effectiveRoot, error: '' });
     } catch (e) {
       set({ error: String(e) });
     } finally {

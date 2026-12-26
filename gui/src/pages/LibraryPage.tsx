@@ -107,6 +107,8 @@ function fmtBytes(n: number): string {
 
 export function LibraryPage() {
   const boothRoot = useAppConfigStore((s) => s.boothRoot);
+  const defaultBoothRoot = useAppConfigStore((s) => s.defaultBoothRoot);
+  const effectiveRoot = boothRoot || defaultBoothRoot;
   const { items, loading, error: err, load } = useLibraryStore();
   const [q, setQ] = useState('');
   const [openPath, setOpenPath] = useState('');
@@ -117,7 +119,7 @@ export function LibraryPage() {
   // 有缓存时 `load` 不会把界面打回加载态：先渲染缓存，后台静默刷新。
   useEffect(() => {
     void load(boothRoot);
-  }, [boothRoot, load]);
+  }, [boothRoot, defaultBoothRoot, load]);
 
   const reload = useCallback(() => load(boothRoot, true), [boothRoot, load]);
 
@@ -169,11 +171,11 @@ export function LibraryPage() {
             placeholder="ID / 标题 / 类目"
             style={{ flex: 1, minWidth: 200 }}
           />
-          <AccentButton onClick={() => void reload()} disabled={loading || !boothRoot}>
+          <AccentButton onClick={() => void reload()} disabled={loading || !effectiveRoot}>
             {loading ? '扫描中…' : '刷新'}
           </AccentButton>
-          {!boothRoot && <Muted>先在设置里填归档根目录</Muted>}
-          {boothRoot && err && <Muted>{err}</Muted>}
+          {!effectiveRoot && <Muted>先在设置里填归档根目录</Muted>}
+          {effectiveRoot && err && <Muted>{err}</Muted>}
         </Row>
       </Section>
 
@@ -231,7 +233,7 @@ export function LibraryPage() {
           {view.length === 0 && (
             <EmptyState
               title={loading ? '正在扫描…' : '库存是空的'}
-              hint={boothRoot ? '点「刷新」或先下载/归档' : '先在设置里填归档根目录'}
+              hint={effectiveRoot ? '点「刷新」或先下载/归档' : '先在设置里填归档根目录'}
             />
           )}
         </ScanList>

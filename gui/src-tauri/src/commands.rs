@@ -89,11 +89,12 @@ pub struct SearchCandidate {
     pub price: i64,
 }
 
-/// 解析下载根目录：参数 > 配置。
-fn resolve_root(config: &AppConfig, arg: Option<&str>) -> Result<std::path::PathBuf, String> {
-    arg.filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| config.download_root.as_ref().map(std::path::PathBuf::from))
+/// 解析下载根目录：参数 > 配置 > 缺省目录。
+fn resolve_root(
+    config: &AppConfig,
+    arg: Option<&str>,
+) -> Result<engine::config::ResolvedRoot, String> {
+    engine::config::resolve_download_root_str(config, arg)
         .ok_or_else(|| "未指定输出目录（设置页配置或传参）".to_string())
 }
 
@@ -204,6 +205,7 @@ pub fn save_app_config(
         &mut cfg,
         &GuiSettings {
             booth_root,
+            default_booth_root: String::new(),
             proxy,
             proxy_url,
             cookie,
@@ -235,7 +237,7 @@ pub fn download(
     on_event: Channel<ProgressEvent>,
 ) -> Result<String, String> {
     let config = load_config();
-    let out_root = resolve_root(&config, out.as_deref())?;
+    let out_root = resolve_root(&config, out.as_deref())?.path;
     let request = preflight_download(&items, shop.as_deref())?;
     let cookie = resolve_cookie(cookie.as_deref(), &config);
     let client = make_session(&config, cookie.as_deref());
@@ -548,7 +550,7 @@ pub fn organize(
     on_event: Channel<ProgressEvent>,
 ) -> Result<String, String> {
     let config = load_config();
-    let out_root = resolve_root(&config, out.as_deref())?;
+    let out_root = resolve_root(&config, out.as_deref())?.path;
     let cookie = resolve_cookie(cookie.as_deref(), &config);
     let client = make_session(&config, cookie.as_deref());
     let total = archives.len();
@@ -680,7 +682,7 @@ pub fn search(
     on_event: Channel<ProgressEvent>,
 ) -> Result<String, String> {
     let config = load_config();
-    let base = resolve_root(&config, base_dir.as_deref())?;
+    let base = resolve_root(&config, base_dir.as_deref())?.path;
     let cookie = resolve_cookie(cookie.as_deref(), &config);
     let client = make_session(&config, cookie.as_deref());
     let keep_failed = engine::config::keep_failed_downloads(&config);
@@ -907,8 +909,22 @@ pub fn audit(
     on_event: Channel<ProgressEvent>,
 ) -> Result<String, String> {
     let config = load_config();
-    let base_path = resolve_root(&config, base.as_deref())?;
+    let resolved = resolve_root(&config, base.as_deref())?;
+    let base_path = resolved.path;
     if !base_path.is_dir() {
+        if resolved.source == engine::config::RootSource::Default {
+            return Ok(spawn_job(&registry, on_event.clone(), move |_flag| {
+                let _ = on_event.send(ProgressEvent::TaskStarted { total: 0 });
+                let _ = on_event.send(ProgressEvent::Log {
+                    line: "共 0 件，0 件缺失三件套".to_string(),
+                });
+                let _ = on_event.send(ProgressEvent::Finished {
+                    done: 0,
+                    failed: 0,
+                    updateable: 0,
+                });
+            }));
+        }
         return Err(format!("FATAL: {} 不存在", base_path.display()));
     }
 
@@ -979,8 +995,19 @@ pub fn version_audit(
     on_event: Channel<ProgressEvent>,
 ) -> Result<String, String> {
     let config = load_config();
-    let base_path = resolve_root(&config, base.as_deref())?;
+    let resolved = resolve_root(&config, base.as_deref())?;
+    let base_path = resolved.path;
     if !base_path.is_dir() {
+        if resolved.source == engine::config::RootSource::Default {
+            return Ok(spawn_job(&registry, on_event.clone(), move |_flag| {
+                let _ = on_event.send(ProgressEvent::TaskStarted { total: 0 });
+                let _ = on_event.send(ProgressEvent::Finished {
+                    done: 0,
+                    failed: 0,
+                    updateable: 0,
+                });
+            }));
+        }
         return Err(format!("FATAL: {} 不存在", base_path.display()));
     }
     let cookie = resolve_cookie(None, &config);
@@ -1063,7 +1090,9 @@ pub fn version_audit(
 #[tauri::command]
 pub fn intake_scan(dirs: Vec<String>, out: Option<String>) -> Result<serde_json::Value, String> {
     let config = load_config();
-    let out_root = resolve_root(&config, out.as_deref()).unwrap_or_default();
+    let out_root = resolve_root(&config, out.as_deref())
+        .map(|r| r.path)
+        .unwrap_or_default();
     let desc = engine::config::desc_weight(None, None, &config)?;
     let opts = engine::intake::IntakeOptions {
         out_root,
@@ -1108,7 +1137,7 @@ pub fn intake(
     on_event: Channel<ProgressEvent>,
 ) -> Result<String, String> {
     let config = load_config();
-    let out_root = resolve_root(&config, out.as_deref())?;
+    let out_root = resolve_root(&config, out.as_deref())?.path;
     let cookie = resolve_cookie(cookie.as_deref(), &config);
     let client = make_session(&config, cookie.as_deref());
     let desc = engine::config::desc_weight(None, None, &config)?;
@@ -1190,8 +1219,19 @@ pub fn mismatch_audit(
     on_event: Channel<ProgressEvent>,
 ) -> Result<String, String> {
     let config = load_config();
-    let base_path = resolve_root(&config, base.as_deref())?;
+    let resolved = resolve_root(&config, base.as_deref())?;
+    let base_path = resolved.path;
     if !base_path.is_dir() {
+        if resolved.source == engine::config::RootSource::Default {
+            return Ok(spawn_job(&registry, on_event.clone(), move |_flag| {
+                let _ = on_event.send(ProgressEvent::TaskStarted { total: 0 });
+                let _ = on_event.send(ProgressEvent::Finished {
+                    done: 0,
+                    failed: 0,
+                    updateable: 0,
+                });
+            }));
+        }
         return Err(format!("FATAL: {} 不存在", base_path.display()));
     }
     let cookie = resolve_cookie(None, &config);
@@ -1244,8 +1284,19 @@ pub fn fix_mismatch(
     on_event: Channel<ProgressEvent>,
 ) -> Result<String, String> {
     let config = load_config();
-    let base_path = resolve_root(&config, base.as_deref())?;
+    let resolved = resolve_root(&config, base.as_deref())?;
+    let base_path = resolved.path;
     if !base_path.is_dir() {
+        if resolved.source == engine::config::RootSource::Default {
+            return Ok(spawn_job(&registry, on_event.clone(), move |_flag| {
+                let _ = on_event.send(ProgressEvent::TaskStarted { total: 0 });
+                let _ = on_event.send(ProgressEvent::Finished {
+                    done: 0,
+                    failed: 0,
+                    updateable: 0,
+                });
+            }));
+        }
         return Err(format!("FATAL: {} 不存在", base_path.display()));
     }
     let cookie = resolve_cookie(None, &config);
@@ -1330,9 +1381,14 @@ pub async fn list_library(
     force: Option<bool>,
 ) -> Result<Vec<LibraryRow>, String> {
     let config = load_config();
-    let base_path = resolve_root(&config, base.as_deref())?;
+    let resolved = resolve_root(&config, base.as_deref())?;
+    let base_path = resolved.path;
+    let source = resolved.source;
     tauri::async_runtime::spawn_blocking(move || {
         if !base_path.is_dir() {
+            if source == engine::config::RootSource::Default {
+                return Ok(Vec::new());
+            }
             return Err(format!("FATAL: {} 不存在", base_path.display()));
         }
         // 走持久化索引：稳态下只 stat 各分类目录，不再逐商品扫一遍。
@@ -1631,7 +1687,7 @@ pub fn confirm_deeplink_download(
     on_event: Channel<ProgressEvent>,
 ) -> Result<String, String> {
     let config = load_config();
-    let out_root = resolve_root(&config, out.as_deref())?;
+    let out_root = resolve_root(&config, out.as_deref())?.path;
     let Some(dl) = pending.take_token(&token) else {
         return Err("该深链下载请求已失效或已处理，请从浏览器重新点击".to_string());
     };

@@ -37,7 +37,7 @@ BOOTH 素材统一管理工具 —— VRChat / XR 创作者的 BOOTH 资产全�
 
 ```
 ┌────────────────────────────────────────────┐
-│  GUI (Tauri+React)    CLI (clap)   MCP (rmcp) │
+│  GUI (Tauri+React)   CLI+MCP (booth-cli)     │
 │  └─────────────┬───────────────────────────┘ │
 │                ▼                             │
 │   ┌──────────────────────────────┐           │
@@ -59,8 +59,10 @@ BOOTH 素材统一管理工具 —— VRChat / XR 创作者的 BOOTH 资产全�
 | `engine` | `engine/` | 纯函数层 + 网络 + 归档 + 巡检，三端共享单一事实源 | 三平台 |
 | `shell-win` | `shell/win/` | 属性位 / desktop.ini / ICO / SHChangeNotify（图标三件套） | Windows only |
 | `shell-mac` | `shell/mac/` | 封面正方形化 + Finder 自定义文件夹图标 | macOS only |
+| `booth-cli` | `booth-cli/` | `booth` 二进制：全部子命令 + `booth mcp` stdio server（rmcp） | 三平台 |
 | `booth-shell` | `booth-shell/` | 文件夹图标 CLI 通用入口（set/reset/audit），按平台分发 shell-win / shell-mac | 三平台 |
-| `booth-mcp` | `booth-mcp/` | MCP stdio server，暴露四工具 | 三平台 |
+| `booth-mcp` | `booth-mcp/` | 零依赖兼容转发壳：转发到 `booth mcp`（老 `.mcp.json` 免迁移） | 三平台 |
+| `booth-dict` | `booth-dict/` | 空壳 crate：触发 `lindera-ipadic` 的 build.rs 产出外置 `dict/ipadic` 词典（不入二进制） | 三平台 |
 | `gui` | `gui/` | Tauri v2 + React 19 桌面应用 | 三平台 |
 
 ## 快速开始
@@ -72,6 +74,17 @@ cargo build --release --workspace
 # 产物：target/release/booth、booth-mcp、booth-shell
 ```
 
+> **日文读音词典（ipadic）不嵌入二进制**：运行期从 `booth`（或 `booth-vault-toolhub`）同目录的
+> `dict/ipadic/` 加载（环境变量 `BOOTH_IPADIC_DIR` 可覆盖；macOS 另有
+> `Contents/Resources/dict/ipadic`）。本地构建/测试前先产出词典：
+>
+> ```bash
+> node .github/scripts/build-ipadic.mjs target/release/dict
+> ```
+>
+> 首次会下载约 13 MB 的 ipadic 压缩包并构建（缓存在 `.lindera-cache`，之后复用）。
+> 词典缺失时读音变体静默降级为原词检索，其它功能不受影响。
+>
 > 发布包（安装版/便携版）中 `booth` / `booth-mcp` / `booth-shell` 与主程序
 > `booth-vault-toolhub` 同目录（安装版在 `C:\Program Files\booth-vault-toolhub\`），agent/MCP
 > 直接按此定位，无需另行安装。
@@ -135,10 +148,10 @@ npm run tauri build      # 打包
 ### MCP
 
 ```bash
-booth-mcp                # stdio server，暴露 download/organize/search/intake/mismatch/audit/version_audit/library…
+booth mcp                # stdio server，暴露 download/organize/search/intake/mismatch/audit/version_audit/library…
 ```
 
-客户端配置示例见 `skills/booth/mcp.example.json`。
+`booth-mcp` 是兼容转发壳，等价于 `booth mcp`；客户端配置示例见 `skills/booth/mcp.example.json`。
 
 ### Agent 技能（SKILL.md）
 

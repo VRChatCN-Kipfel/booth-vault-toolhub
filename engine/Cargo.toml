@@ -9,22 +9,17 @@ authors.workspace = true
 
 [lib]
 
-[[bin]]
-name = "booth"
-path = "src/bin/booth.rs"
-
 [dependencies]
-clap = { version = "4.6", features = ["derive"] }
 dirs = "7"
 encoding_rs = "0.8"
 fancy-regex = "0.20"
 feed-rs = "3"
 flate2 = "1"
-# 日文读音变体（engine/src/kana.rs）。embed-ipadic 在构建期下载 ipadic 并把词典
-# 编进二进制，实测 +45.56MB。**没有 feature 开关**：保留开关就必须让 lite 单独
-# 构建一份 `--no-default-features` 的 CLI，而 release.yml 从未这样做——开关与
-# 「换小体积发行版」的承诺在生产上从未成立，故直接删掉开关，只有一种发行版。
-lindera = { version = "6.2", features = ["embed-ipadic"] }
+# 日文读音变体（engine/src/kana.rs）。词典**不嵌入二进制**：运行期从
+# exe 同目录 dict/ipadic（或 BOOTH_IPADIC_DIR）加载，缺失则静默降级为原词检索。
+# 词典目录由 `booth-dict` + LINDERA_BUILD_DICTIONARY_CACHE_DIR 构建期产出
+# （见 .github/scripts/build-ipadic.mjs），仍只有一种发行版。
+lindera = { version = "6.2" }
 tar = "0.4"
 phf = { version = "0.14", features = ["macros"] }
 reqwest = { version = "0.13", features = ["blocking", "json", "cookies", "http2", "system-proxy", "gzip", "brotli", "deflate"] }

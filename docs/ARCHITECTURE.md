@@ -47,8 +47,10 @@ booth-vault-toolhub/
 ├── shell/             ← 平台专属文件夹图标库
 │   ├── win/           ← shell-win：Windows 图标三件套（仅 Windows）
 │   └── mac/           ← shell-mac：macOS Finder 文件夹图标（仅 macOS）
+├── booth-cli/         ← `booth` 二进制：全部子命令 + `booth mcp` stdio server
 ├── booth-shell/       ← 文件夹图标 CLI 通用入口（按平台分发 shell/win 或 shell/mac）
-├── booth-mcp/         ← MCP stdio server crate
+├── booth-mcp/         ← 零依赖兼容转发壳（转发到 `booth mcp`，纯 std）
+├── booth-dict/        ← 空壳 crate：只把 lindera-ipadic 的 build.rs 编进来，产出外置 ipadic 词典
 ├── gui/               ← Tauri v2 + React 19 桌面应用
 │   ├── src/           ← React 前端
 │   └── src-tauri/     ← Rust 后端（Tauri commands）
@@ -81,17 +83,23 @@ booth-vault-toolhub/
 
 **扩展准则**：新业务逻辑一律进 engine 对应模块；若属新领域，新建模块并在 `lib.rs` 声明。GUI/MCP 不直接实现业务。
 
+**ipadic 词典（外置）**：`kana` 模块运行期加载词典目录（`BOOTH_IPADIC_DIR` → exe 同目录 `dict/ipadic`
+→ macOS `../Resources/dict/ipadic`），缺失时 `reading_variants` 返回空、退回原词检索。
+词典目录由 `booth-dict` + `.github/scripts/build-ipadic.mjs` 构建期产出，随安装器/便携版分发
+（见 AGENTS.md 警告 #22）。
+
 ## 四、三端接入点
 
-### CLI（`engine/src/bin/booth/commands.rs`）
+### CLI（`booth-cli/src/commands.rs`）
 
 - clap 子命令：`download` / `organize` / `search` / `audit` / `update` 等。
 - 契约：统一提供 `--json` 结构化输出 + 语义化退出码（见第五节），供 MCP 与脚本可靠判断成败。
 
-### MCP（`booth-mcp/src/tools.rs`）
+### MCP（`booth-cli/src/mcp/tools.rs`，入口 `booth mcp`）
 
 - rmcp stdio server，工具与 CLI 命令一一对应，JSON 输入输出与 CLI 一致。
 - 复用 `engine` 全部逻辑，限速策略在 engine 内部保证，MCP 层不绕过。
+- `booth-mcp` 是零依赖转发壳（纯 std）：定位同目录 / PATH 的 `booth` 并转发 `mcp` 参数，stdout 不写任何字节。
 
 ### GUI（`gui/src-tauri/src/` + React 前端）
 

@@ -531,18 +531,31 @@ dependencies = [
 ]
 
 [[package]]
-name = "booth-mcp"
+name = "booth-cli"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "clap",
  "engine",
  "reqwest",
  "rmcp",
  "serde",
  "serde_json",
+ "shell-mac",
  "shell-win",
  "tokio",
 ]
+
+[[package]]
+name = "booth-dict"
+version = "0.0.0"
+dependencies = [
+ "lindera-ipadic",
+]
+
+[[package]]
+name = "booth-mcp"
+version = "0.0.0"
 
 [[package]]
 name = "booth-shell"
@@ -1609,7 +1622,6 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 name = "engine"
 version = "0.0.0"
 dependencies = [
- "clap",
  "dirs",
  "encoding_rs",
  "fancy-regex",
@@ -3069,7 +3081,6 @@ checksum = "acdfde95c0360c7214c7f97cbd52f293c41da5c7f215979b065b2b41772d199f"
 dependencies = [
  "anyhow",
  "lindera-dictionary",
- "lindera-ipadic",
  "log",
  "percent-encoding",
  "serde",
