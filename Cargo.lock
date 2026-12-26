@@ -531,18 +531,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "booth-mcp"
+name = "booth-cli"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "clap",
  "engine",
  "reqwest",
  "rmcp",
  "serde",
  "serde_json",
+ "shell-mac",
  "shell-win",
  "tokio",
 ]
+
+[[package]]
+name = "booth-mcp"
+version = "0.0.0"
 
 [[package]]
 name = "booth-shell"
@@ -1609,7 +1615,6 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 name = "engine"
 version = "0.0.0"
 dependencies = [
- "clap",
  "dirs",
  "encoding_rs",
  "fancy-regex",

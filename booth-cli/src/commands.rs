@@ -172,6 +172,31 @@ pub fn run(cli: Cli) -> u8 {
         }
         Command::Own(a) => cmd_collections(&config, engine::collections::Kind::Own, &a, cli.json),
         Command::UpdateCheck { proxy } => cmd_update_check(proxy, cli.json),
+        Command::Mcp => cmd_mcp(),
+    }
+}
+
+/// MCP stdio server：运行时按需构造，且只在 `mcp` 分支里构造。
+///
+/// 其余子命令用 reqwest::blocking，在 Tokio 运行时上下文里 drop 会 panic。
+/// 本分支禁止向 stdout 输出任何非 JSON-RPC 文本，诊断只许走 stderr。
+fn cmd_mcp() -> u8 {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+    match runtime.block_on(crate::mcp::run()) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
     }
 }
 

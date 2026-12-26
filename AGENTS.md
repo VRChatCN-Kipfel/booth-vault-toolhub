@@ -14,8 +14,9 @@ booth-vault-toolhub/
 ├── shell/                 ← 平台专属文件夹图标库
 │   ├── win/               ← shell-win：Windows 图标三件套（仅 Windows）
 │   └── mac/               ← shell-mac：macOS Finder 文件夹图标（仅 macOS）
+├── booth-cli/             ← `booth` 二进制：全部子命令 + `booth mcp` stdio server
 ├── booth-shell/           ← 文件夹图标 CLI 通用入口（按平台分发 shell/win 或 shell/mac）
-├── booth-mcp/             ← MCP stdio server crate
+├── booth-mcp/             ← 零依赖兼容转发壳（转发到 `booth mcp`，纯 std）
 ├── gui/                   ← Tauri v2 + React 19 桌面应用
 └── skills/booth/          ← Agent 技能包（SKILL.md + MCP 配置）
 ```

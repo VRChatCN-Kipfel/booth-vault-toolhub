@@ -7,8 +7,8 @@ description: |-
   free BOOTH goods in VRChat slang); (2) organize tidies a local archive whose
   filename embeds a 7-digit BOOTH item id; (3) search finds a BOOTH product by
   filename when no id is present; (4) audit inspects folder-icon three-piece
-  completeness. Prefer the `booth` CLI (or booth-mcp) over raw scripts — same
-  engine, single entry. Trigger words: 下载免费鸡蛋、booth下载、免费商品下载、
+  completeness. Prefer the `booth` CLI over raw scripts — same engine, single
+  entry. Trigger words: 下载免费鸡蛋、booth下载、免费商品下载、
   VRChat免费素材、booth归档、下载booth店铺、免费鸡蛋、领鸡蛋、白嫖鸡蛋、下载散链、
   朋友发的booth、booth整理、整理booth压缩包、归档booth文件、整理这个booth包、
   booth文件归类、给这个压缩包重命名、按名字搜booth、搜booth商品名、整理vrc插件道具、
@@ -25,8 +25,9 @@ BOOTH（日本数字创作集市，VRChat 素材主产地）素材的**下载 / 
 
 | 入口 | 说明 | 适用 |
 |------|------|------|
-| **`booth` CLI** | 编译后的二进制，十七子命令 | 终端/agent 首选 |
-| **booth-mcp** | MCP stdio server，暴露十三工具（无 shell） | opencode / Claude Code 等 MCP 客户端 |
+| **`booth` CLI** | 编译后的二进制，十七子命令（含 `booth mcp`） | 终端/agent 首选 |
+| **`booth mcp`** | MCP stdio server，暴露十三工具（无 shell） | opencode / Claude Code 等 MCP 客户端 |
+| **booth-mcp** | 兼容转发壳：转发到同目录（或 PATH 中）的 `booth mcp` | 老 `.mcp.json` 免迁移 |
 | 原 `python scripts/booth.py` | 旧版 Python（仅参考，已废弃） | 不推荐 |
 
 ## 找到 CLI / MCP 二进制（先定位，再调用）
@@ -52,7 +53,7 @@ GUI 一跑就自报位置；安装器卸载时按值清理，便携版不清理�
 $dir = $env:BOOTHVAULT_TOOLHUB
 if ($dir -and (Test-Path "$dir\booth.exe")) { "$dir\booth.exe" }
 # ② PATH 直命（安装器默认加入）
-where.exe booth booth-mcp
+where.exe booth booth-mcp booth-shell
 # ③ 常规位置兜底
 Get-ChildItem "$env:ProgramFiles\booth-vault-toolhub" -Filter 'booth*.exe'
 ```
@@ -60,7 +61,7 @@ Get-ChildItem "$env:ProgramFiles\booth-vault-toolhub" -Filter 'booth*.exe'
 > 注意：`%BOOTHVAULT_TOOLHUB%` 可能**残留指向已删除的目录**（程序删了但变量还在，
 > 便携版无卸载器不清理），**读到后必须先验证路径存在**，不存在则回退 ②③。
 
-MCP 客户端若 `booth-mcp` 不在 PATH，配置改填绝对路径（示例见 `skills/booth/README.md`）。
+MCP 客户端若 `booth` 不在 PATH，配置改填绝对路径（示例见 `skills/booth/README.md`）。
 **优先走 `booth` CLI（官方通道），不要绕开或重新实现。**
 
 ## 全部找不到时（诚实契约 + 推荐安装器 + 准许后的自助供给）
@@ -107,7 +108,7 @@ booth update-check [--proxy]                               # 工具自更新检�
 
 ## MCP 接入（可选）
 
-以 stdio server 运行 `booth-mcp`，同十三工具
+以 stdio server 运行 `booth mcp`（兼容入口 `booth-mcp` 会转发到它），同十三工具
 （download / organize / search / intake / mismatch / audit / version_audit / library /
 preview / update_check / cookie_check / collections / inspect），详见下表。
 
@@ -122,7 +123,7 @@ CLI 与 MCP 共用同一个结构体，字段不会各自漂移。但两端的�
 
 ```json
 { "mcpServers": {
-  "booth": { "command": "booth-mcp", "args": [] }
+  "booth": { "command": "booth", "args": ["mcp"] }
 } }
 ```
 

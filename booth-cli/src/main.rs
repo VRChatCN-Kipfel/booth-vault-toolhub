@@ -1,4 +1,4 @@
-//! booth CLI：统一入口（download / organize / search / audit + shell 图标命令）。
+//! booth CLI：统一入口（download / organize / search / audit + shell 图标命令 + `mcp` stdio server）。
 //!
 //! 支持 `--json` 结构化输出（MCP 依赖）与语义化退出码：
 //!   0 = 全部成功
@@ -10,8 +10,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-#[path = "booth/commands.rs"]
 mod commands;
+mod mcp;
 
 #[derive(Parser)]
 #[command(
@@ -289,6 +289,8 @@ enum Command {
     Watch(CollectionsArgs),
     /// 已购素材清单（与 watch 共用存储，语义偏重「作者发布新版本」）。
     Own(CollectionsArgs),
+    /// 以 stdio MCP server 运行（stdout 仅供 JSON-RPC 帧，诊断走 stderr）。
+    Mcp,
 }
 
 #[derive(Subcommand)]

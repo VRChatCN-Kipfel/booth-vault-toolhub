@@ -1,6 +1,6 @@
 # booth-toolkit 技能安装说明
 
-BOOTH 技能包：`SKILL.md`（父技能）+ `booth` CLI + `booth-mcp`。
+BOOTH 技能包：`SKILL.md`（父技能）+ `booth` CLI（内置 `booth mcp`）+ `booth-mcp` 兼容转发壳。
 
 ## 快速安装技能（SKILL.md）
 
@@ -26,7 +26,7 @@ npx skills add -y --all --skill '*' -a opencode -a claude-code /path/to/booth-va
 
 ## 接入 MCP（可选）
 
-`booth-mcp` 是 stdio MCP server，暴露 download/organize/search/audit 四工具。
+MCP stdio server 由 `booth mcp` 提供；`booth-mcp` 是零依赖转发壳，等价于 `booth mcp`。
 
 ### 安装版 / 便携版的 CLI 位置
 
@@ -62,26 +62,28 @@ $dir = "$env:ProgramFiles\booth-vault-toolhub"
   "mcp": {
     "booth": {
       "type": "stdio",
-      "command": "booth-mcp",
-      "args": []
+      "command": "booth",
+      "args": ["mcp"]
     }
   }
 }
 ```
 
-若 `booth-mcp` 不在 PATH，`command` 改用绝对路径：
+若 `booth` 不在 PATH，`command` 改用绝对路径：
 
 ```json
 {
   "mcp": {
     "booth": {
       "type": "stdio",
-      "command": "C:\\Program Files\\booth-vault-toolhub\\booth-mcp.exe",
-      "args": []
+      "command": "C:\\Program Files\\booth-vault-toolhub\\booth.exe",
+      "args": ["mcp"]
     }
   }
 }
 ```
+
+> 老配置里的 `"command": "booth-mcp", "args": []` 仍然可用：转发壳会去同目录/PATH 找 `booth` 并转发到 `booth mcp`。
 
 ### Claude Code
 
@@ -90,12 +92,12 @@ $dir = "$env:ProgramFiles\booth-vault-toolhub"
 ```json
 {
   "mcpServers": {
-    "booth": { "command": "booth-mcp", "args": [] }
+    "booth": { "command": "booth", "args": ["mcp"] }
   }
 }
 ```
 
-同样，不在 PATH 时改用绝对路径 `"command": "C:\\Program Files\\booth-vault-toolhub\\booth-mcp.exe"`。
+同样，不在 PATH 时改用绝对路径 `"command": "C:\\Program Files\\booth-vault-toolhub\\booth.exe"`。
 
 ### 可视化管理（可选）
 
@@ -109,7 +111,7 @@ cargo build --release --workspace
 # 产物：target/release/booth、target/release/booth-mcp
 ```
 
-建议将 `booth` 和 `booth-mcp` 加入 PATH，技能即可直接调用。
+建议将 `booth` 加入 PATH，技能即可直接调用；`booth-mcp` 仅为老配置保留。
 
 ## 打包 GUI（`tauri build` 自动带 CLI）
 

@@ -1,20 +1,8 @@
 [package]
 name = "booth-mcp"
-description = "BOOTH 工具 MCP server：通过 Model Context Protocol 暴露 download/organize/search/audit 工具"
+description = "BOOTH 工具 MCP 兼容转发壳：零依赖纯 std，转发到 `booth mcp`"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-
-[dependencies]
-engine = { path = "../engine" }
-rmcp = { version = "3", features = ["server", "macros", "schemars", "transport-io"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-anyhow = "1"
-reqwest = { version = "0.13", features = ["blocking"] }
-
-[target.'cfg(windows)'.dependencies]
-shell-win = { path = "../shell/win" }

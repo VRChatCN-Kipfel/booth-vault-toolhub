@@ -1,4 +1,4 @@
-//! MCP 工具定义：download / organize / search / audit。
+//! MCP 工具定义（`booth mcp` 入口）：十三工具。
 //!
 //! 全部复用 engine crate，JSON 输入输出与 CLI 一致；
 //! 限速策略（三端统一）在 engine::download 内部保证，此处不绕过。

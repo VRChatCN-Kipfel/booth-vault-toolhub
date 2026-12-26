@@ -37,7 +37,7 @@ BOOTH 素材统一管理工具 —— VRChat / XR 创作者的 BOOTH 资产全�
 
 ```
 ┌────────────────────────────────────────────┐
-│  GUI (Tauri+React)    CLI (clap)   MCP (rmcp) │
+│  GUI (Tauri+React)   CLI+MCP (booth-cli)     │
 │  └─────────────┬───────────────────────────┘ │
 │                ▼                             │
 │   ┌──────────────────────────────┐           │
@@ -59,8 +59,9 @@ BOOTH 素材统一管理工具 —— VRChat / XR 创作者的 BOOTH 资产全�
 | `engine` | `engine/` | 纯函数层 + 网络 + 归档 + 巡检，三端共享单一事实源 | 三平台 |
 | `shell-win` | `shell/win/` | 属性位 / desktop.ini / ICO / SHChangeNotify（图标三件套） | Windows only |
 | `shell-mac` | `shell/mac/` | 封面正方形化 + Finder 自定义文件夹图标 | macOS only |
+| `booth-cli` | `booth-cli/` | `booth` 二进制：全部子命令 + `booth mcp` stdio server（rmcp） | 三平台 |
 | `booth-shell` | `booth-shell/` | 文件夹图标 CLI 通用入口（set/reset/audit），按平台分发 shell-win / shell-mac | 三平台 |
-| `booth-mcp` | `booth-mcp/` | MCP stdio server，暴露四工具 | 三平台 |
+| `booth-mcp` | `booth-mcp/` | 零依赖兼容转发壳：转发到 `booth mcp`（老 `.mcp.json` 免迁移） | 三平台 |
 | `gui` | `gui/` | Tauri v2 + React 19 桌面应用 | 三平台 |
 
 ## 快速开始
@@ -135,10 +136,10 @@ npm run tauri build      # 打包
 ### MCP
 
 ```bash
-booth-mcp                # stdio server，暴露 download/organize/search/intake/mismatch/audit/version_audit/library…
+booth mcp                # stdio server，暴露 download/organize/search/intake/mismatch/audit/version_audit/library…
 ```
 
-客户端配置示例见 `skills/booth/mcp.example.json`。
+`booth-mcp` 是兼容转发壳，等价于 `booth mcp`；客户端配置示例见 `skills/booth/mcp.example.json`。
 
 ### Agent 技能（SKILL.md）
 
