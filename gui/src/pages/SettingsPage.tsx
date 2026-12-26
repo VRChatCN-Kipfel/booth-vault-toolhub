@@ -186,7 +186,7 @@ type ProtocolStatus = {
 export function SettingsPage() {
   const { theme, mode, systemTheme, appIcon, setTheme, setMode, setAppIcon } = useThemeStore();
   const {
-    boothRoot, setBoothRoot,
+    boothRoot, setBoothRoot, defaultBoothRoot,
     proxy, setProxy, proxyUrl, setProxyUrl,
     cookie, setCookie, save,
     keepFailedDownloads, setKeepFailedDownloads,
@@ -384,10 +384,13 @@ export function SettingsPage() {
             value={boothRoot}
             onChange={(e) => setBoothRoot(e.target.value)}
             style={{ flex: 1, minWidth: 200 }}
-            placeholder="BOOTH 归档根目录"
+            placeholder={defaultBoothRoot || 'BOOTH 归档根目录'}
           />
           <SecondaryButton onClick={() => void pickRoot()}>浏览</SecondaryButton>
         </Row>
+        {!boothRoot && defaultBoothRoot && (
+          <Muted>留空时自动使用默认目录：{defaultBoothRoot}</Muted>
+        )}
       </Section>
 
       <Section>

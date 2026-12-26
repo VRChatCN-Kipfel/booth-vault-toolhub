@@ -52,12 +52,94 @@ pub struct AppConfig {
 #[serde(rename_all = "camelCase")]
 pub struct GuiSettings {
     pub booth_root: String,
+    #[serde(default)]
+    pub default_booth_root: String,
     pub proxy: bool,
     pub proxy_url: String,
     pub cookie: String,
     pub keep_failed_downloads: bool,
     pub desc_word_bonus: i32,
     pub desc_max_words: usize,
+}
+
+/// 缺省归档目录名（便携版落在 exe 同目录，安装版落在文档或主目录）。
+pub const DEFAULT_VAULT_DIR_NAME: &str = "BOOTH Vault";
+/// 便携版标记文件名（exe 旁存在即视为便携模式）。
+pub const PORTABLE_MARKER: &str = "portable.txt";
+
+/// 归档根目录解析来源（供只读命令区分「缺省目录尚未创建」与「显式路径不存在」）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootSource {
+    Arg,
+    Config,
+    Default,
+}
+
+/// 解析后的归档根目录及其来源。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRoot {
+    pub path: PathBuf,
+    pub source: RootSource,
+}
+
+/// 判断给定可执行文件目录是否处于便携模式。
+pub fn is_portable_exe_dir(exe_dir: &Path) -> bool {
+    exe_dir.join(PORTABLE_MARKER).is_file()
+}
+
+/// 根据可执行目录 / 文档目录 / 主目录推导缺省归档根目录（纯函数，便于单测）。
+pub fn default_download_root_for(
+    exe_dir: Option<&Path>,
+    doc_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(dir) = exe_dir.filter(|d| is_portable_exe_dir(d)) {
+        return Some(dir.join(DEFAULT_VAULT_DIR_NAME));
+    }
+    doc_dir
+        .or(home_dir)
+        .map(|dir| dir.join(DEFAULT_VAULT_DIR_NAME))
+}
+
+/// 计算当前运行环境的缺省归档根目录。
+pub fn default_download_root() -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let doc_dir = dirs::document_dir();
+    let home_dir = dirs::home_dir();
+    default_download_root_for(exe_dir.as_deref(), doc_dir.as_deref(), home_dir.as_deref())
+}
+
+/// 三级解析归档根目录：显式参数 > 配置 `download_root` > 缺省目录。
+pub fn resolve_download_root(config: &AppConfig, arg: Option<&Path>) -> Option<ResolvedRoot> {
+    if let Some(p) = arg.filter(|p| !p.to_string_lossy().trim().is_empty()) {
+        return Some(ResolvedRoot {
+            path: p.to_path_buf(),
+            source: RootSource::Arg,
+        });
+    }
+    if let Some(p) = config
+        .download_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(ResolvedRoot {
+            path: PathBuf::from(p),
+            source: RootSource::Config,
+        });
+    }
+    default_download_root().map(|path| ResolvedRoot {
+        path,
+        source: RootSource::Default,
+    })
+}
+
+/// 字符串参数版三级解析（空/全空白视为未传，回退到配置或缺省目录）。
+pub fn resolve_download_root_str(config: &AppConfig, arg: Option<&str>) -> Option<ResolvedRoot> {
+    let trimmed = arg.map(str::trim).filter(|s| !s.is_empty()).map(Path::new);
+    resolve_download_root(config, trimmed)
 }
 
 /// 用户目录配置文件名。
@@ -141,6 +223,9 @@ pub fn desc_weight(
 pub fn gui_settings_from_config(cfg: &AppConfig) -> GuiSettings {
     GuiSettings {
         booth_root: cfg.download_root.clone().unwrap_or_default(),
+        default_booth_root: default_download_root()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
         proxy: cfg.proxy_enabled.unwrap_or(true),
         proxy_url: cfg.proxy.clone().unwrap_or_default(),
         cookie: cfg.cookie.clone().unwrap_or_default(),
@@ -544,5 +629,77 @@ mod tests {
         assert!(allow_official_protocol_takeover(&reloaded));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_download_root_prefers_portable_marker_over_documents() {
+        let dir = std::env::temp_dir().join(format!("bvt_portable_root_{}", std::process::id()));
+        let exe_dir = dir.join("exe");
+        let doc_dir = dir.join("docs");
+        let home_dir = dir.join("home");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::write(exe_dir.join(PORTABLE_MARKER), "").unwrap();
+
+        let got = default_download_root_for(Some(&exe_dir), Some(&doc_dir), Some(&home_dir));
+        assert_eq!(got, Some(exe_dir.join(DEFAULT_VAULT_DIR_NAME)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_download_root_falls_back_documents_then_home_then_none() {
+        let dir = std::env::temp_dir().join(format!("bvt_default_root_{}", std::process::id()));
+        let exe_dir = dir.join("exe");
+        let doc_dir = dir.join("docs");
+        let home_dir = dir.join("home");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+
+        assert_eq!(
+            default_download_root_for(Some(&exe_dir), Some(&doc_dir), Some(&home_dir)),
+            Some(doc_dir.join(DEFAULT_VAULT_DIR_NAME))
+        );
+        assert_eq!(
+            default_download_root_for(Some(&exe_dir), None, Some(&home_dir)),
+            Some(home_dir.join(DEFAULT_VAULT_DIR_NAME))
+        );
+        assert_eq!(default_download_root_for(Some(&exe_dir), None, None), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_download_root_respects_priority_and_trims_blank_args() {
+        let cfg = AppConfig {
+            download_root: Some("  D:/Configured  ".to_string()),
+            ..AppConfig::default()
+        };
+
+        let from_arg = resolve_download_root_str(&cfg, Some("E:/Override")).unwrap();
+        assert_eq!(from_arg.source, RootSource::Arg);
+        assert_eq!(from_arg.path, PathBuf::from("E:/Override"));
+
+        let from_cfg = resolve_download_root_str(&cfg, Some("   ")).unwrap();
+        assert_eq!(from_cfg.source, RootSource::Config);
+        assert_eq!(from_cfg.path, PathBuf::from("D:/Configured"));
+
+        let blank_cfg = AppConfig::default();
+        if let Some(expected) = default_download_root() {
+            let from_default = resolve_download_root_str(&blank_cfg, None).unwrap();
+            assert_eq!(from_default.source, RootSource::Default);
+            assert_eq!(from_default.path, expected);
+        }
+    }
+
+    #[test]
+    fn gui_settings_exposes_default_root_without_polluting_booth_root() {
+        let cfg = AppConfig::default();
+        let g = gui_settings_from_config(&cfg);
+        assert!(g.booth_root.is_empty());
+        assert_eq!(
+            g.default_booth_root,
+            default_download_root()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        );
     }
 }

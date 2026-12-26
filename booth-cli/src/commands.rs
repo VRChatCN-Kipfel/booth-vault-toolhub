@@ -200,9 +200,9 @@ fn cmd_mcp() -> u8 {
     }
 }
 
-/// 解析配置里的下载根目录；未配置时返回 None（调用方用默认值）。
-fn download_root<'a>(config: &'a AppConfig, arg: Option<&'a Path>) -> Option<&'a Path> {
-    arg.or_else(|| config.download_root.as_deref().map(Path::new))
+/// 三级解析归档根目录：显式参数 > 配置 `download_root` > 缺省目录。
+fn download_root(config: &AppConfig, arg: Option<&Path>) -> Option<engine::config::ResolvedRoot> {
+    engine::config::resolve_download_root(config, arg)
 }
 
 /// 商品资料可核验视图。
@@ -653,7 +653,7 @@ fn cmd_download(
     json: bool,
 ) -> u8 {
     let out_root = match download_root(config, out) {
-        Some(p) => p.to_path_buf(),
+        Some(r) => r.path,
         None => {
             return fail(json, "未指定输出目录：用 --out 或配置文件 download_root");
         }
@@ -855,7 +855,7 @@ fn cmd_organize(
     json: bool,
 ) -> u8 {
     let out_root = match download_root(config, out) {
-        Some(p) => p.to_path_buf(),
+        Some(r) => r.path,
         None => {
             return fail(json, "未指定输出目录：用 --out 或配置文件 download_root");
         }
@@ -999,7 +999,7 @@ fn cmd_search(
     json: bool,
 ) -> u8 {
     let base = match download_root(config, base_dir) {
-        Some(p) => p.to_path_buf(),
+        Some(r) => r.path,
         None => {
             return fail(
                 json,
@@ -1151,13 +1151,34 @@ fn cmd_audit(
     no_fix: bool,
     json: bool,
 ) -> u8 {
-    let base = match download_root(config, base) {
-        Some(p) => p.to_path_buf(),
+    let resolved = match download_root(config, base) {
+        Some(r) => r,
         None => {
             return fail(json, "未指定巡检根目录：用 --base 或配置文件 download_root");
         }
     };
+    let base = resolved.path;
     if !base.is_dir() {
+        if resolved.source == engine::config::RootSource::Default {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "command": "audit",
+                        "total_dirs": 0,
+                        "problem_dirs": 0,
+                        "fixed": 0,
+                        "no_cover": 0,
+                        "failed": 0,
+                    }))
+                    .unwrap()
+                );
+            } else {
+                println!("扫描 0 个商品目录");
+                println!("问题目录 0 个");
+            }
+            return 0;
+        }
         return fail(json, &format!("FATAL: {} 不存在", base.display()));
     }
     let fix = !dry_run && !no_fix;
@@ -1316,7 +1337,7 @@ fn cmd_intake(
     json: bool,
 ) -> u8 {
     let out_root = match download_root(config, out) {
-        Some(p) => p.to_path_buf(),
+        Some(r) => r.path,
         None => return fail(json, "未指定归档根目录：用 --out 或配置文件 download_root"),
     };
     let policy_unknown = match engine::intake::parse_on_unknown(on_unknown, &out_root) {
@@ -1453,11 +1474,30 @@ fn cmd_mismatch(
     keep_failed: bool,
     json: bool,
 ) -> u8 {
-    let base = match download_root(config, base) {
-        Some(p) => p.to_path_buf(),
+    let resolved = match download_root(config, base) {
+        Some(r) => r,
         None => return fail(json, "未指定库根目录：用 --base 或配置文件 download_root"),
     };
+    let base = resolved.path;
     if !base.is_dir() {
+        if resolved.source == engine::config::RootSource::Default {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "command": "mismatch",
+                        "total": 0,
+                        "fixed": 0,
+                        "failures": [],
+                        "items": [],
+                    }))
+                    .unwrap()
+                );
+            } else {
+                println!("错位 0 项");
+            }
+            return 0;
+        }
         return fail(json, &format!("FATAL: {} 不存在", base.display()));
     }
     let cookie = resolve_cookie(cookie, config);
@@ -1553,13 +1593,32 @@ fn cmd_version_audit(
     keep_failed: bool,
     json: bool,
 ) -> u8 {
-    let base = match download_root(config, base) {
-        Some(p) => p.to_path_buf(),
+    let resolved = match download_root(config, base) {
+        Some(r) => r,
         None => {
             return fail(json, "未指定巡检根目录：用 --base 或配置文件 download_root");
         }
     };
+    let base = resolved.path;
     if !base.is_dir() {
+        if resolved.source == engine::config::RootSource::Default {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "command": "version-audit",
+                        "updateable": 0,
+                        "fixed": 0,
+                        "failures": [],
+                        "items": [],
+                    }))
+                    .unwrap()
+                );
+            } else {
+                println!("可更新 0 件");
+            }
+            return 0;
+        }
         return fail(json, &format!("FATAL: {} 不存在", base.display()));
     }
     let cookie = resolve_cookie(cookie, config);
@@ -1664,13 +1723,30 @@ fn cmd_version_audit(
 
 /// library：列出库存。
 fn cmd_library(config: &AppConfig, base: Option<&Path>, refresh: bool, json: bool) -> u8 {
-    let base = match download_root(config, base) {
-        Some(p) => p.to_path_buf(),
+    let resolved = match download_root(config, base) {
+        Some(r) => r,
         None => {
             return fail(json, "未指定归档根目录：用 --base 或配置文件 download_root");
         }
     };
+    let base = resolved.path;
     if !base.is_dir() {
+        if resolved.source == engine::config::RootSource::Default {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "command": "library",
+                        "total": 0,
+                        "items": [],
+                    }))
+                    .unwrap()
+                );
+            } else {
+                println!("库存 0 件");
+            }
+            return 0;
+        }
         return fail(json, &format!("FATAL: {} 不存在", base.display()));
     }
     // 走持久化索引：稳态下只 stat 各分类目录，不再逐商品扫一遍。

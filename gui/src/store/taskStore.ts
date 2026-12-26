@@ -108,8 +108,8 @@ type TaskState = {
  * 也不必知道"缓存"这回事。失败静默：刷不上最多退化成一次全扫。
  */
 function refreshLibraryCache() {
-  const root = useAppConfigStore.getState().boothRoot;
-  if (root) void useLibraryStore.getState().load(root);
+  const { boothRoot, defaultBoothRoot } = useAppConfigStore.getState();
+  if (boothRoot || defaultBoothRoot) void useLibraryStore.getState().load(boothRoot);
 }
 
 export const useTaskStore = create<TaskState>((set) => ({

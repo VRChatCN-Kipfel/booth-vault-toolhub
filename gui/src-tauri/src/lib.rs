@@ -108,16 +108,14 @@ pub fn run() {
             // 独立线程，不阻塞窗口创建；未配根目录/目录不存在时静默跳过。
             std::thread::spawn(|| {
                 let config = engine::config::load_config();
-                let Some(root) = config
-                    .download_root
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                else {
+                let Some(resolved) = engine::config::resolve_download_root(&config, None) else {
                     return;
                 };
+                if !resolved.path.is_dir() {
+                    return;
+                }
                 engine::audit::refresh_library_cache(
-                    std::path::Path::new(root),
+                    &resolved.path,
                     engine::config::library_cache_path().as_deref(),
                 );
             });
