@@ -157,8 +157,7 @@ jobs:
       # ipadic 词典不嵌入二进制：先产出到 target/<triple>/release/dict/ipadic，
       # 测试与打包共用（测试经 BOOTH_IPADIC_DIR 找到它，打包随 artifact 走）。
       - name: Build ipadic dictionary
-        shell: bash
-        run: bash .github/scripts/build-ipadic.sh "target/${{ matrix.rust_target }}/release/dict"
+        run: node .github/scripts/build-ipadic.mjs "target/${{ matrix.rust_target }}/release/dict"
       - name: Test (workspace)
         env:
           BOOTH_IPADIC_DIR: ${{ github.workspace }}/target/${{ matrix.rust_target }}/release/dict/ipadic
@@ -274,8 +273,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # ipadic 词典不嵌入二进制：产出到 target/release/dict/ipadic（测试 + 打包共用）。
       - name: Build ipadic dictionary
-        shell: bash
-        run: bash .github/scripts/build-ipadic.sh "target/release/dict"
+        run: node .github/scripts/build-ipadic.mjs "target/release/dict"
       # shell_win/shell_mac 依赖已按 target 门控，macOS 可完整编译检查（含 booth-shell 的 shell_mac 分支）
       - name: Clippy (workspace)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
@@ -325,8 +323,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Build ipadic dictionary
-        shell: bash
-        run: bash .github/scripts/build-ipadic.sh "target/release/dict"
+        run: node .github/scripts/build-ipadic.mjs "target/release/dict"
       - name: Clippy (engine)
         run: cargo clippy -p engine --all-targets --all-features -- -D warnings
       - name: Test (engine)

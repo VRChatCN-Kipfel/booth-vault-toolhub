@@ -85,7 +85,7 @@ booth-vault-toolhub/
 
 **ipadic 词典（外置）**：`kana` 模块运行期加载词典目录（`BOOTH_IPADIC_DIR` → exe 同目录 `dict/ipadic`
 → macOS `../Resources/dict/ipadic`），缺失时 `reading_variants` 返回空、退回原词检索。
-词典目录由 `booth-dict` + `.github/scripts/build-ipadic.sh` 构建期产出，随安装器/便携版分发
+词典目录由 `booth-dict` + `.github/scripts/build-ipadic.mjs` 构建期产出，随安装器/便携版分发
 （见 AGENTS.md 警告 #22）。
 
 ## 四、三端接入点

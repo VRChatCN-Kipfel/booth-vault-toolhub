@@ -79,7 +79,7 @@ cargo build --release --workspace
 > `Contents/Resources/dict/ipadic`）。本地构建/测试前先产出词典：
 >
 > ```bash
-> bash .github/scripts/build-ipadic.sh target/release/dict
+> node .github/scripts/build-ipadic.mjs target/release/dict
 > ```
 >
 > 首次会下载约 13 MB 的 ipadic 压缩包并构建（缓存在 `target/lindera-cache`，之后复用）。

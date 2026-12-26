@@ -5,4 +5,4 @@
 //! 且**不嵌入**二进制（`embed-ipadic` feature 未开）。不设该变量时 build.rs 是
 //! no-op：不下载、不产出。
 //!
-//! 产出脚本见 `.github/scripts/build-ipadic.sh`；运行期查找与降级见 `engine/src/kana.rs`。
+//! 产出脚本见 `.github/scripts/build-ipadic.mjs`；运行期查找与降级见 `engine/src/kana.rs`。

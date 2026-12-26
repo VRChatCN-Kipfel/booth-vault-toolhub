@@ -18,7 +18,7 @@ flate2 = "1"
 # 日文读音变体（engine/src/kana.rs）。词典**不嵌入二进制**：运行期从
 # exe 同目录 dict/ipadic（或 BOOTH_IPADIC_DIR）加载，缺失则静默降级为原词检索。
 # 词典目录由 `booth-dict` + LINDERA_BUILD_DICTIONARY_CACHE_DIR 构建期产出
-# （见 .github/scripts/build-ipadic.sh），仍只有一种发行版。
+# （见 .github/scripts/build-ipadic.mjs），仍只有一种发行版。
 lindera = { version = "6.2" }
 tar = "0.4"
 phf = { version = "0.14", features = ["macros"] }

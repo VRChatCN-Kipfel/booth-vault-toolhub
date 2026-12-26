@@ -63,7 +63,7 @@ const dictDirs = candidates
   .sort((a, b) => b[1] - a[1]);
 if (dictDirs.length === 0) {
   console.error("[stage-cli] 缺少 ipadic 词典：target/**/release/dict/ipadic/metadata.json");
-  console.error("[stage-cli] 请先执行 bash .github/scripts/build-ipadic.sh target/release/dict");
+  console.error("[stage-cli] 请先执行 node .github/scripts/build-ipadic.mjs target/release/dict");
   process.exit(1);
 }
 const dictSrc = dictDirs[0][0];

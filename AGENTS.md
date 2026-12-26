@@ -191,7 +191,9 @@ cd gui && npm run tauri dev # GUI 开发
     一律降级为原词检索，诊断只写 **stderr**（stdout 是 MCP 的 JSON-RPC 通道）。
     - 产出：`cargo build -p booth-dict` + `LINDERA_BUILD_DICTIONARY_CACHE_DIR=<dir>`
       让 `lindera-ipadic` 的 build.rs 把词典建到缓存目录而不嵌入；CI/本地用
-      `.github/scripts/build-ipadic.sh <输出根>` 一条命令完成并拷成 `<输出根>/ipadic`。
+      `.github/scripts/build-ipadic.mjs <输出根>` 一条命令完成并拷成 `<输出根>/ipadic`。
+      用 Node 不用 bash：Windows 的 Git Bash 会把 `/usr/bin` 排到 MSVC 前面，里面的 `link.exe`
+      遮蔽真链接器，cargo 第一次链接就失败。
     - 分发：`gui/scripts/stage-cli.mjs` 把它复制到 `gui/src-tauri/binaries/dict/ipadic`，
       由 `tauri.conf.json` 的 `bundle.resources`（`binaries/dict/ipadic` → `dict/ipadic`）进
       MSI/NSIS（vendor 模板自带 `{{resources}}` 处理）/dmg（Contents/Resources）；便携版由
