@@ -72,6 +72,17 @@ cargo build --release --workspace
 # 产物：target/release/booth、booth-mcp、booth-shell
 ```
 
+> **日文读音词典（ipadic）不嵌入二进制**：运行期从 `booth`（或 `booth-vault-toolhub`）同目录的
+> `dict/ipadic/` 加载（环境变量 `BOOTH_IPADIC_DIR` 可覆盖；macOS 另有
+> `Contents/Resources/dict/ipadic`）。本地构建/测试前先产出词典：
+>
+> ```bash
+> bash .github/scripts/build-ipadic.sh target/release/dict
+> ```
+>
+> 首次会下载约 13 MB 的 ipadic 压缩包并构建（缓存在 `target/lindera-cache`，之后复用）。
+> 词典缺失时读音变体静默降级为原词检索，其它功能不受影响。
+>
 > 发布包（安装版/便携版）中 `booth` / `booth-mcp` / `booth-shell` 与主程序
 > `booth-vault-toolhub` 同目录（安装版在 `C:\Program Files\booth-vault-toolhub\`），agent/MCP
 > 直接按此定位，无需另行安装。

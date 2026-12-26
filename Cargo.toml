@@ -6,6 +6,7 @@ members = [
     "shell/mac",
     "booth-shell",
     "booth-mcp",
+    "booth-dict",
     "gui/src-tauri",
 ]
 

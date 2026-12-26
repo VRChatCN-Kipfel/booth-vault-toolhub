@@ -531,6 +531,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "booth-dict"
+version = "0.0.0"
+dependencies = [
+ "lindera-ipadic",
+]
+
+[[package]]
 name = "booth-mcp"
 version = "0.0.0"
 dependencies = [
@@ -3069,7 +3076,6 @@ checksum = "acdfde95c0360c7214c7f97cbd52f293c41da5c7f215979b065b2b41772d199f"
 dependencies = [
  "anyhow",
  "lindera-dictionary",
- "lindera-ipadic",
  "log",
  "percent-encoding",
  "serde",
