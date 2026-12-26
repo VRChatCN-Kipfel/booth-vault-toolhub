@@ -144,6 +144,9 @@ jobs:
           components: rustfmt, clippy
           targets: ${{ matrix.rust_target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          # 词典缓存不在 target 里：rust-cache 保存前会清掉 target 中非 cargo 产物
+          cache-directories: ${{ github.workspace }}/.lindera-cache
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -271,6 +274,9 @@ jobs:
           components: rustfmt, clippy
           targets: ${{ matrix.rust_target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          # 词典缓存不在 target 里：rust-cache 保存前会清掉 target 中非 cargo 产物
+          cache-directories: ${{ github.workspace }}/.lindera-cache
       # ipadic 词典不嵌入二进制：产出到 target/release/dict/ipadic（测试 + 打包共用）。
       - name: Build ipadic dictionary
         run: node .github/scripts/build-ipadic.mjs "target/release/dict"
@@ -322,6 +328,9 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # 词典缓存不在 target 里：rust-cache 保存前会清掉 target 中非 cargo 产物
+          cache-directories: ${{ github.workspace }}/.lindera-cache
       - name: Build ipadic dictionary
         run: node .github/scripts/build-ipadic.mjs "target/release/dict"
       - name: Clippy (engine)

@@ -82,7 +82,7 @@ cargo build --release --workspace
 > node .github/scripts/build-ipadic.mjs target/release/dict
 > ```
 >
-> 首次会下载约 13 MB 的 ipadic 压缩包并构建（缓存在 `target/lindera-cache`，之后复用）。
+> 首次会下载约 13 MB 的 ipadic 压缩包并构建（缓存在 `.lindera-cache`，之后复用）。
 > 词典缺失时读音变体静默降级为原词检索，其它功能不受影响。
 >
 > 发布包（安装版/便携版）中 `booth` / `booth-mcp` / `booth-shell` 与主程序
