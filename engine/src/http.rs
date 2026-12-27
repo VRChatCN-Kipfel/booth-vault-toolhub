@@ -439,6 +439,52 @@ pub fn get_cached(
     })
 }
 
+/// 经由常驻 `vault-daemon` 读写全机共享 `http-cache.redb` 的 GET（客户端路径不再直开 redb）。
+///
+/// 语义与 [`get_cached`] 一致：`ttl == 0`（`--no-cache`）既不读也不写且完全不连 daemon；
+/// 仅 `status == 200` 且 body 非空才回写；daemon 不可达时降级直连出站，不阻断检索/下载。
+pub fn get_cached_via_daemon(
+    client: &Client,
+    url: &str,
+    headers: reqwest::header::HeaderMap,
+    scope: crate::cache::Scope,
+    ttl: u64,
+) -> Result<CachedBody, reqwest::Error> {
+    if ttl > 0
+        && let Some(e) = crate::daemon::try_cached_get(scope, url, ttl)
+    {
+        return Ok(CachedBody {
+            status: e.status,
+            final_url: e.final_url,
+            body: e.body,
+            diag_headers: e.diag_headers,
+        });
+    }
+    let resp = get(client, url, headers)?;
+    let status = resp.status().as_u16();
+    let final_url = resp.url().to_string();
+    let diag_headers = collect_diag_headers(&resp);
+    let body = resp.bytes()?.to_vec();
+    if ttl > 0 && status == 200 && !body.is_empty() {
+        crate::daemon::try_cached_put(
+            scope,
+            url,
+            &crate::cache::StoredEntry {
+                status,
+                final_url: final_url.clone(),
+                body: body.clone(),
+                diag_headers: diag_headers.clone(),
+            },
+        );
+    }
+    Ok(CachedBody {
+        status,
+        final_url,
+        body,
+        diag_headers,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

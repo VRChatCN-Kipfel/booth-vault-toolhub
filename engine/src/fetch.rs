@@ -240,17 +240,9 @@ pub fn fetch_item(client: &Client, item_id: &str) -> Result<ItemJson, String> {
     let url = ITEM_JSON_URL.replace("{id}", item_id);
     let mut headers = crate::session::default_headers();
     headers.insert(reqwest::header::ACCEPT, "application/json".parse().unwrap());
-    let cache = cache::shared();
     let scope = cache::scope_of(crate::session::session_cookie().as_deref());
-    let r = crate::http::get_cached(
-        client,
-        &url,
-        headers,
-        cache.as_deref(),
-        scope,
-        cache::TTL_ITEM,
-    )
-    .map_err(|e| format!("fetch_item {item_id}: {e}"))?;
+    let r = crate::http::get_cached_via_daemon(client, &url, headers, scope, cache::TTL_ITEM)
+        .map_err(|e| format!("fetch_item {item_id}: {e}"))?;
     if r.status != 200 {
         return Err(format!(
             "fetch_item {item_id}: 状态码 {}（期望 200），响应体前 120 字：{}",
@@ -267,17 +259,9 @@ pub fn fetch_item_raw(client: &Client, item_id: &str) -> Result<CachedBody, Stri
     let url = ITEM_JSON_URL.replace("{id}", item_id);
     let mut headers = crate::session::default_headers();
     headers.insert(reqwest::header::ACCEPT, "application/json".parse().unwrap());
-    let cache = cache::shared();
     let scope = cache::scope_of(crate::session::session_cookie().as_deref());
-    crate::http::get_cached(
-        client,
-        &url,
-        headers,
-        cache.as_deref(),
-        scope,
-        cache::TTL_ITEM,
-    )
-    .map_err(|e| format!("fetch_item {item_id}: {e}"))
+    crate::http::get_cached_via_daemon(client, &url, headers, scope, cache::TTL_ITEM)
+        .map_err(|e| format!("fetch_item {item_id}: {e}"))
 }
 
 /// 免费可下载文件列表：[(url, filename)]。

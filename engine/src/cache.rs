@@ -132,21 +132,34 @@ pub fn scope_of(cookie: Option<&str>) -> Scope {
     Scope::LoggedIn(u64::from_be_bytes(buf))
 }
 
+/// 默认 HTTP 缓存 redb 页缓存上限（128 MiB，常驻 daemon 显式限内存，避免 redb 默认 1 GiB）。
+pub const DAEMON_HTTP_CACHE_BYTES: usize = 128 * 1024 * 1024;
+
 impl Cache {
-    /// 打开或创建缓存库。失败返回 None，调用方据此退化为无缓存。
+    /// 打开或创建缓存库（仅 daemon 与测试调用；客户端走 daemon IPC，不再直开）。
     pub fn open(path: &Path) -> Option<Self> {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let db = match Database::create(path) {
-            Ok(db) => db,
+        let open_once = |p: &Path| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Database::builder()
+                    .set_cache_size(DAEMON_HTTP_CACHE_BYTES)
+                    .create(p)
+            }))
+        };
+        let db = match open_once(path) {
+            Ok(Ok(db)) => db,
             // 只有**确证损坏**才重建：Windows 上被另一进程持锁时删除会失败，
             // 直接 remove 会把「暂时打不开」误判成「文件坏了」。
-            Err(redb::DatabaseError::DatabaseAlreadyOpen) => return None,
-            Err(_) => {
+            Ok(Err(redb::DatabaseError::DatabaseAlreadyOpen)) => return None,
+            Ok(Err(_)) | Err(_) => {
                 let backup = path.with_extension("corrupt");
                 let _ = std::fs::rename(path, &backup);
-                Database::create(path).ok()?
+                match open_once(path) {
+                    Ok(Ok(db)) => db,
+                    _ => return None,
+                }
             }
         };
         Some(Self { db })
