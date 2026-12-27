@@ -4,11 +4,12 @@
  */
 
 import { create } from 'zustand';
-import type { AppIconId, ThemeName } from '../theme/themes';
-import { DEFAULT_APP_ICON, DEFAULT_MODE_PER_THEME, DEFAULT_THEME, THEMES, isAppIconId } from '../theme/themes';
+import type { AppIconId, ModePref, ThemeName } from '../theme/themes';
+import {
+  DEFAULT_APP_ICON, DEFAULT_MODE_PER_THEME, DEFAULT_THEME, THEME_ORDER, THEMES, isAppIconId,
+} from '../theme/themes';
 
-/** 明暗偏好：light / dark / system（跟随系统）。 */
-export type ModePref = 'light' | 'dark' | 'system';
+export type { ModePref };
 /** 实际渲染的明暗（system 已解析）。 */
 export type ResolvedMode = 'light' | 'dark';
 
@@ -43,8 +44,6 @@ interface ThemeState {
 export function resolveMode(mode: ModePref, systemTheme: ResolvedMode): ResolvedMode {
   return mode === 'system' ? systemTheme : mode;
 }
-
-const THEME_ORDER: ThemeName[] = ['zhuyin', 'liujin', 'guwen'];
 
 /**
  * 动画速度固定档位（非线性：低速密、高速疏——人对低速差异敏感，高速感知钝化）。
