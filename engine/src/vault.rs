@@ -1780,30 +1780,39 @@ impl VaultDb {
         })
     }
 
-    fn existing_item_ids(&self, root_key: &str) -> Result<HashSet<String>, String> {
+    fn existing_item_fingerprints(
+        &self,
+        root_key: &str,
+    ) -> Result<std::collections::HashMap<String, (u64, bool)>, String> {
         let txn = self
             .db
             .begin_read()
             .map_err(|e| format!("vault 开启读事务失败: {e}"))?;
         let table = match txn.open_table(ITEMS_TABLE) {
             Ok(t) => t,
-            Err(TableError::TableDoesNotExist(_)) => return Ok(HashSet::new()),
+            Err(TableError::TableDoesNotExist(_)) => return Ok(std::collections::HashMap::new()),
             Err(e) => return Err(format!("打开 items 表失败: {e}")),
         };
         let (start, end) = root_key_range(root_key);
         let range = table
             .range(start.as_str()..end.as_str())
-            .map_err(|e| format!("扫描已有商品 id 失败: {e}"))?;
-        let mut ids = HashSet::new();
+            .map_err(|e| format!("扫描已有商品指纹失败: {e}"))?;
+        let mut out = std::collections::HashMap::new();
         for entry in range {
-            let (k_guard, _) = entry.map_err(|e| format!("遍历 items 失败: {e}"))?;
+            let (k_guard, v_guard) = entry.map_err(|e| format!("遍历 items 失败: {e}"))?;
             if let Some((rk, id)) = split_item_key(k_guard.value())
                 && rk == root_key
             {
-                ids.insert(id.to_string());
+                let (mtime, dirty) = serde_json::from_slice::<ItemMeta>(v_guard.value())
+                    .map(|m| {
+                        let dirty = m.archive_exts.iter().any(|e| e == "part");
+                        (m.modified_at, dirty)
+                    })
+                    .unwrap_or((0, true));
+                out.insert(id.to_string(), (mtime, dirty));
             }
         }
-        Ok(ids)
+        Ok(out)
     }
 }
 
@@ -1824,10 +1833,10 @@ pub fn migrate_root_batch(
     }
     let scanned_total = all_entries.len();
 
-    let existing_ids = if force_rescan {
-        HashSet::new()
+    let existing = if force_rescan {
+        std::collections::HashMap::new()
     } else {
-        db.existing_item_ids(&root_key)?
+        db.existing_item_fingerprints(&root_key)?
     };
 
     let candidates: Vec<(PathBuf, crate::audit::CachedItem)> = if force_rescan {
@@ -1835,7 +1844,19 @@ pub fn migrate_root_batch(
     } else {
         all_entries
             .into_iter()
-            .filter(|(_, it)| !existing_ids.contains(&it.id))
+            .filter(|(cat_path, it)| {
+                let Some(&(stored_mtime, dirty)) = existing.get(&it.id) else {
+                    return true;
+                };
+                if dirty {
+                    return true;
+                }
+                let cur_mtime = std::fs::metadata(cat_path.join(&it.dir))
+                    .ok()
+                    .and_then(|m| metadata_mtime_secs(&m))
+                    .unwrap_or(0);
+                cur_mtime > stored_mtime
+            })
             .collect()
     };
 

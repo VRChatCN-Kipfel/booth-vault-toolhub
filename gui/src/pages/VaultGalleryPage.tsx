@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import styled from 'styled-components';
 import { GalleryTopbar } from '../components/GalleryTopbar';
 import { GalleryGrid } from '../components/GalleryGrid';
@@ -39,12 +39,21 @@ const Shell = styled.div`
 `;
 
 const CenterColumn = styled.div`
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+`;
+
+const TopbarFloat = styled.div`
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: var(--bvt-z-topbar, 20);
 `;
 
 export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryPageProps) {
@@ -68,6 +77,22 @@ export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryP
   const lastLoadedKeyRef = useRef<string | null>(null);
   const prevQueryRef = useRef<string>(query);
   const seenFinishedRef = useRef<Set<string> | null>(null);
+  const topbarWrapRef = useRef<HTMLDivElement>(null);
+  const [topbarHeight, setTopbarHeight] = useState(112);
+
+  useEffect(() => {
+    const el = topbarWrapRef.current;
+    if (!el) return;
+    const update = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0) setTopbarHeight(h);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   if (seenFinishedRef.current === null) {
     const initial = new Set<string>();
@@ -83,8 +108,11 @@ export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryP
     const state = useVaultStore.getState();
     lastLoadedKeyRef.current = `${effectiveBase ?? ''}\0${state.sortOrder}\0${state.query}`;
     prevQueryRef.current = state.query;
-    void loadItems(effectiveBase);
-    void triggerIncrementalMigration(effectiveBase);
+    void loadItems(effectiveBase).then(() => {
+      const current = useVaultStore.getState().items;
+      const hasStaleHalfDownload = current.some((it) => it.meta.archive_exts.includes('part'));
+      void triggerIncrementalMigration(effectiveBase, { forceRescan: hasStaleHalfDownload });
+    });
   }, [effectiveBase, loadItems, triggerIncrementalMigration]);
 
   useEffect(() => {
@@ -119,9 +147,9 @@ export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryP
       }
     }
     if (hasNewFinished) {
-      void loadItems(effectiveBase, { silent: true });
+      void triggerIncrementalMigration(effectiveBase, { forceRescan: true });
     }
-  }, [tasks, effectiveBase, loadItems]);
+  }, [tasks, effectiveBase, triggerIncrementalMigration]);
 
   const filteredCount = useMemo(
     () => filterVaultItems(items, { categoryFilter, hideAdult, quickFilter }).length,
@@ -138,9 +166,13 @@ export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryP
     else goTo('settings');
   }, [onOpenSettings, goTo]);
 
+  const handleRefresh = useCallback(() => {
+    void triggerIncrementalMigration(effectiveBase, { forceRescan: true });
+  }, [effectiveBase, triggerIncrementalMigration]);
+
   const handleRetry = useCallback(() => {
     void loadItems(effectiveBase);
-    void triggerIncrementalMigration(effectiveBase);
+    void triggerIncrementalMigration(effectiveBase, { forceRescan: true });
   }, [effectiveBase, loadItems, triggerIncrementalMigration]);
 
   const handleItemDoubleClick = useCallback(
@@ -154,9 +186,17 @@ export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryP
   return (
     <Shell>
       <CenterColumn>
-        <GalleryTopbar onOpenIntake={handleOpenIntake} filteredCount={filteredCount} />
+        <TopbarFloat ref={topbarWrapRef}>
+          <GalleryTopbar
+            base={effectiveBase}
+            onOpenIntake={handleOpenIntake}
+            onRefresh={handleRefresh}
+            filteredCount={filteredCount}
+          />
+        </TopbarFloat>
         <GalleryGrid
           base={effectiveBase}
+          topInset={topbarHeight}
           onRetry={handleRetry}
           onItemDoubleClick={handleItemDoubleClick}
           onOpenIntake={handleOpenIntake}

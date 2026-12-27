@@ -198,17 +198,18 @@ const BodyScroll = styled.div`
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--bvt-s4);
+  padding: var(--bvt-s3);
   display: flex;
   flex-direction: column;
-  gap: var(--bvt-s4);
+  gap: var(--bvt-s3);
   animation: ${fadeIn} calc(140ms / var(--bvt-anim)) var(--bvt-ease-out);
 `;
 
 const DetailCoverWrap = styled.div`
   position: relative;
-  width: 100%;
-  aspect-ratio: 1 / 1;
+  width: 210px;
+  height: 210px;
+  align-self: center;
   border-radius: var(--bvt-radius-card);
   border: 1px solid var(--bvt-border);
   background: var(--bvt-surface2);
@@ -769,7 +770,7 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                   <DetailCoverWrap>
                     {activeItem.meta.has_cover && !coverFailed ? (
                       <img
-                        src={coverUrl(activeItem.meta.item_id)}
+                        src={coverUrl(activeItem.meta.item_id, activeItem.meta.modified_at)}
                         alt={activeItem.meta.title || activeItem.meta.item_id}
                         onError={() => setCoverFailed(true)}
                       />

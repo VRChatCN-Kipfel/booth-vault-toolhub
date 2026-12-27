@@ -280,7 +280,10 @@ interface VaultState {
   migration: MigrationProgress;
 
   loadItems: (base: string | null, opts?: LoadItemsOptions) => Promise<void>;
-  triggerIncrementalMigration: (base: string | null) => Promise<void>;
+  triggerIncrementalMigration: (
+    base: string | null,
+    opts?: { forceRescan?: boolean },
+  ) => Promise<void>;
   setQuery: (query: string) => void;
   setSortOrder: (sortOrder: SortOrder) => void;
   setViewMode: (viewMode: VaultViewMode) => void;
@@ -362,8 +365,9 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   },
 
   // Incremental migration in batches of 80 avoids holding daemon write lock across large vaults (§9.3 G).
-  triggerIncrementalMigration: async (base) => {
+  triggerIncrementalMigration: async (base, opts) => {
     if (get().migration.running) return;
+    const forceRescan = opts?.forceRescan ?? false;
     set({
       migration: {
         running: true,
@@ -381,8 +385,8 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       while (true) {
         const report = await invoke<MigrationBatchReport>('vault_migrate_batch', {
           base: base || null,
-          maxItems: MIGRATION_BATCH_SIZE,
-          forceRescan: false,
+          maxItems: forceRescan ? 0 : MIGRATION_BATCH_SIZE,
+          forceRescan,
         });
 
         totalMigrated += report.migrated;
@@ -394,17 +398,17 @@ export const useVaultStore = create<VaultState>((set, get) => ({
           }
         }
 
-        const done = report.remaining <= 0 || report.migrated === 0;
+        const done = forceRescan || report.remaining <= 0 || report.migrated === 0;
         set({
           migration: {
             running: !done,
             migrated: totalMigrated,
-            remaining: report.remaining,
+            remaining: forceRescan ? 0 : report.remaining,
             failures: [...allFailures],
           },
         });
 
-        if (report.migrated > 0) {
+        if (report.migrated > 0 || forceRescan) {
           void get().loadItems(base, { silent: true });
         }
 

@@ -36,6 +36,7 @@ import {
 
 export interface GalleryGridProps {
   base?: string | null;
+  topInset?: number;
   onRetry?: () => void;
   onItemDoubleClick?: (item: EffectiveItem) => void;
   onOpenIntake?: () => void;
@@ -104,12 +105,12 @@ const InfoStrip = styled.div`
   font-variant-numeric: tabular-nums;
 `;
 
-const ScrollViewport = styled.div`
+const ScrollViewport = styled.div<{ $topInset: number }>`
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: var(--bvt-s4) ${GRID_PAD_X}px var(--bvt-s6);
+  padding: calc(${({ $topInset }) => $topInset}px + var(--bvt-s4)) ${GRID_PAD_X}px var(--bvt-s6);
   outline: none;
 `;
 
@@ -482,7 +483,11 @@ const CoverCard = memo(function CoverCard({
   const [failed, setFailed] = useState(false);
 
   const itemId = item.meta.item_id;
-  const src = useMemo(() => (item.meta.has_cover ? coverUrl(itemId) : ''), [item.meta.has_cover, itemId]);
+  const coverVer = item.meta.modified_at;
+  const src = useMemo(
+    () => (item.meta.has_cover ? coverUrl(itemId, coverVer) : ''),
+    [item.meta.has_cover, itemId, coverVer],
+  );
 
   useEffect(() => {
     setFailed(false);
@@ -585,6 +590,7 @@ const CoverCard = memo(function CoverCard({
 
 export function GalleryGrid({
   base,
+  topInset = 0,
   onRetry,
   onItemDoubleClick,
   onOpenIntake,
@@ -971,31 +977,30 @@ export function GalleryGrid({
 
   return (
     <Container>
-      {error && (
-        <ErrorBanner role="alert">
-          <AlertTriangle size={16} aria-hidden />
-          <span className="msg">索引服务异常：{error}</span>
-          <SecondaryButton type="button" onClick={handleRetry}>
-            <RotateCw size={13} />
-            重试
-          </SecondaryButton>
-        </ErrorBanner>
-      )}
+      <ScrollViewport ref={scrollRef} tabIndex={-1} $topInset={topInset}>
+        {error && (
+          <ErrorBanner role="alert" style={{ margin: '0 0 var(--bvt-s3)' }}>
+            <AlertTriangle size={16} aria-hidden />
+            <span className="msg">索引服务异常：{error}</span>
+            <SecondaryButton type="button" onClick={handleRetry}>
+              <RotateCw size={13} />
+              重试
+            </SecondaryButton>
+          </ErrorBanner>
+        )}
 
-      {(migration.running || fallbackFromIndex) && !error && (
-        <InfoStrip>
-          {migration.running ? (
-            <span>
-              正在增量同步本地索引：已迁移 {migration.migrated} 项
-              {migration.remaining > 0 ? `，剩余 ${migration.remaining} 项…` : '…'}
-            </span>
-          ) : (
-            <span>当前正展示兼容索引，主索引完成同步后将自动切换。</span>
-          )}
-        </InfoStrip>
-      )}
-
-      <ScrollViewport ref={scrollRef} tabIndex={-1}>
+        {(migration.running || fallbackFromIndex) && !error && (
+          <InfoStrip style={{ margin: '0 0 var(--bvt-s3)' }}>
+            {migration.running ? (
+              <span>
+                正在增量同步本地索引：已迁移 {migration.migrated} 项
+                {migration.remaining > 0 ? `，剩余 ${migration.remaining} 项…` : '…'}
+              </span>
+            ) : (
+              <span>当前正展示兼容索引，主索引完成同步后将自动切换。</span>
+            )}
+          </InfoStrip>
+        )}
         {loading && items.length === 0 ? (
           <SkeletonGrid $cols={viewMode === 'list' ? 1 : cols}>
             {Array.from({ length: Math.min(18, Math.max(6, cols * 2)) }).map((_, i) => (

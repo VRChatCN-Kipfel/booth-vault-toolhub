@@ -9,8 +9,9 @@ function coverOrigin(): string {
     : `${COVER_SCHEME}://localhost`;
 }
 
-export function coverUrl(itemId: string): string {
-  return `${coverOrigin()}/${encodeURIComponent(itemId)}`;
+export function coverUrl(itemId: string, version?: number): string {
+  const base = `${coverOrigin()}/${encodeURIComponent(itemId)}`;
+  return version && version > 0 ? `${base}?v=${version}` : base;
 }
 
 export function previewImageUrl(relKey: string): string {
