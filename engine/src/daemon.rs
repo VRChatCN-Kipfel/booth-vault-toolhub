@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, mpsc};
@@ -2204,6 +2205,7 @@ fn resolve_daemon_bin(override_bin: Option<&Path>) -> Result<PathBuf, String> {
     ))
 }
 
+#[cfg(unix)]
 fn build_spawn_command(bin: &Path, paths: &DaemonPaths) -> Command {
     let mut cmd = Command::new(bin);
     cmd.arg("vault-daemon")
@@ -2219,30 +2221,171 @@ fn build_spawn_command(bin: &Path, paths: &DaemonPaths) -> Command {
     cmd
 }
 
+#[cfg(windows)]
+mod win_spawn {
+    use std::ffi::{OsStr, OsString, c_void};
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+
+    #[repr(C)]
+    struct StartupInfoW {
+        cb: u32,
+        lp_reserved: *mut u16,
+        lp_desktop: *mut u16,
+        lp_title: *mut u16,
+        dw_x: u32,
+        dw_y: u32,
+        dw_x_size: u32,
+        dw_y_size: u32,
+        dw_x_count_chars: u32,
+        dw_y_count_chars: u32,
+        dw_fill_attribute: u32,
+        dw_flags: u32,
+        w_show_window: u16,
+        cb_reserved2: u16,
+        lp_reserved2: *mut u8,
+        h_std_input: *mut c_void,
+        h_std_output: *mut c_void,
+        h_std_error: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct ProcessInformation {
+        h_process: *mut c_void,
+        h_thread: *mut c_void,
+        dw_process_id: u32,
+        dw_thread_id: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateProcessW(
+            lp_application_name: *const u16,
+            lp_command_line: *mut u16,
+            lp_process_attributes: *const c_void,
+            lp_thread_attributes: *const c_void,
+            b_inherit_handles: i32,
+            dw_creation_flags: u32,
+            lp_environment: *const c_void,
+            lp_current_directory: *const u16,
+            lp_startup_info: *const StartupInfoW,
+            lp_process_information: *mut ProcessInformation,
+        ) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    fn to_wide_nul(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    fn build_env_block(overrides: &[(&str, &OsStr)]) -> Vec<u16> {
+        let mut vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        for (k, v) in overrides {
+            vars.retain(|(ek, _)| !ek.to_string_lossy().eq_ignore_ascii_case(k));
+            vars.push((OsString::from(k), v.to_os_string()));
+        }
+        vars.sort_by(|a, b| {
+            a.0.to_string_lossy()
+                .to_ascii_uppercase()
+                .cmp(&b.0.to_string_lossy().to_ascii_uppercase())
+        });
+        let mut block = Vec::new();
+        for (k, v) in vars {
+            block.extend(k.encode_wide());
+            block.push(b'=' as u16);
+            block.extend(v.encode_wide());
+            block.push(0);
+        }
+        block.push(0);
+        block
+    }
+
+    fn spawn_once(
+        app: &[u16],
+        cmdline_base: &[u16],
+        env_block: &[u16],
+        flags: u32,
+    ) -> io::Result<()> {
+        let mut cmdline = cmdline_base.to_vec();
+        // SAFETY: StartupInfoW / ProcessInformation are plain Win32 POD structs.
+        let mut si: StartupInfoW = unsafe { std::mem::zeroed() };
+        si.cb = std::mem::size_of::<StartupInfoW>() as u32;
+        let mut pi: ProcessInformation = unsafe { std::mem::zeroed() };
+        // `bInheritHandles = FALSE` 防止常驻 daemon 继承父进程 stdout/stderr 管道写端，
+        // 否则用 `Command::output()` / `subprocess` 捕获输出的 CLI/MCP 调用方会永远阻塞等 EOF。
+        let ok = unsafe {
+            CreateProcessW(
+                app.as_ptr(),
+                cmdline.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                flags,
+                env_block.as_ptr().cast(),
+                std::ptr::null(),
+                &si,
+                &mut pi,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        unsafe {
+            if !pi.h_thread.is_null() {
+                CloseHandle(pi.h_thread);
+            }
+            if !pi.h_process.is_null() {
+                CloseHandle(pi.h_process);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn spawn(bin: &Path, overrides: &[(&str, &OsStr)]) -> Result<(), String> {
+        let app = to_wide_nul(bin.as_os_str());
+        let mut cmd_os = OsString::from("\"");
+        cmd_os.push(bin.as_os_str());
+        cmd_os.push("\" vault-daemon");
+        let cmdline = to_wide_nul(&cmd_os);
+        let env_block = build_env_block(overrides);
+
+        let base_flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT;
+        match spawn_once(
+            &app,
+            &cmdline,
+            &env_block,
+            base_flags | CREATE_BREAKAWAY_FROM_JOB,
+        ) {
+            Ok(()) => Ok(()),
+            Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
+                spawn_once(&app, &cmdline, &env_block, base_flags)
+                    .map_err(|e2| format!("拉起 daemon 失败 ({}): {e2}", bin.display()))
+            }
+            Err(e) => Err(format!("拉起 daemon 失败 ({}): {e}", bin.display())),
+        }
+    }
+}
+
 fn spawn_daemon(paths: &DaemonPaths, spawn_bin: Option<&Path>) -> Result<(), String> {
     let bin = resolve_daemon_bin(spawn_bin)?;
 
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt as _;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-
-        let mut cmd = build_spawn_command(&bin, paths);
-        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
-        match cmd.spawn() {
-            Ok(_) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-                let mut fallback = build_spawn_command(&bin, paths);
-                fallback.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
-                fallback
-                    .spawn()
-                    .map(|_| ())
-                    .map_err(|e2| format!("拉起 daemon 失败 ({}): {e2}", bin.display()))
-            }
-            Err(e) => Err(format!("拉起 daemon 失败 ({}): {e}", bin.display())),
+        let mut overrides: Vec<(&str, &std::ffi::OsStr)> =
+            vec![(ENV_DAEMON_ENDPOINT, paths.endpoint.as_os_str())];
+        if let Some(dir) = paths.vault_db.parent()
+            && !dir.as_os_str().is_empty()
+        {
+            overrides.push((ENV_DAEMON_CONFIG_DIR, dir.as_os_str()));
         }
+        win_spawn::spawn(&bin, &overrides)
     }
 
     #[cfg(unix)]

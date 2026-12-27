@@ -7,13 +7,17 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::str::FromStr;
 
-use crate::{Cli, Command, ShellCmd};
+use crate::{Cli, Command, ShellCmd, VaultCmd, VaultDaemonCmd};
 use engine::config::{AppConfig, default_rate_limit_secs, load_config, resolve_cookie};
 use engine::session::make_session;
 
 /// 运行命令，返回退出码。
 pub fn run(cli: Cli) -> u8 {
+    if matches!(cli.command, Command::VaultDaemon) {
+        return cmd_vault_daemon();
+    }
     let config = load_config();
     // CLI flag 与配置项取或：任一声明即开启取证保留。
     let keep_failed = cli.keep_failed || engine::config::keep_failed_downloads(&config);
@@ -116,6 +120,21 @@ pub fn run(cli: Cli) -> u8 {
         Command::Library { base, refresh } => {
             cmd_library(&config, base.as_deref(), refresh, cli.json)
         }
+        Command::Query {
+            expr,
+            base,
+            sort,
+            limit,
+        } => cmd_query(
+            &config,
+            &expr,
+            base.as_deref(),
+            sort.as_deref(),
+            limit,
+            cli.json,
+        ),
+        Command::Vault { command } => cmd_vault(&config, command, cli.json),
+        Command::VaultDaemon => cmd_vault_daemon(),
         Command::Preview { archive, limit } => cmd_preview(&archive, limit, cli.json),
         Command::CookieCheck { cookie } => cmd_cookie_check(&config, cookie.as_deref(), cli.json),
         Command::Cache { command } => cmd_cache(command, cli.json),
@@ -265,62 +284,96 @@ fn cmd_inspect(
     0
 }
 
-/// 缓存运维命令：`stats` / `clear`。
+/// 后台常驻 daemon 入口（严禁向 stdout/stderr 输出任何字节，诊断只写 daemon.log）。
+fn cmd_vault_daemon() -> u8 {
+    let Ok(paths) = engine::daemon::default_paths() else {
+        return 2;
+    };
+    match engine::daemon::run_daemon(paths) {
+        Ok(()) => 0,
+        Err(_) => 2,
+    }
+}
+
+/// 缓存运维命令：`stats` / `clear`（经 vault daemon 执行，客户端绝不直开 redb）。
 ///
 /// 为什么必须有入口：缓存键含登录态作用域，而「补填 Cookie 后同一 URL 仍命中旧
 /// 匿名登录页直到 TTL 过期」是真实故障形态——没有清理入口，用户只能手动删文件。
 fn cmd_cache(command: crate::CacheCmd, json: bool) -> u8 {
-    let Some(path) = engine::config::http_cache_path() else {
-        if json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "command": "cache", "ok": false,
-                    "error": "无法确定缓存路径（用户配置目录不可用）",
-                }))
-                .unwrap()
-            );
-        } else {
-            eprintln!("无法确定缓存路径（用户配置目录不可用）");
+    let mut client = match engine::daemon::DaemonClient::connect_or_spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let msg = if e.contains("daemon 未就绪") {
+                e
+            } else {
+                format!("daemon 未就绪: {e}")
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "command": "cache", "ok": false,
+                        "error": msg,
+                    }))
+                    .unwrap()
+                );
+            } else {
+                eprintln!("{msg}");
+            }
+            return 2;
         }
-        return 2;
-    };
-    let Some(cache) = engine::cache::Cache::open(&path) else {
-        // 打不开不等于空缓存：如实报错，不伪造 entries=0。
-        if json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "command": "cache", "ok": false,
-                    "error": format!("缓存库无法打开（可能被另一进程占用）: {}", path.display()),
-                }))
-                .unwrap()
-            );
-        } else {
-            eprintln!("缓存库无法打开（可能被另一进程占用）: {}", path.display());
-        }
-        return 2;
     };
     match command {
         crate::CacheCmd::Stats => {
-            let entries = cache.count();
+            let (entries, path) = match client.cache_stats() {
+                Ok(v) => v,
+                Err(e) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "command": "cache", "op": "stats", "ok": false,
+                                "error": e,
+                            }))
+                            .unwrap()
+                        );
+                    } else {
+                        eprintln!("{e}");
+                    }
+                    return 2;
+                }
+            };
             if json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "command": "cache", "op": "stats", "ok": true,
-                        "entries": entries, "path": path.display().to_string(),
+                        "entries": entries, "path": path,
                     }))
                     .unwrap()
                 );
             } else {
-                println!("缓存条目 {entries} 条（{}）", path.display());
+                println!("缓存条目 {entries} 条（{path}）");
             }
             0
         }
         crate::CacheCmd::Clear => {
-            cache.clear();
-            let entries = cache.count();
+            if let Err(e) = client.cache_clear() {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "command": "cache", "op": "clear", "ok": false,
+                            "error": e,
+                        }))
+                        .unwrap()
+                    );
+                } else {
+                    eprintln!("{e}");
+                }
+                return 2;
+            }
+            let entries = client.cache_stats().map(|(n, _)| n).unwrap_or(0);
             if json {
                 println!(
                     "{}",
@@ -1641,6 +1694,7 @@ fn cmd_version_audit(
         |_| true,
     );
     let mut fixed = 0usize;
+    let mut backfilled_by_id: HashMap<String, usize> = HashMap::new();
     let mut failures: Vec<String> = Vec::new();
     if fix {
         let has_cookie = cookie.as_deref().is_some_and(|c| !c.trim().is_empty());
@@ -1661,9 +1715,32 @@ fn cmd_version_audit(
                 );
                 if n > 0 {
                     fixed += n;
+                    *backfilled_by_id.entry(r.id.clone()).or_insert(0) += n;
                 }
                 failures.extend(errs.into_iter().map(|e| format!("{}: {e}", r.id)));
             }
+        }
+    }
+    if !rows.is_empty() {
+        let checked_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let updates: Vec<engine::daemon::VersionStatusUpdate> = rows
+            .iter()
+            .map(|r| {
+                let filled = backfilled_by_id.get(&r.id).copied().unwrap_or(0);
+                engine::daemon::VersionStatusUpdate {
+                    item_id: r.id.clone(),
+                    remote_version: (!r.official_tag.trim().is_empty())
+                        .then(|| r.official_tag.clone()),
+                    missing_free_count: r.missing.saturating_sub(filled),
+                    checked_at,
+                }
+            })
+            .collect();
+        if let Ok(mut daemon) = engine::daemon::DaemonClient::connect_or_spawn() {
+            let _ = daemon.vault_update_version_status(&base, updates);
         }
     }
     let items: Vec<serde_json::Value> = rows
@@ -1749,9 +1826,15 @@ fn cmd_library(config: &AppConfig, base: Option<&Path>, refresh: bool, json: boo
         }
         return fail(json, &format!("FATAL: {} 不存在", base.display()));
     }
-    // 走持久化索引：稳态下只 stat 各分类目录，不再逐商品扫一遍。
-    let cache = engine::config::library_cache_path();
-    let items = engine::audit::list_library_cached(&base, cache.as_deref(), refresh);
+    // 经 vault daemon 独占读写 library-index.json，客户端不再自行落盘。
+    let mut client = match engine::daemon::DaemonClient::connect_or_spawn() {
+        Ok(c) => c,
+        Err(e) => return fail(json, &e),
+    };
+    let items = match client.list_library_cached(&base, refresh) {
+        Ok(items) => items,
+        Err(e) => return fail(json, &e),
+    };
     if json {
         let rows: Vec<serde_json::Value> = items
             .iter()
@@ -1786,6 +1869,493 @@ fn cmd_library(config: &AppConfig, base: Option<&Path>, refresh: bool, json: boo
         }
     }
     0
+}
+
+pub(crate) fn effective_item_to_json(
+    base: &Path,
+    item: &engine::vault::EffectiveItem,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": item.meta.item_id,
+        "title": item.meta.title,
+        "shop": item.meta.shop_name,
+        "category": item.effective_category(),
+        "sub_category": item.effective_sub_category(),
+        "category_dir": item.meta.category_dir,
+        "is_adult": item.effective_is_adult(),
+        "tags": item.effective_tags(),
+        "path": item.abs_path(base).display().to_string(),
+        "dir_rel": item.meta.dir_rel,
+        "size_bytes": item.meta.size_bytes,
+        "archive_exts": item.meta.archive_exts,
+        "has_cover": item.meta.has_cover,
+        "added_at": item.meta.added_at,
+        "modified_at": item.meta.modified_at,
+        "published_at": item.meta.published_at,
+        "missing_three_piece": item.meta.missing_three_piece,
+        "unindexed": item.meta.meta_fetched_at.is_none(),
+        "outdated": item.is_outdated(),
+        "local_version": item.meta.local_version,
+        "remote_version": item.meta.remote_version,
+        "missing_free_count": item.meta.missing_free_count,
+        "description_excerpt": item.meta.description_excerpt,
+        "note": item.overrides.as_ref().and_then(|o| o.note.clone()),
+    })
+}
+
+fn cmd_query(
+    config: &AppConfig,
+    expr: &str,
+    base: Option<&Path>,
+    sort: Option<&str>,
+    limit: Option<usize>,
+    json: bool,
+) -> u8 {
+    if let Err(err) = engine::query::parse_query(expr) {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "command": "query",
+                    "ok": false,
+                    "query": expr,
+                    "error": err.to_string(),
+                    "offset": err.offset,
+                    "expected": err.expected,
+                }))
+                .unwrap()
+            );
+        } else {
+            eprintln!("error: 查询语法错误: {err}");
+        }
+        return 2;
+    }
+
+    let sort_order = match sort {
+        Some(raw) if !raw.trim().is_empty() => match engine::vault::SortOrder::from_str(raw) {
+            Ok(order) => order,
+            Err(e) => return fail(json, &e),
+        },
+        _ => engine::vault::SortOrder::AddedDesc,
+    };
+
+    let resolved = match download_root(config, base) {
+        Some(r) => r,
+        None => return fail(json, "未指定归档根目录：用 --base 或配置文件 download_root"),
+    };
+    let base = resolved.path;
+    if !base.is_dir() {
+        if resolved.source == engine::config::RootSource::Default {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "command": "query",
+                        "query": expr,
+                        "sort": sort_order,
+                        "total": 0,
+                        "items": [],
+                    }))
+                    .unwrap()
+                );
+            } else {
+                println!("匹配 0 件");
+            }
+            return 0;
+        }
+        return fail(json, &format!("FATAL: {} 不存在", base.display()));
+    }
+
+    let mut client = match engine::daemon::DaemonClient::connect_or_spawn() {
+        Ok(c) => c,
+        Err(e) => return fail(json, &e),
+    };
+    let (mut items, _fallback) = match client.vault_list_items(&base, Some(expr), sort_order) {
+        Ok(res) => res,
+        Err(e) => return fail(json, &e),
+    };
+    let total = items.len();
+    if let Some(n) = limit
+        && n > 0
+    {
+        items.truncate(n);
+    }
+
+    if json {
+        let rows: Vec<serde_json::Value> = items
+            .iter()
+            .map(|it| effective_item_to_json(&base, it))
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "command": "query",
+                "query": expr,
+                "sort": sort_order,
+                "total": total,
+                "items": rows,
+            }))
+            .unwrap()
+        );
+    } else if total == 0 {
+        println!("匹配 0 件");
+    } else {
+        if items.len() < total {
+            println!("匹配 {total} 件，显示前 {} 件", items.len());
+        } else {
+            println!("匹配 {total} 件");
+        }
+        for it in &items {
+            let shop = if it.meta.shop_name.is_empty() {
+                "-"
+            } else {
+                &it.meta.shop_name
+            };
+            println!(
+                "  {}  [{}]  {}  ({})  {}",
+                it.meta.item_id,
+                it.effective_category(),
+                it.meta.title,
+                shop,
+                it.abs_path(&base).display()
+            );
+        }
+    }
+    0
+}
+
+fn cmd_vault(config: &AppConfig, command: VaultCmd, json: bool) -> u8 {
+    match command {
+        VaultCmd::Status => {
+            let mut client = match engine::daemon::DaemonClient::connect_or_spawn() {
+                Ok(c) => c,
+                Err(e) => return fail(json, &e),
+            };
+            let stats = match client.vault_stats() {
+                Ok(s) => s,
+                Err(e) => return fail(json, &e),
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "command": "vault",
+                        "op": "status",
+                        "ok": true,
+                        "item_count": stats.item_count,
+                        "override_count": stats.override_count,
+                        "list_count": stats.list_count,
+                        "unindexed_count": stats.unindexed_count,
+                        "db_bytes": stats.db_bytes,
+                    }))
+                    .unwrap()
+                );
+            } else {
+                println!(
+                    "vault 统计: {} 件商品（待补齐 {}）/ {} 条覆写 / {} 个合集 / {} 字节",
+                    stats.item_count,
+                    stats.unindexed_count,
+                    stats.override_count,
+                    stats.list_count,
+                    stats.db_bytes
+                );
+            }
+            0
+        }
+        VaultCmd::Migrate { base, limit, force } => {
+            let resolved = match download_root(config, base.as_deref()) {
+                Some(r) => r,
+                None => {
+                    return fail(json, "未指定归档根目录：用 --base 或配置文件 download_root");
+                }
+            };
+            let base = resolved.path;
+            if !base.is_dir() {
+                if resolved.source == engine::config::RootSource::Default {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "command": "vault",
+                                "op": "migrate",
+                                "ok": true,
+                                "scanned_total": 0,
+                                "migrated": 0,
+                                "remaining": 0,
+                                "failures": [],
+                            }))
+                            .unwrap()
+                        );
+                    } else {
+                        println!("扫描 0 件，迁移 0 件，剩余 0 件，失败 0 件");
+                    }
+                    return 0;
+                }
+                return fail(json, &format!("FATAL: {} 不存在", base.display()));
+            }
+            let mut client = match engine::daemon::DaemonClient::connect_or_spawn() {
+                Ok(c) => c,
+                Err(e) => return fail(json, &e),
+            };
+            let report = match client.vault_migrate_batch(&base, limit, force) {
+                Ok(r) => r,
+                Err(e) => return fail(json, &e),
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "command": "vault",
+                        "op": "migrate",
+                        "ok": report.failures.is_empty(),
+                        "scanned_total": report.scanned_total,
+                        "migrated": report.migrated,
+                        "remaining": report.remaining,
+                        "failures": report.failures,
+                    }))
+                    .unwrap()
+                );
+            } else {
+                println!(
+                    "扫描 {} 件，迁移 {} 件，剩余 {} 件，失败 {} 件",
+                    report.scanned_total,
+                    report.migrated,
+                    report.remaining,
+                    report.failures.len()
+                );
+                for f in &report.failures {
+                    println!("  ! {} ({}): {}", f.item_id, f.dir_rel, f.error);
+                }
+            }
+            if report.failures.is_empty() { 0 } else { 1 }
+        }
+        VaultCmd::Compact => {
+            let mut client = match engine::daemon::DaemonClient::connect_or_spawn() {
+                Ok(c) => c,
+                Err(e) => return fail(json, &e),
+            };
+            let compacted = match client.vault_compact() {
+                Ok(c) => c,
+                Err(e) => return fail(json, &e),
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "command": "vault",
+                        "op": "compact",
+                        "ok": true,
+                        "compacted": compacted,
+                    }))
+                    .unwrap()
+                );
+            } else if compacted {
+                println!("vault 压缩完成");
+            } else {
+                println!("vault 无需压缩");
+            }
+            0
+        }
+        VaultCmd::Check => {
+            let mut client = match engine::daemon::DaemonClient::connect_or_spawn() {
+                Ok(c) => c,
+                Err(e) => return fail(json, &e),
+            };
+            let (ok, detail) = match client.vault_check() {
+                Ok(v) => v,
+                Err(e) => return fail(json, &e),
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "command": "vault",
+                        "op": "check",
+                        "ok": ok,
+                        "detail": detail,
+                    }))
+                    .unwrap()
+                );
+            } else {
+                println!("{} {}", if ok { "✓" } else { "✗" }, detail);
+            }
+            if ok { 0 } else { 1 }
+        }
+        VaultCmd::Export { out } => {
+            let mut client = match engine::daemon::DaemonClient::connect_or_spawn() {
+                Ok(c) => c,
+                Err(e) => return fail(json, &e),
+            };
+            let data = match client.vault_export() {
+                Ok(v) => v,
+                Err(e) => return fail(json, &e),
+            };
+            let pretty = match serde_json::to_string_pretty(&data) {
+                Ok(s) => s,
+                Err(e) => return fail(json, &format!("序列化备份失败: {e}")),
+            };
+            if let Some(path) = out {
+                if let Some(parent) = path.parent()
+                    && !parent.as_os_str().is_empty()
+                    && let Err(e) = std::fs::create_dir_all(parent)
+                {
+                    return fail(json, &format!("创建导出目录失败: {e}"));
+                }
+                if let Err(e) = std::fs::write(&path, pretty) {
+                    return fail(json, &format!("写入备份文件失败: {e}"));
+                }
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "command": "vault",
+                            "op": "export",
+                            "ok": true,
+                            "path": path.display().to_string(),
+                        }))
+                        .unwrap()
+                    );
+                } else {
+                    println!("已导出备份到 {}", path.display());
+                }
+            } else {
+                println!("{pretty}");
+            }
+            0
+        }
+        VaultCmd::Daemon { command } => cmd_vault_daemon_ctrl(command, json),
+    }
+}
+
+fn cmd_vault_daemon_ctrl(command: VaultDaemonCmd, json: bool) -> u8 {
+    let paths = match engine::daemon::default_paths() {
+        Ok(p) => p,
+        Err(e) => return fail(json, &e),
+    };
+    match command {
+        VaultDaemonCmd::Status => match engine::daemon::DaemonClient::connect_existing(&paths) {
+            Ok(mut client) => match client.status() {
+                Ok(status) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "command": "vault",
+                                "op": "daemon_status",
+                                "running": true,
+                                "pid": status.pid,
+                                "protocol_version": status.protocol_version,
+                                "version": status.version,
+                                "exe_build_id": status.exe_build_id,
+                                "endpoint": status.endpoint,
+                                "vault_ready": status.vault_ready,
+                                "cache_ready": status.cache_ready,
+                                "vault_error": status.vault_error,
+                                "cache_error": status.cache_error,
+                                "write_queue_len": status.write_queue_len,
+                                "write_queue_cap": status.write_queue_cap,
+                                "active_jobs": status.active_jobs,
+                                "uptime_secs": status.uptime_secs,
+                            }))
+                            .unwrap()
+                        );
+                    } else {
+                        println!(
+                            "vault daemon 运行中 (pid={}, version={}, uptime={}s)",
+                            status.pid, status.version, status.uptime_secs
+                        );
+                        println!("  端点: {}", status.endpoint);
+                        println!(
+                            "  vault.redb: {}",
+                            if status.vault_ready {
+                                "就绪".to_string()
+                            } else {
+                                format!(
+                                    "异常（{}）",
+                                    status.vault_error.as_deref().unwrap_or("未知")
+                                )
+                            }
+                        );
+                        println!(
+                            "  http-cache.redb: {}",
+                            if status.cache_ready {
+                                "就绪".to_string()
+                            } else {
+                                format!(
+                                    "异常（{}）",
+                                    status.cache_error.as_deref().unwrap_or("未知")
+                                )
+                            }
+                        );
+                        println!(
+                            "  写队列: {}/{} | 活跃任务: {}",
+                            status.write_queue_len, status.write_queue_cap, status.active_jobs
+                        );
+                    }
+                    0
+                }
+                Err(e) => fail(json, &e),
+            },
+            Err(_) => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "command": "vault",
+                            "op": "daemon_status",
+                            "running": false,
+                            "endpoint": paths.endpoint.display().to_string(),
+                        }))
+                        .unwrap()
+                    );
+                } else {
+                    println!("vault daemon 未运行（端点 {}）", paths.endpoint.display());
+                }
+                0
+            }
+        },
+        VaultDaemonCmd::Stop => match engine::daemon::DaemonClient::connect_existing(&paths) {
+            Ok(mut client) => match client.stop() {
+                Ok(()) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "command": "vault",
+                                "op": "daemon_stop",
+                                "ok": true,
+                                "stopped": true,
+                                "was_running": true,
+                            }))
+                            .unwrap()
+                        );
+                    } else {
+                        println!("vault daemon 已停止");
+                    }
+                    0
+                }
+                Err(e) => fail(json, &e),
+            },
+            Err(_) => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "command": "vault",
+                            "op": "daemon_stop",
+                            "ok": true,
+                            "stopped": true,
+                            "was_running": false,
+                        }))
+                        .unwrap()
+                    );
+                } else {
+                    println!("vault daemon 未在运行");
+                }
+                0
+            }
+        },
+    }
 }
 
 /// cookie-check：检测 Cookie 是否真的能登入 BOOTH（单次探针，不触发下载）。
