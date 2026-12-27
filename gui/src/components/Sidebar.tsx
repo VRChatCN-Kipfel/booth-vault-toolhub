@@ -1,25 +1,33 @@
-/**
- * 侧栏：印记 + 导航 + 主题开关。
- *
- * 当前项用一道朱记竖线加淡底标记，不用整块反色。
- * 窄窗（<860px）收成图标栏，保证小屏和分屏下仍可用。
- */
-
-import styled from 'styled-components';
-import type { LucideIcon } from 'lucide-react';
+import { useMemo } from 'react';
+import styled, { css } from 'styled-components';
+import {
+  Bell,
+  Clock,
+  Folder,
+  LayoutGrid,
+  PanelLeftClose,
+  PanelLeftOpen,
+  type LucideIcon,
+} from 'lucide-react';
 import { useThemeStore, resolveMode } from '../store/themeStore';
+import { detectPlatform } from '../lib/platform';
+import {
+  effectiveCategory,
+  isItemOutdated,
+  useVaultStore,
+} from '../store/vaultStore';
 import { APP_ICON_SRC, FONTS, motifSidebarSrc, THEME_NAMES, THEMES } from '../theme/themes';
 import { brandMark } from '../theme/chrome';
 import { ModeToggle } from './ModeToggle';
 
 const RAIL = 860;
-const NAV_H = 36;
-const NAV_GAP = 2;
-const NAV_PAD_Y = 8;
-const NAV_PAD_X = 8;
+const WIDE_W = 220;
+const RAIL_W = 56;
+const NAV_H = 34;
+const RECENT_WINDOW_SECS = 30 * 24 * 3600;
 
-const Wrap = styled.aside`
-  width: 200px;
+const Wrap = styled.aside<{ $collapsed: boolean }>`
+  width: ${({ $collapsed }) => ($collapsed ? `${RAIL_W}px` : `${WIDE_W}px`)};
   flex: none;
   position: relative;
   display: flex;
@@ -27,12 +35,12 @@ const Wrap = styled.aside`
   background: var(--bvt-rail-bg);
   border-right: 1px solid var(--bvt-border);
   overflow: hidden;
+  transition: width calc(220ms / var(--bvt-anim)) var(--bvt-ease-in-out);
   @media (max-width: ${RAIL}px) {
-    width: 56px;
+    width: ${RAIL_W}px;
   }
 `;
 
-/** 母题退成纸背底噪，并从上往下渐隐，不与文字争；浓淡由设置页滑条给。 */
 const Motif = styled.div<{ $src: string }>`
   position: absolute;
   inset: 0;
@@ -47,17 +55,30 @@ const Inner = styled.div`
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-height: 0;
 `;
 
-const Brand = styled.div`
+const BrandRow = styled.div<{ $collapsed: boolean }>`
+  flex: none;
   display: flex;
   align-items: center;
-  gap: var(--bvt-s3);
-  padding: var(--bvt-s5) var(--bvt-s4) var(--bvt-s5);
+  justify-content: ${({ $collapsed }) => ($collapsed ? 'center' : 'space-between')};
+  flex-direction: ${({ $collapsed }) => ($collapsed ? 'column' : 'row')};
+  gap: var(--bvt-s2);
+  padding: ${({ $collapsed }) =>
+    $collapsed ? 'var(--bvt-s3) 0 var(--bvt-s2)' : 'var(--bvt-s4) var(--bvt-s3) var(--bvt-s3)'};
   @media (max-width: ${RAIL}px) {
-    padding: var(--bvt-s4) 0;
+    flex-direction: column;
     justify-content: center;
+    padding: var(--bvt-s3) 0;
   }
+`;
+
+const BrandLeft = styled.div`
+  display: flex;
+  align-items: center;
+  gap: var(--bvt-s2);
+  min-width: 0;
 `;
 
 const Seal = styled.img`
@@ -68,8 +89,8 @@ const Seal = styled.img`
   object-fit: cover;
 `;
 
-const BrandText = styled.div`
-  display: flex;
+const BrandText = styled.div<{ $collapsed: boolean }>`
+  display: ${({ $collapsed }) => ($collapsed ? 'none' : 'flex')};
   flex-direction: column;
   min-width: 0;
   .zh {
@@ -79,6 +100,7 @@ const BrandText = styled.div`
     line-height: 1.2;
     letter-spacing: var(--bvt-title-track);
     color: var(--bvt-text);
+    white-space: nowrap;
   }
   .en {
     margin-top: 2px;
@@ -86,6 +108,33 @@ const BrandText = styled.div`
     line-height: 1;
     letter-spacing: 0.18em;
     color: var(--bvt-text3);
+    white-space: nowrap;
+  }
+  @media (max-width: ${RAIL}px) {
+    display: none;
+  }
+`;
+
+const CollapseBtn = styled.button`
+  flex: none;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--bvt-radius);
+  background: transparent;
+  color: var(--bvt-text3);
+  cursor: pointer;
+  transition: background-color 0.15s var(--bvt-ease), color 0.15s var(--bvt-ease);
+  &:hover {
+    background: var(--bvt-hover);
+    color: var(--bvt-text);
+  }
+  svg {
+    width: 15px;
+    height: 15px;
   }
   @media (max-width: ${RAIL}px) {
     display: none;
@@ -94,25 +143,55 @@ const BrandText = styled.div`
 
 const Nav = styled.nav`
   flex: 1;
-  position: relative;
-  padding: ${NAV_PAD_Y}px ${NAV_PAD_X}px;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--bvt-s1) var(--bvt-s2) var(--bvt-s3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--bvt-s3);
 `;
 
-/** 当前项底衬：滑动切换，避免五个按钮各自闪烁。 */
-const NavMark = styled.div<{ $index: number }>`
-  position: absolute;
-  left: ${NAV_PAD_X}px;
-  right: ${NAV_PAD_X}px;
-  top: ${NAV_PAD_Y}px;
-  height: ${NAV_H}px;
-  background: var(--bvt-sel-bg);
-  border-left: var(--bvt-mark-w) solid var(--bvt-accent);
-  border-radius: var(--bvt-radius);
-  transform: translateY(${({ $index }) => $index * (NAV_H + NAV_GAP)}px);
-  transition: transform calc(0.32s / var(--bvt-anim)) var(--bvt-ease);
+const Section = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 `;
 
-const NavKbd = styled.span`
+const CategorySection = styled(Section)<{ $collapsed: boolean }>`
+  display: ${({ $collapsed }) => ($collapsed ? 'none' : 'flex')};
+  @media (max-width: ${RAIL}px) {
+    display: none;
+  }
+`;
+
+const SectionLabel = styled.div<{ $collapsed: boolean }>`
+  display: ${({ $collapsed }) => ($collapsed ? 'none' : 'flex')};
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px var(--bvt-s2) 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--bvt-text3);
+  white-space: nowrap;
+  @media (max-width: ${RAIL}px) {
+    display: none;
+  }
+`;
+
+const RailDivider = styled.div<{ $collapsed: boolean }>`
+  display: ${({ $collapsed }) => ($collapsed ? 'block' : 'none')};
+  height: 1px;
+  margin: 0 var(--bvt-s2);
+  background: var(--bvt-border2);
+  @media (max-width: ${RAIL}px) {
+    display: block;
+  }
+`;
+
+const NavKbd = styled.span<{ $collapsed: boolean }>`
+  display: ${({ $collapsed }) => ($collapsed ? 'none' : 'inline')};
   flex: none;
   font-size: 10px;
   color: var(--bvt-text3);
@@ -123,7 +202,8 @@ const NavKbd = styled.span`
   }
 `;
 
-const NavLabel = styled.span`
+const NavLabel = styled.span<{ $collapsed: boolean }>`
+  display: ${({ $collapsed }) => ($collapsed ? 'none' : 'block')};
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -143,16 +223,16 @@ const NavIconWrap = styled.span`
   flex: none;
 `;
 
-const NavBadge = styled.span`
+const NavBadge = styled.span<{ $collapsed: boolean; $tone?: 'accent' | 'warn' }>`
+  display: ${({ $collapsed }) => ($collapsed ? 'none' : 'inline-flex')};
   flex: none;
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
-  display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: var(--bvt-pill);
-  background: var(--bvt-accent);
+  background: ${({ $tone }) => ($tone === 'warn' ? 'var(--bvt-warn)' : 'var(--bvt-accent)')};
   color: var(--bvt-on-btn);
   font-size: 10px;
   font-weight: 600;
@@ -163,51 +243,130 @@ const NavBadge = styled.span`
   }
 `;
 
-const NavDot = styled.span`
-  display: none;
+const NavCount = styled.span<{ $collapsed: boolean }>`
+  display: ${({ $collapsed }) => ($collapsed ? 'none' : 'inline')};
+  flex: none;
+  font-size: var(--bvt-fz-xs);
+  color: var(--bvt-text3);
+  font-variant-numeric: tabular-nums;
   @media (max-width: ${RAIL}px) {
-    display: block;
-    position: absolute;
-    top: -2px;
-    right: -3px;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--bvt-accent);
+    display: none;
   }
 `;
 
-const NavItem = styled.button<{ $active: boolean }>`
+const NavDot = styled.span<{ $collapsed: boolean; $tone?: 'accent' | 'warn' }>`
+  display: ${({ $collapsed }) => ($collapsed ? 'block' : 'none')};
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: ${({ $tone }) => ($tone === 'warn' ? 'var(--bvt-warn)' : 'var(--bvt-accent)')};
+  @media (max-width: ${RAIL}px) {
+    display: block;
+  }
+`;
+
+const NavItem = styled.button<{ $active: boolean; $collapsed: boolean }>`
   position: relative;
   display: flex;
   align-items: center;
-  gap: var(--bvt-s3);
+  justify-content: ${({ $collapsed }) => ($collapsed ? 'center' : 'flex-start')};
+  gap: var(--bvt-s2);
   width: 100%;
   height: ${NAV_H}px;
-  margin-bottom: ${NAV_GAP}px;
-  padding: 0 var(--bvt-s3);
-  background: transparent;
+  padding: ${({ $collapsed }) => ($collapsed ? '0' : '0 var(--bvt-s2)')};
+  background: ${({ $active }) => ($active ? 'var(--bvt-sel-bg)' : 'transparent')};
   border: none;
+  border-left: var(--bvt-mark-w) solid
+    ${({ $active }) => ($active ? 'var(--bvt-accent)' : 'transparent')};
   border-radius: var(--bvt-radius);
   font-size: var(--bvt-fz-md);
   cursor: pointer;
   color: ${({ $active }) => ($active ? 'var(--bvt-sel-text)' : 'var(--bvt-text2)')};
   font-weight: ${({ $active }) => ($active ? 600 : 400)};
-  transition: color 0.16s var(--bvt-ease);
-  svg { width: 15px; height: 15px; flex: none; }
-  &:hover { color: ${({ $active }) => ($active ? 'var(--bvt-sel-text)' : 'var(--bvt-text)')}; }
-  &:hover ${NavKbd}, &:focus-visible ${NavKbd} { opacity: 1; }
+  transition:
+    background-color 0.16s var(--bvt-ease),
+    border-color 0.16s var(--bvt-ease),
+    color 0.16s var(--bvt-ease);
+  svg {
+    width: 15px;
+    height: 15px;
+    flex: none;
+  }
+  &:hover {
+    background: ${({ $active }) => ($active ? 'var(--bvt-sel-bg)' : 'var(--bvt-hover)')};
+    color: ${({ $active }) => ($active ? 'var(--bvt-sel-text)' : 'var(--bvt-text)')};
+  }
+  &:hover ${NavKbd}, &:focus-visible ${NavKbd} {
+    opacity: 1;
+  }
   @media (max-width: ${RAIL}px) {
     justify-content: center;
     padding: 0;
   }
 `;
 
-const Footer = styled.div`
+const CategoryItem = styled.button<{ $active: boolean }>`
+  display: flex;
+  align-items: center;
+  gap: var(--bvt-s2);
+  width: 100%;
+  height: 30px;
+  padding: 0 var(--bvt-s2);
+  background: ${({ $active }) => ($active ? 'var(--bvt-sel-bg)' : 'transparent')};
+  border: none;
+  border-left: var(--bvt-mark-w) solid
+    ${({ $active }) => ($active ? 'var(--bvt-accent)' : 'transparent')};
+  border-radius: var(--bvt-radius);
+  font-size: var(--bvt-fz-sm);
+  cursor: pointer;
+  color: ${({ $active }) => ($active ? 'var(--bvt-sel-text)' : 'var(--bvt-text2)')};
+  font-weight: ${({ $active }) => ($active ? 600 : 400)};
+  transition:
+    background-color 0.14s var(--bvt-ease),
+    border-color 0.14s var(--bvt-ease),
+    color 0.14s var(--bvt-ease);
+  svg {
+    width: 13px;
+    height: 13px;
+    flex: none;
+    opacity: ${({ $active }) => ($active ? 1 : 0.72)};
+  }
+  &:hover {
+    background: ${({ $active }) => ($active ? 'var(--bvt-sel-bg)' : 'var(--bvt-hover)')};
+    color: ${({ $active }) => ($active ? 'var(--bvt-sel-text)' : 'var(--bvt-text)')};
+  }
+  .name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+  }
+  .cnt {
+    flex: none;
+    font-size: var(--bvt-fz-xs);
+    color: var(--bvt-text3);
+    font-variant-numeric: tabular-nums;
+  }
+`;
+
+const EmptyCategoryHint = styled.div`
+  padding: 4px var(--bvt-s3);
+  font-size: var(--bvt-fz-xs);
+  color: var(--bvt-text3);
+`;
+
+const Footer = styled.div<{ $collapsed: boolean }>`
+  flex: none;
   display: flex;
   flex-direction: column;
+  align-items: ${({ $collapsed }) => ($collapsed ? 'center' : 'stretch')};
   gap: var(--bvt-s2);
-  padding: var(--bvt-s3);
+  padding: ${({ $collapsed }) => ($collapsed ? 'var(--bvt-s2) 0' : 'var(--bvt-s3)')};
   border-top: 1px solid var(--bvt-border2);
   @media (max-width: ${RAIL}px) {
     align-items: center;
@@ -215,9 +374,10 @@ const Footer = styled.div`
   }
 `;
 
-const ThemeSwitch = styled.button`
+const ThemeSwitch = styled.button<{ $collapsed: boolean }>`
   display: flex;
   align-items: center;
+  justify-content: ${({ $collapsed }) => ($collapsed ? 'center' : 'flex-start')};
   gap: var(--bvt-s2);
   height: 28px;
   padding: 0 var(--bvt-s2);
@@ -227,13 +387,50 @@ const ThemeSwitch = styled.button`
   color: var(--bvt-text2);
   font-size: var(--bvt-fz-sm);
   cursor: pointer;
-  &:hover { background: var(--bvt-hover); color: var(--bvt-text); }
-  .mark { width: 14px; height: 14px; flex: none; }
-  .mark svg { width: 100%; height: 100%; display: block; }
+  &:hover {
+    background: var(--bvt-hover);
+    color: var(--bvt-text);
+  }
+  .mark {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+  .mark svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
   .name {
+    display: ${({ $collapsed }) => ($collapsed ? 'none' : 'inline')};
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     @media (max-width: ${RAIL}px) {
       display: none;
     }
+  }
+`;
+
+const ModeSlot = styled.div<{ $collapsed: boolean }>`
+  display: flex;
+  justify-content: ${({ $collapsed }) => ($collapsed ? 'center' : 'flex-start')};
+  ${({ $collapsed }) =>
+    $collapsed &&
+    css`
+      button {
+        width: 28px;
+        padding: 0;
+      }
+      button > div {
+        display: none;
+      }
+      button > span {
+        transform: none;
+      }
+    `}
+  @media (max-width: ${RAIL}px) {
+    justify-content: center;
   }
 `;
 
@@ -254,54 +451,239 @@ export function Sidebar({
   onNavigate: (key: string) => void;
 }) {
   const { theme, mode, systemTheme, motifImage, appIcon, cycleTheme } = useThemeStore();
+  const vaultItems = useVaultStore((s) => s.items);
+  const categoryFilter = useVaultStore((s) => s.categoryFilter);
+  const quickFilter = useVaultStore((s) => s.quickFilter);
+  const sidebarCollapsed = useVaultStore((s) => s.sidebarCollapsed);
+  const setCategoryFilter = useVaultStore((s) => s.setCategoryFilter);
+  const setQuickFilter = useVaultStore((s) => s.setQuickFilter);
+  const setSortOrder = useVaultStore((s) => s.setSortOrder);
+  const toggleSidebar = useVaultStore((s) => s.toggleSidebar);
+
   const resolved = resolveMode(mode, systemTheme);
   const pal = THEMES[theme][resolved];
-  const mod = /Mac|Macintosh/.test(navigator.userAgent) ? '⌘' : 'Ctrl ';
-  const index = Math.max(0, items.findIndex((it) => it.key === active));
+  const mod = detectPlatform() === 'mac' ? '⌘' : 'Ctrl ';
+
+  const { categories, recentCount, missingCount, outdatedCount, alertCount } = useMemo(() => {
+    const cutoff = Math.floor(Date.now() / 1000) - RECENT_WINDOW_SECS;
+    const catMap = new Map<string, number>();
+    let recent = 0;
+    let missing = 0;
+    let outdated = 0;
+    let alert = 0;
+
+    for (const item of vaultItems) {
+      const cat = effectiveCategory(item) || '未分类';
+      catMap.set(cat, (catMap.get(cat) ?? 0) + 1);
+      if (item.meta.added_at >= cutoff) recent += 1;
+      const isMissing = item.meta.missing_three_piece.length > 0;
+      const isOut = isItemOutdated(item);
+      if (isMissing) missing += 1;
+      if (isOut) outdated += 1;
+      if (isMissing || isOut) alert += 1;
+    }
+
+    const sortedCats = [...catMap.entries()].sort(
+      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+    );
+
+    return {
+      categories: sortedCats,
+      recentCount: recent,
+      missingCount: missing,
+      outdatedCount: outdated,
+      alertCount: alert,
+    };
+  }, [vaultItems]);
+
+  const isAllActive = active === 'gallery' && categoryFilter === null && quickFilter === 'all';
+  const isRecentActive =
+    active === 'gallery' && categoryFilter === null && quickFilter === 'recent';
+  const isAlertActive =
+    active === 'gallery' &&
+    categoryFilter === null &&
+    (quickFilter === 'missing' || quickFilter === 'outdated');
 
   return (
-    <Wrap>
+    <Wrap $collapsed={sidebarCollapsed}>
       <Motif $src={motifImage ?? motifSidebarSrc(theme, resolved)} />
       <Inner>
-        <Brand>
-          <Seal src={APP_ICON_SRC[appIcon]} alt="" />
-          <BrandText>
-            <span className="zh">展位库</span>
-            <span className="en">BOOTH VAULT</span>
-          </BrandText>
-        </Brand>
+        <BrandRow $collapsed={sidebarCollapsed}>
+          <BrandLeft>
+            <Seal src={APP_ICON_SRC[appIcon]} alt="" />
+            <BrandText $collapsed={sidebarCollapsed}>
+              <span className="zh">展位库</span>
+              <span className="en">BOOTH VAULT</span>
+            </BrandText>
+          </BrandLeft>
+          <CollapseBtn
+            type="button"
+            onClick={toggleSidebar}
+            title={sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
+            aria-label={sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+          </CollapseBtn>
+        </BrandRow>
 
-        <Nav>
-          <NavMark $index={index} />
-          {items.map((it, i) => (
+        <Nav aria-label="主导航">
+          <Section>
+            <SectionLabel $collapsed={sidebarCollapsed}>藏品</SectionLabel>
+
             <NavItem
-              key={it.key}
               type="button"
-              $active={active === it.key}
-              aria-current={active === it.key ? 'page' : undefined}
-              title={it.label}
-              onClick={() => onNavigate(it.key)}
+              $active={isAllActive}
+              $collapsed={sidebarCollapsed}
+              aria-current={isAllActive ? 'page' : undefined}
+              title={`全部藏品（${vaultItems.length}）`}
+              onClick={() => {
+                setCategoryFilter(null);
+                setQuickFilter('all');
+                onNavigate('gallery');
+              }}
             >
               <NavIconWrap>
-                <it.icon />
-                {it.badge && it.badge > 0 ? <NavDot aria-hidden /> : null}
+                <LayoutGrid />
               </NavIconWrap>
-              <NavLabel>{it.label}</NavLabel>
-              {it.badge && it.badge > 0 ? (
-                <NavBadge>{it.badge > 99 ? '99+' : it.badge}</NavBadge>
+              <NavLabel $collapsed={sidebarCollapsed}>全部藏品</NavLabel>
+              {vaultItems.length > 0 ? (
+                <NavCount $collapsed={sidebarCollapsed}>{vaultItems.length}</NavCount>
               ) : (
-                <NavKbd>{mod}{i + 1}</NavKbd>
+                <NavKbd $collapsed={sidebarCollapsed}>{mod}1</NavKbd>
               )}
             </NavItem>
-          ))}
+
+            <NavItem
+              type="button"
+              $active={isRecentActive}
+              $collapsed={sidebarCollapsed}
+              aria-current={isRecentActive ? 'page' : undefined}
+              title="最近入库"
+              onClick={() => {
+                setCategoryFilter(null);
+                setQuickFilter('recent');
+                setSortOrder('added_desc');
+                onNavigate('gallery');
+              }}
+            >
+              <NavIconWrap>
+                <Clock />
+              </NavIconWrap>
+              <NavLabel $collapsed={sidebarCollapsed}>最近入库</NavLabel>
+              {recentCount > 0 && (
+                <NavCount $collapsed={sidebarCollapsed}>{recentCount}</NavCount>
+              )}
+            </NavItem>
+
+            <NavItem
+              type="button"
+              $active={isAlertActive}
+              $collapsed={sidebarCollapsed}
+              aria-current={isAlertActive ? 'page' : undefined}
+              title={alertCount > 0 ? `更新提醒（${alertCount}）` : '更新提醒'}
+              onClick={() => {
+                setCategoryFilter(null);
+                setQuickFilter(missingCount > 0 || outdatedCount === 0 ? 'missing' : 'outdated');
+                onNavigate('gallery');
+              }}
+            >
+              <NavIconWrap>
+                <Bell />
+                {alertCount > 0 && <NavDot $collapsed={sidebarCollapsed} $tone="warn" aria-hidden />}
+              </NavIconWrap>
+              <NavLabel $collapsed={sidebarCollapsed}>更新提醒</NavLabel>
+              {alertCount > 0 && (
+                <NavBadge $collapsed={sidebarCollapsed} $tone="warn">
+                  {alertCount > 99 ? '99+' : alertCount}
+                </NavBadge>
+              )}
+            </NavItem>
+          </Section>
+
+          <CategorySection $collapsed={sidebarCollapsed}>
+            <SectionLabel $collapsed={sidebarCollapsed}>
+              <span>分类</span>
+              {categories.length > 0 && <span>{categories.length}</span>}
+            </SectionLabel>
+            {categories.length === 0 ? (
+              <EmptyCategoryHint>暂无分类</EmptyCategoryHint>
+            ) : (
+              categories.map(([cat, count]) => {
+                const catActive = active === 'gallery' && categoryFilter === cat;
+                return (
+                  <CategoryItem
+                    key={cat}
+                    type="button"
+                    $active={catActive}
+                    title={`${cat}（${count}）`}
+                    onClick={() => {
+                      if (categoryFilter === cat) {
+                        setCategoryFilter(null);
+                      } else {
+                        setCategoryFilter(cat);
+                        setQuickFilter('all');
+                      }
+                      onNavigate('gallery');
+                    }}
+                  >
+                    <Folder aria-hidden />
+                    <span className="name">{cat}</span>
+                    <span className="cnt">{count}</span>
+                  </CategoryItem>
+                );
+              })
+            )}
+          </CategorySection>
+
+          <RailDivider $collapsed={sidebarCollapsed} />
+
+          <Section>
+            <SectionLabel $collapsed={sidebarCollapsed}>工具</SectionLabel>
+            {items.map((it, i) => (
+              <NavItem
+                key={it.key}
+                type="button"
+                $active={active === it.key}
+                $collapsed={sidebarCollapsed}
+                aria-current={active === it.key ? 'page' : undefined}
+                title={it.label}
+                onClick={() => onNavigate(it.key)}
+              >
+                <NavIconWrap>
+                  <it.icon />
+                  {it.badge && it.badge > 0 ? (
+                    <NavDot $collapsed={sidebarCollapsed} aria-hidden />
+                  ) : null}
+                </NavIconWrap>
+                <NavLabel $collapsed={sidebarCollapsed}>{it.label}</NavLabel>
+                {it.badge && it.badge > 0 ? (
+                  <NavBadge $collapsed={sidebarCollapsed}>
+                    {it.badge > 99 ? '99+' : it.badge}
+                  </NavBadge>
+                ) : (
+                  <NavKbd $collapsed={sidebarCollapsed}>{mod}{i + 2}</NavKbd>
+                )}
+              </NavItem>
+            ))}
+          </Section>
         </Nav>
 
-        <Footer>
-          <ThemeSwitch type="button" onClick={cycleTheme} title={`主题 · ${THEME_NAMES[theme]}`}>
-            <span className="mark" dangerouslySetInnerHTML={{ __html: brandMark(theme, pal.accent) }} />
+        <Footer $collapsed={sidebarCollapsed}>
+          <ThemeSwitch
+            type="button"
+            $collapsed={sidebarCollapsed}
+            onClick={cycleTheme}
+            title={`主题 · ${THEME_NAMES[theme]}`}
+          >
+            <span
+              className="mark"
+              dangerouslySetInnerHTML={{ __html: brandMark(theme, pal.accent) }}
+            />
             <span className="name">主题 · {THEME_NAMES[theme]}</span>
           </ThemeSwitch>
-          <ModeToggle />
+          <ModeSlot $collapsed={sidebarCollapsed}>
+            <ModeToggle />
+          </ModeSlot>
         </Footer>
       </Inner>
     </Wrap>

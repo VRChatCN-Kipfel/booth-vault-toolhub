@@ -1,20 +1,23 @@
-/**
- * 应用根组件：主题注入 + 布局 + 页面导航。
- */
-
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import styled, { ThemeProvider } from 'styled-components';
 import { useThemeStore, resolveMode } from './store/themeStore';
 import { useAppConfigStore } from './store/appConfigStore';
 import { useUpdateStore } from './store/updateStore';
 import { useUiStore } from './store/uiStore';
+import { useVaultStore } from './store/vaultStore';
 import { useSystemTheme } from './hooks/useSystemTheme';
 import {
-  Link2, Download, MousePointerSquareDashed, Search, Archive, ClipboardCheck, Settings2,
+  Link2,
+  Download,
+  MousePointerSquareDashed,
+  Search,
+  ClipboardCheck,
+  Settings2,
 } from 'lucide-react';
 import { applyAppIcon } from './theme/appIcon';
 import { THEMES } from './theme/themes';
 import { GlobalStyle, paletteToVars } from './theme/global';
+import { detectPlatform } from './lib/platform';
 import { Sidebar, type NavItemDef } from './components/Sidebar';
 import { Titlebar } from './components/Titlebar';
 import { StatusBar } from './components/StatusBar';
@@ -22,31 +25,24 @@ import { confirmation, DialogHost, isDialogOpen } from './components/Dialog';
 import { DeeplinkDialog } from './components/DeeplinkDialog';
 import { isDownloadKind, useTaskStore } from './store/taskStore';
 import { cancelTask } from './lib/task';
+import { VaultGalleryPage } from './pages/VaultGalleryPage';
 import { LinksPage } from './pages/LinksPage';
 import { DownloadsPage } from './pages/DownloadsPage';
 import { DragDropPage } from './pages/DragDropPage';
 import { SearchPage } from './pages/SearchPage';
 import { AuditPage } from './pages/AuditPage';
-import { LibraryPage } from './pages/LibraryPage';
 import { SettingsPage } from './pages/SettingsPage';
 
-const NAV_ITEMS: NavItemDef[] = [
+const TOOL_NAV_ITEMS: NavItemDef[] = [
   { key: 'links', label: '批量链接', icon: Link2 },
-  { key: 'downloads', label: '下载管理', icon: Download },
   { key: 'drag', label: '拖拽分类', icon: MousePointerSquareDashed },
   { key: 'search', label: '实验检索', icon: Search },
-  { key: 'library', label: '库存', icon: Archive },
+  { key: 'downloads', label: '下载管理', icon: Download },
   { key: 'audit', label: '目录巡检', icon: ClipboardCheck },
   { key: 'settings', label: '设置', icon: Settings2 },
 ];
 
-/** 三端窗口形态差异只认这一处；其余靠 html[data-platform] 选择器分流。 */
-function detectPlatform(): 'mac' | 'win' | 'linux' {
-  const ua = navigator.userAgent;
-  if (/Mac|Macintosh/.test(ua)) return 'mac';
-  if (/Windows/.test(ua)) return 'win';
-  return 'linux';
-}
+const SHORTCUT_PAGES = ['gallery', ...TOOL_NAV_ITEMS.map((it) => it.key)];
 
 const ROOT_STYLE: CSSProperties = {
   display: 'flex',
@@ -69,7 +65,6 @@ const ContentWrap = styled.div`
   overflow: hidden;
 `;
 
-/** 册页：内容区整幅铺满，靠侧栏的界线分隔，不再套一层描边卡片。 */
 const Content = styled.main`
   flex: 1;
   min-height: 0;
@@ -79,7 +74,6 @@ const Content = styled.main`
   background: var(--bvt-shell-bg);
 `;
 
-/** 页面容器（key 变化重挂载 → 触发淡入动画）。 */
 const PageWrap = styled.div`
   display: flex;
   flex-direction: column;
@@ -116,12 +110,15 @@ function App() {
   });
   const navItems = useMemo(
     () =>
-      NAV_ITEMS.map((it) =>
+      TOOL_NAV_ITEMS.map((it) =>
         it.key === 'downloads' ? { ...it, badge: activeDownloadCount } : it,
       ),
     [activeDownloadCount],
   );
-  const [page, setPage] = useState('links');
+  const [page, setPage] = useState('gallery');
+  const [pendingSearchFocus, setPendingSearchFocus] = useState(false);
+  const pageRef = useRef(page);
+  pageRef.current = page;
   const sysTheme = useSystemTheme();
 
   useEffect(() => {
@@ -135,20 +132,42 @@ function App() {
 
   useEffect(() => {
     if (!pendingPage) return;
-    setPage(pendingPage);
+    setPage(pendingPage === 'library' ? 'gallery' : pendingPage);
     consumePage();
   }, [pendingPage, consumePage]);
+
+  useEffect(() => {
+    if (!pendingSearchFocus || page !== 'gallery') return;
+    setPendingSearchFocus(false);
+    const raf = window.requestAnimationFrame(() => {
+      const input = document.querySelector<HTMLInputElement>('input[aria-label="搜索藏品"]');
+      input?.focus();
+      input?.select();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [pendingSearchFocus, page]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.target instanceof Element && e.target.closest('[role=dialog]')) return;
-      if (isEditableTarget(e.target)) return;
-      if ((e.metaKey || e.ctrlKey) && e.key >= '1' && e.key <= String(NAV_ITEMS.length)) {
-        const item = NAV_ITEMS[Number(e.key) - 1];
-        if (!item) return;
+
+      const isCtrlK = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k';
+      const isSlash =
+        e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !isEditableTarget(e.target);
+      if ((isCtrlK || isSlash) && pageRef.current !== 'gallery') {
         e.preventDefault();
-        setPage(item.key);
+        setPendingSearchFocus(true);
+        setPage('gallery');
+        return;
+      }
+
+      if (isEditableTarget(e.target)) return;
+      if ((e.metaKey || e.ctrlKey) && e.key >= '1' && e.key <= String(SHORTCUT_PAGES.length)) {
+        const targetPage = SHORTCUT_PAGES[Number(e.key) - 1];
+        if (!targetPage) return;
+        e.preventDefault();
+        setPage(targetPage);
         return;
       }
       if (e.key !== 'Escape' || isDialogOpen()) return;
@@ -167,12 +186,10 @@ function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // 系统明暗变化 → 写入 store（仅 mode=system 时消费）。
   useEffect(() => {
     setSystemTheme(sysTheme);
   }, [sysTheme, setSystemTheme]);
 
-  // 解析实际渲染模式（system → 跟随系统）。
   const resolved = resolveMode(mode, systemTheme);
 
   useEffect(() => {
@@ -185,29 +202,46 @@ function App() {
     root.style.setProperty('--bvt-motif-opacity', String(motifOpacity));
     root.dataset.theme = theme;
     root.dataset.mode = resolved;
-    const platform = detectPlatform();
-    root.dataset.platform = platform;
+    root.dataset.platform = detectPlatform();
   }, [theme, resolved, animSpeed, motifOpacity]);
 
   useEffect(() => {
     void applyAppIcon(appIcon);
   }, [appIcon]);
 
+  const handleOpenTransfers = useCallback(() => {
+    useVaultStore.getState().openInspector('transfers');
+    setPage('gallery');
+  }, []);
+
+  const handleOpenIntake = useCallback(() => {
+    setPage('links');
+  }, []);
+
+  const handleOpenSettings = useCallback(() => {
+    setPage('settings');
+  }, []);
+
   return (
     <ThemeProvider theme={{ theme, mode: resolved }}>
       <GlobalStyle />
       <div style={ROOT_STYLE}>
-        <Titlebar />
+        <Titlebar onOpenTransfers={handleOpenTransfers} />
         <div style={BODY_STYLE}>
           <Sidebar items={navItems} active={page} onNavigate={setPage} />
           <ContentWrap>
             <Content>
               <PageWrap key={page}>
+                {page === 'gallery' && (
+                  <VaultGalleryPage
+                    onOpenIntake={handleOpenIntake}
+                    onOpenSettings={handleOpenSettings}
+                  />
+                )}
                 {page === 'links' && <LinksPage />}
                 {page === 'downloads' && <DownloadsPage />}
                 {page === 'drag' && <DragDropPage />}
                 {page === 'search' && <SearchPage />}
-                {page === 'library' && <LibraryPage />}
                 {page === 'audit' && <AuditPage />}
                 {page === 'settings' && <SettingsPage />}
               </PageWrap>

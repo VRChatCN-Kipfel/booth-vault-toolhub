@@ -12,6 +12,7 @@ import {
 } from '../store/deeplinkStore';
 import { useAppConfigStore } from '../store/appConfigStore';
 import { useUiStore } from '../store/uiStore';
+import { useVaultStore } from '../store/vaultStore';
 import { failedItems, useLatestTask } from '../store/taskStore';
 import { runTask } from '../lib/task';
 
@@ -216,7 +217,7 @@ export function DeeplinkDialog() {
         },
       );
       setStatus(`已开始深链下载：${summary.label}`);
-      useUiStore.getState().goTo('downloads');
+      useVaultStore.getState().openInspector('transfers');
       shift();
     } catch (e) {
       const msg = String(e);

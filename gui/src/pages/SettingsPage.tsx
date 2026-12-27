@@ -1,13 +1,13 @@
 /**
- * 设置页：主题三选 + 明暗 + 归档根目录 + 代理 + Cookie + 保存。
+ * 设置页：主题四选 + 明暗 + 归档根目录 + 代理 + Cookie + 守护进程 + 保存。
  */
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import styled from 'styled-components';
 import { open } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import {
-  AccentButton, SecondaryButton, Input, PanelLabel, SegSlider, PageShell,
+  AccentButton, Badge, SecondaryButton, Input, PanelLabel, SegSlider, PageShell,
   Section, Row, Checkbox, ToggleSwitch, CheckLabel, Muted,
 } from '../components/ui';
 import { SpeedSlider } from '../components/SpeedSlider';
@@ -19,6 +19,7 @@ import { useAppConfigStore } from '../store/appConfigStore';
 import { useUpdateStore } from '../store/updateStore';
 import { brandMark } from '../theme/chrome';
 import { APP_ICON_NAMES, APP_ICON_ORDER, APP_ICON_SRC, FONTS, motifSidebarSrc, THEME_HINTS, THEME_NAMES, THEME_ORDER, THEMES } from '../theme/themes';
+import { formatBytes } from '../lib/format';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { confirmation, error, information } from '../components/Dialog';
 
@@ -48,9 +49,12 @@ const CkResult = styled.span<{ $ok: boolean }>`
 
 const ThemeGrid = styled.div`
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--bvt-s3);
-  @media (max-width: 720px) {
+  @media (max-width: 960px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  @media (max-width: 560px) {
     grid-template-columns: 1fr;
   }
 `;
@@ -78,6 +82,7 @@ const CardHead = styled.div`
   align-items: center;
   gap: var(--bvt-s2);
   padding: var(--bvt-s3) var(--bvt-s3) var(--bvt-s2);
+  min-width: 0;
   .mark {
     width: 26px;
     height: 26px;
@@ -86,12 +91,22 @@ const CardHead = styled.div`
     object-fit: cover;
   }
   .mark svg { width: 100%; height: 100%; display: block; }
+  & > div { min-width: 0; }
   .name {
     font-family: ${FONTS.serif};
     font-size: var(--bvt-fz-lg);
     line-height: 1.3;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .hint { font-size: var(--bvt-fz-xs); line-height: 1.4; }
+  .hint {
+    font-size: var(--bvt-fz-xs);
+    line-height: 1.4;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 `;
 
 /** 色板条：纸 / 朱 / 按钮填色，一眼看出这套主题的三个主色。 */
@@ -183,6 +198,65 @@ type ProtocolStatus = {
   registryChanged?: boolean | null;
 };
 
+type VaultDaemonStatus = {
+  running?: boolean;
+  pid?: number;
+  protocol_version?: number;
+  protocolVersion?: number;
+  version?: string;
+  endpoint?: string;
+  vault_ready?: boolean;
+  vaultReady?: boolean;
+  cache_ready?: boolean;
+  cacheReady?: boolean;
+  vault_error?: string | null;
+  vaultError?: string | null;
+  cache_error?: string | null;
+  cacheError?: string | null;
+  write_queue_len?: number;
+  writeQueueLen?: number;
+  write_queue_cap?: number;
+  writeQueueCap?: number;
+  active_jobs?: number;
+  activeJobs?: number;
+  uptime_secs?: number;
+  uptimeSecs?: number;
+  error?: string | null;
+};
+
+function formatUptime(secs: number): string {
+  if (!Number.isFinite(secs) || secs < 0) return '';
+  if (secs < 60) return `${Math.floor(secs)}s`;
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
+}
+
+const DaemonRow = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--bvt-s3);
+  flex-wrap: wrap;
+  padding: var(--bvt-s2) var(--bvt-s3);
+  background: var(--bvt-surface2);
+  border: 1px solid var(--bvt-border);
+  border-radius: var(--bvt-radius);
+  font-variant-numeric: tabular-nums;
+`;
+
+const DaemonMeta = styled.div`
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--bvt-s2);
+  min-width: 0;
+  font-size: var(--bvt-fz-sm);
+  color: var(--bvt-text2);
+`;
+
 export function SettingsPage() {
   const { theme, mode, systemTheme, appIcon, setTheme, setMode, setAppIcon } = useThemeStore();
   const {
@@ -198,6 +272,12 @@ export function SettingsPage() {
   const [ckBusy, setCkBusy] = useState(false);
   const [proto, setProto] = useState<ProtocolStatus | null>(null);
   const [protoBusy, setProtoBusy] = useState(false);
+  const [diskFreeBytes, setDiskFreeBytes] = useState<number | null>(null);
+  const [daemon, setDaemon] = useState<VaultDaemonStatus | null>(null);
+  const [daemonState, setDaemonState] = useState<'loading' | 'ready' | 'stopped' | 'unavailable'>('loading');
+  const [daemonBusy, setDaemonBusy] = useState(false);
+
+  const effectiveRoot = boothRoot.trim() || defaultBoothRoot;
 
   useEffect(() => {
     void invoke<ProtocolStatus>('get_protocol_status')
@@ -206,6 +286,54 @@ export function SettingsPage() {
         // 非 Tauri 环境跳过
       });
   }, []);
+
+  useEffect(() => {
+    if (!effectiveRoot) {
+      setDiskFreeBytes(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void invoke<number | null>('get_disk_free_space', { path: effectiveRoot })
+        .then((bytes) => {
+          if (!cancelled) {
+            setDiskFreeBytes(
+              typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0 ? bytes : null,
+            );
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setDiskFreeBytes(null);
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [effectiveRoot]);
+
+  const refreshDaemonStatus = useCallback(async () => {
+    setDaemonBusy(true);
+    try {
+      const res = await invoke<VaultDaemonStatus | null>('vault_daemon_status');
+      if (!res || res.running === false || (res.pid === undefined && !res.version)) {
+        setDaemon(res ?? null);
+        setDaemonState('stopped');
+      } else {
+        setDaemon(res);
+        setDaemonState('ready');
+      }
+    } catch {
+      setDaemon(null);
+      setDaemonState('unavailable');
+    } finally {
+      setDaemonBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshDaemonStatus();
+  }, [refreshDaemonStatus]);
 
   async function toggleOfficialTakeover(next: boolean) {
     if (next) {
@@ -391,6 +519,11 @@ export function SettingsPage() {
         {!boothRoot && defaultBoothRoot && (
           <Muted>留空时自动使用默认目录：{defaultBoothRoot}</Muted>
         )}
+        {diskFreeBytes !== null && (
+          <Muted style={{ fontVariantNumeric: 'tabular-nums' }}>
+            当前存储目录所在磁盘剩余空间：{formatBytes(diskFreeBytes)}
+          </Muted>
+        )}
       </Section>
 
       <Section>
@@ -538,6 +671,60 @@ export function SettingsPage() {
         ) : (
           <Muted>正在读取协议关联状态…</Muted>
         )}
+      </Section>
+
+      <Section>
+        <PanelLabel>Vault 守护进程</PanelLabel>
+        <DaemonRow>
+          <DaemonMeta>
+            {daemonState === 'loading' && (
+              <>
+                <Badge kind="wait">检测中</Badge>
+                <Muted>正在读取守护进程状态…</Muted>
+              </>
+            )}
+            {daemonState === 'ready' && daemon && (() => {
+              const vaultReady = daemon.vault_ready ?? daemon.vaultReady ?? true;
+              const cacheReady = daemon.cache_ready ?? daemon.cacheReady ?? true;
+              const errMsg = daemon.vault_error ?? daemon.vaultError ?? daemon.cache_error ?? daemon.cacheError ?? daemon.error;
+              const uptime = daemon.uptime_secs ?? daemon.uptimeSecs;
+              const activeJobs = daemon.active_jobs ?? daemon.activeJobs ?? 0;
+              return (
+                <>
+                  <Badge kind={errMsg || !vaultReady ? 'warn' : 'ok'}>
+                    {errMsg || !vaultReady ? '异常' : '运行中'}
+                  </Badge>
+                  {daemon.pid !== undefined && <span>PID {daemon.pid}</span>}
+                  {daemon.version && <Muted>v{daemon.version}</Muted>}
+                  <Muted>Vault {vaultReady ? '就绪' : '未就绪'}</Muted>
+                  <Muted>缓存 {cacheReady ? '就绪' : '未就绪'}</Muted>
+                  {activeJobs > 0 && <Muted>活跃任务 {activeJobs}</Muted>}
+                  {uptime !== undefined && <Muted>已运行 {formatUptime(uptime)}</Muted>}
+                  {errMsg && <CkResult $ok={false}>{errMsg}</CkResult>}
+                </>
+              );
+            })()}
+            {daemonState === 'stopped' && (
+              <>
+                <Badge kind="wait">未运行</Badge>
+                <Muted>Vault 守护进程暂未启动</Muted>
+              </>
+            )}
+            {daemonState === 'unavailable' && (
+              <>
+                <Badge kind="wait">不可用</Badge>
+                <Muted>当前环境未连接 Vault 守护进程</Muted>
+              </>
+            )}
+          </DaemonMeta>
+          <SecondaryButton
+            type="button"
+            disabled={daemonBusy}
+            onClick={() => void refreshDaemonStatus()}
+          >
+            {daemonBusy ? '刷新中…' : '刷新'}
+          </SecondaryButton>
+        </DaemonRow>
       </Section>
 
       <Section>
