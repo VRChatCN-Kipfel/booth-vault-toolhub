@@ -11,7 +11,9 @@
            (aligns with NSIS installer.nsi so portable instances are not clobbered);
        (4) RemoveStalePortableMarker deletes any leftover portable.txt inside
            INSTALLDIR during install so an installed app never misidentifies
-           itself as portable mode. -->
+           itself as portable mode;
+       (5) StopVaultDaemon stops the resident booth vault-daemon before
+           InstallValidate checks file locks on upgrade and uninstall. -->
 
 <?if $(sys.BUILDARCH)="x86"?>
     <?define Win64 = "no" ?>
@@ -388,6 +390,19 @@
         </InstallExecuteSequence>
         {{/if}}
 
+        <!-- Stop resident booth vault-daemon before InstallValidate checks file locks
+             (immediate + impersonated after CostFinalize so [INSTALLDIR] is resolved and
+             the current user's named pipe is reachable). Tries graceful stop with a 5s
+             timeout, then falls back to terminating any lingering vault-daemon PID
+             matching [INSTALLDIR]booth.exe. -->
+        <CustomAction
+            Id="StopVaultDaemon"
+            Directory="TARGETDIR"
+            Execute="immediate"
+            Impersonate="yes"
+            Return="ignore"
+            ExeCommand='powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "$d=&apos;[INSTALLDIR]&apos;.TrimEnd(&apos;\&apos;,&apos;/&apos;); $exe=[\[]IO.Path[\]]::Combine($d,&apos;booth.exe&apos;); if (Test-Path -LiteralPath $exe) [\{] $p=Start-Process -FilePath $exe -ArgumentList &apos;vault&apos;,&apos;daemon&apos;,&apos;stop&apos; -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue; $ok=$false; if ($p) [\{] $null=$p.Handle; if ($p.WaitForExit(5000)) [\{] $ok=($p.ExitCode -eq 0) [\}] else [\{] try [\{] $p.Kill() [\}] catch [\{][\}] [\}] [\}] if (Get-Process -Name booth -ErrorAction SilentlyContinue) [\{] $f=&apos;Name=&apos; + [\[]char[\]]39 + &apos;booth.exe&apos; + [\[]char[\]]39; $n=if ($ok) [\{] 15 [\}] else [\{] 1 [\}] ; for ($i=0; $i -lt $n; $i++) [\{] $procs=@(Get-CimInstance Win32_Process -Filter $f -ErrorAction SilentlyContinue | Where-Object [\{] $_.ExecutablePath -ieq $exe -and $_.CommandLine -match &apos;vault-daemon&apos; [\}]); if ($procs.Count -eq 0) [\{] break [\}] if ($i -lt ($n - 1)) [\{] Start-Sleep -Milliseconds 100 [\}] else [\{] $procs | ForEach-Object [\{] Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue [\}] [\}] [\}] [\}] [\}]"' />
+
         <!-- Remove HKCU\Environment\BOOTHVAULT_TOOLHUB on real uninstall only if it still
              points to this INSTALLDIR (case-insensitive, ignoring trailing slashes), so
              uninstalling MSI never deletes a value updated by a portable copy. -->
@@ -399,6 +414,7 @@
             Return="ignore"
             ExeCommand='powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "$c=[\[]Environment[\]]::GetEnvironmentVariable(&apos;BOOTHVAULT_TOOLHUB&apos;,&apos;User&apos;); if ($c) [\{] $a=$c.TrimEnd(&apos;\&apos;,&apos;/&apos;); $b=[\[]IO.Path[\]]::GetFullPath(&apos;[INSTALLDIR].&apos;).TrimEnd(&apos;\&apos;,&apos;/&apos;); if ($a -ieq $b) [\{] [\[]Environment[\]]::SetEnvironmentVariable(&apos;BOOTHVAULT_TOOLHUB&apos;,$null,&apos;User&apos;) [\}] [\}]"' />
         <InstallExecuteSequence>
+          <Custom Action="StopVaultDaemon" Before="InstallValidate" />
           <Custom Action="RemoveToolhubLocation" Before="InstallFinalize">
             (REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE
           </Custom>
