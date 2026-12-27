@@ -3,6 +3,15 @@
 //! 注：此处**不做** Unicode 分解归一化（NFD）。带组合字符的字符串由
 //! 去重/归档层先做 NFD 再调用本函数；在此展开会改变比对语义。
 
+use unicode_normalization::UnicodeNormalization;
+
+/// 查询路径归一化：先 NFC 再 `norm_wide`，不改动既有 `norm` / `norm_wide` 行为契约。
+/// macOS 目录名可能为 NFD（`Cafe\u{301}`），键盘输入为 NFC（`Café`），须先统一再比对。
+pub fn norm_query(s: &str) -> String {
+    let nfc: String = s.nfc().collect();
+    norm_wide(&nfc)
+}
+
 pub fn norm(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_ascii_alphanumeric())
@@ -92,5 +101,12 @@ mod tests {
         assert_eq!(norm_wide("Hello World"), "helloworld");
         assert_eq!(norm_wide("【信濃セット】"), "信濃セット");
         assert_eq!(norm_wide(""), "");
+    }
+
+    #[test]
+    fn norm_query_unifies_nfc_and_nfd_and_keeps_cjk() {
+        assert_eq!(norm_query("Café"), norm_query("Cafe\u{301}"));
+        assert_eq!(norm_query("キプフェル専用"), "キプフェル専用");
+        assert_eq!(norm_query("!!! ---"), "");
     }
 }

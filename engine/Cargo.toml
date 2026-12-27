@@ -27,9 +27,17 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
 unicode-general-category = "1.1"
+unicode-normalization = "0.1"
+chrono = "0.4"
+# 跨平台本地 IPC（Windows 命名管道 / Unix domain socket），为 Linux 兼容预留，
+# 默认 features（不开 tokio）。维护状态 passive，README 含 Anti-LLM 声明，0BSD/Apache-2.0 许可。
+interprocess = "2.4"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 redb = "4.4"
 sha2 = "0.11"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 shell-win = { path = "../shell/win" }

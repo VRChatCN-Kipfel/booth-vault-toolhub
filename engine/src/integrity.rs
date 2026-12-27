@@ -12,11 +12,15 @@
 //! 判为无法判定而非损坏——宁可漏报，不可误报。若将来接入 7z 解析，
 //! 未知压缩法导致的失败同样应落在无法判定一侧。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tar::Archive;
 
 /// 可解析的扩展名。取小写且不含点：`Path::extension()` 返回的是 `zip` 而非 `.zip`。
@@ -30,6 +34,63 @@ const FLAG_LANGUAGE_ENCODING: u16 = 0x0800;
 
 /// 预览默认条目上限：GUI 只需看清单，数千条目全量回传无意义。
 pub const PREVIEW_LIMIT: usize = 500;
+
+/// 单张预览图提取上限（8 MiB，防 zip/gzip 炸弹）。
+pub const MAX_SINGLE_PREVIEW_BYTES: usize = 8 * 1024 * 1024;
+
+/// 单次树形预览顺带提取预览图的总预算上限（64 MiB）。
+pub const MAX_TOTAL_PREVIEW_BYTES: usize = 64 * 1024 * 1024;
+
+/// 树形预览归档条目数上限（防超大归档 OOM）。
+pub const MAX_ARCHIVE_ENTRIES: usize = 50_000;
+
+/// 预览图缓存目录总容量上限（256 MiB，超出按 LRU 回收）。
+pub const MAX_CACHE_DIR_BYTES: u64 = 256 * 1024 * 1024;
+
+/// unitypackage `pathname` 条目单条上限（16 KiB，防伪造超大 pathname 炸弹）。
+const MAX_PATHNAME_BYTES: usize = 16 * 1024;
+
+/// 预览图可识别的图像扩展名（小写、不含点）。
+const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+
+/// 缓存检索候选扩展名顺序。
+const CACHE_LOOKUP_EXTS: [&str; 7] = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "bin"];
+
+/// 树形资产预览的输入条目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetTreeEntry {
+    pub path: String,
+    pub size: u64,
+    pub is_dir: bool,
+    pub guid: Option<String>,
+    pub has_preview: bool,
+    pub preview_key: Option<String>,
+}
+
+/// 压缩包目录树节点（供前端可折叠目录树与缩略图灯箱消费）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetTreeNode {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub guid: Option<String>,
+    pub has_preview: bool,
+    pub is_image: bool,
+    pub preview_key: Option<String>,
+    pub children: Vec<AssetTreeNode>,
+}
+
+/// 压缩包树形预览结果（含单次遍历顺带缓存的预览图路径映射）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveTreePreview {
+    pub path: PathBuf,
+    pub format: String,
+    pub total_entries: usize,
+    pub truncated: bool,
+    pub tree: Vec<AssetTreeNode>,
+    pub cached_previews: HashMap<String, PathBuf>,
+}
 
 /// 压缩包内单个条目摘要（预览用，不含内容）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -344,58 +405,973 @@ pub fn preview_archive(path: &Path, limit: usize) -> Result<ArchivePreview, Stri
 
 /// unitypackage 单次遍历：解析真实资源路径，同时完成完整性校验。
 ///
-/// unitypackage 的 tar 结构是 `{guid}/asset` + `{guid}/pathname` + …，
-/// 直接列 GUID 目录对用户毫无意义；预览取的是 `pathname` 的内容（`Assets/…`），
-/// 大小取同 GUID 下 `asset` 的字节数——与 zip 的「中央目录一次解析两用」对称，
-/// 完整性判定与预览共用这一次遍历。
-///
-/// gzip+tar 无尾置索引，截断只能顺序解压到流末尾才发现；且 tar 迭代遇结尾零块
-/// 即停止、不会读完 gzip 余下字节，故遍历后还需把内层流读干以触发 CRC32/ISIZE。
+/// 底层与树形预览共享 `unitypackage_walk_core`（`extract_previews = false`），
+/// 避免为完整性判定与预览遍历两次 gzip+tar 流。
 fn unitypackage_walk(path: &Path) -> Option<Vec<EntryInfo>> {
-    let fh = std::fs::File::open(path).ok()?;
-    let dec = GzDecoder::new(fh);
-    let mut archive = Archive::new(dec);
-    let entries = archive.entries().ok()?;
-
-    let mut asset_sizes: HashMap<String, u64> = HashMap::new();
-    // 存原始字节，延后到码页定下来再解码——tar 同样是一个包一种编码。
-    let mut named: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut sink = std::io::sink();
-
-    for entry in entries {
-        let mut e = entry.ok()?;
-        let raw = e.path_bytes().into_owned();
-        let (guid, base) = split_tar_path(&raw)?;
-        if base.eq_ignore_ascii_case("asset") {
-            asset_sizes.insert(guid, e.size());
-            std::io::copy(&mut e, &mut sink).ok()?;
-        } else if base.eq_ignore_ascii_case("pathname") {
-            let mut buf = Vec::new();
-            e.read_to_end(&mut buf).ok()?;
-            named.push((guid, trim_bytes(&buf).to_vec()));
-        } else {
-            std::io::copy(&mut e, &mut sink).ok()?;
-        }
-    }
-    std::io::copy(&mut archive.into_inner(), &mut sink).ok()?;
-
-    // 整包统一解码（与 zip 侧同构：一个包只有一个打包者、一种编码）。
-    let enc = {
-        let raws: Vec<&[u8]> = named.iter().map(|(_, b)| b.as_slice()).collect();
-        pick_decoder(&raws)
-    };
-
-    let mut out: Vec<EntryInfo> = named
+    let walked = unitypackage_walk_core(path, false, None).ok()?;
+    let mut out: Vec<EntryInfo> = walked
+        .entries
         .into_iter()
-        .map(|(guid, raw)| EntryInfo {
-            name: enc.decode(&raw).0.into_owned(),
-            size: asset_sizes.get(&guid).copied().unwrap_or(0),
+        .map(|item| EntryInfo {
+            name: item.name,
+            size: item.size,
             compressed_size: None,
             method: "unitypackage".to_string(),
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Some(out)
+}
+
+struct UnityWalkItem {
+    guid: String,
+    name: String,
+    size: u64,
+    has_asset: bool,
+    has_preview: bool,
+}
+
+struct UnityWalkResult {
+    entries: Vec<UnityWalkItem>,
+    total_entries: usize,
+    truncated: bool,
+    cached_previews: HashMap<String, PathBuf>,
+    wrote_any_cache: bool,
+}
+
+enum ReadBoundedError {
+    Io(std::io::Error),
+    Exceeded(usize),
+}
+
+/// 严格按 `Read::take((cap + 1) as u64)` 读取，防伪造头部的 zip/gzip 炸弹。
+fn read_bounded<R: Read>(reader: &mut R, cap: usize) -> Result<Vec<u8>, ReadBoundedError> {
+    let mut buf = Vec::new();
+    let limit = (cap as u64).saturating_add(1);
+    reader
+        .take(limit)
+        .read_to_end(&mut buf)
+        .map_err(ReadBoundedError::Io)?;
+    if buf.len() > cap {
+        return Err(ReadBoundedError::Exceeded(cap));
+    }
+    Ok(buf)
+}
+
+/// 单次流式遍历 unitypackage：
+/// - `extract_previews = false`：快速完整性校验与平铺预览，不做预览图提取与落盘；
+/// - `extract_previews = true`：在同一趟 gzip+tar 遍历中产出目录树元数据并按预算缓存 `preview.png`。
+///
+/// 无论哪种模式，正常路径都必须把 gzip 内层流读干以触发 CRC32/ISIZE 校验。
+fn unitypackage_walk_core(
+    path: &Path,
+    extract_previews: bool,
+    cache_target: Option<&Path>,
+) -> Result<UnityWalkResult, String> {
+    let fh =
+        std::fs::File::open(path).map_err(|e| format!("无法打开归档：{} ({e})", path.display()))?;
+    let dec = GzDecoder::new(fh);
+    let mut archive = Archive::new(dec);
+    let entries = archive
+        .entries()
+        .map_err(|e| format!("无法解析归档条目：{} ({e})", path.display()))?;
+
+    let mut asset_sizes: HashMap<String, u64> = HashMap::new();
+    let mut preview_guids: HashSet<String> = HashSet::new();
+    let mut cached_previews: HashMap<String, PathBuf> = HashMap::new();
+    let mut named: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut total_named: usize = 0;
+    let mut truncated = false;
+    let mut preview_bytes_used: usize = 0;
+    let mut wrote_any_cache = false;
+    let mut sink = std::io::sink();
+
+    for entry in entries {
+        let mut e = entry.map_err(|err| format!("读取归档条目失败：{} ({err})", path.display()))?;
+        let raw = e.path_bytes().into_owned();
+        let Some((raw_guid, base)) = split_tar_path(&raw) else {
+            if e.header().entry_type().is_dir() {
+                continue;
+            }
+            return Err(format!("无法解析，文件可能已损坏：{}", path.display()));
+        };
+        let guid = normalize_tar_guid(&raw_guid).to_string();
+
+        if base.eq_ignore_ascii_case("asset") {
+            if !extract_previews || asset_sizes.len() < MAX_ARCHIVE_ENTRIES {
+                asset_sizes.insert(guid, e.size());
+            }
+            std::io::copy(&mut e, &mut sink)
+                .map_err(|err| format!("读取归档内容失败：{} ({err})", path.display()))?;
+        } else if base.eq_ignore_ascii_case("pathname") {
+            match read_bounded(&mut e, MAX_PATHNAME_BYTES) {
+                Ok(buf) => {
+                    total_named += 1;
+                    if !extract_previews || named.len() < MAX_ARCHIVE_ENTRIES {
+                        named.push((guid, trim_bytes(&buf).to_vec()));
+                    } else {
+                        truncated = true;
+                    }
+                }
+                Err(ReadBoundedError::Exceeded(_)) => {
+                    return Err(format!(
+                        "归档 pathname 体积异常，已中止解析：{}",
+                        path.display()
+                    ));
+                }
+                Err(ReadBoundedError::Io(err)) => {
+                    return Err(format!("读取 pathname 失败：{} ({err})", path.display()));
+                }
+            }
+        } else if extract_previews && base.eq_ignore_ascii_case("preview.png") {
+            if e.size() == 0 {
+                std::io::copy(&mut e, &mut sink)
+                    .map_err(|err| format!("读取归档内容失败：{} ({err})", path.display()))?;
+                continue;
+            }
+            if validate_entry_key(&guid).is_err() {
+                std::io::copy(&mut e, &mut sink)
+                    .map_err(|err| format!("读取归档内容失败：{} ({err})", path.display()))?;
+                continue;
+            }
+            if preview_guids.len() < MAX_ARCHIVE_ENTRIES {
+                preview_guids.insert(guid.clone());
+            }
+
+            let mut handled = false;
+            if let Some(archive_cache_dir) = cache_target {
+                let safe = safe_key_filename(&guid);
+                if let Some(existing) = find_cached_file(archive_cache_dir, &safe) {
+                    let _ = touch_file_mtime(&existing);
+                    cached_previews.insert(guid.clone(), existing);
+                    std::io::copy(&mut e, &mut sink)
+                        .map_err(|err| format!("读取归档内容失败：{} ({err})", path.display()))?;
+                    handled = true;
+                } else {
+                    let remaining = MAX_TOTAL_PREVIEW_BYTES.saturating_sub(preview_bytes_used);
+                    let entry_cap = MAX_SINGLE_PREVIEW_BYTES.min(remaining);
+                    if entry_cap > 0 && e.size() <= entry_cap as u64 {
+                        match read_bounded(&mut e, entry_cap) {
+                            Ok(bytes) if !bytes.is_empty() => {
+                                let ext = detect_image_ext(&bytes, Some("preview.png"));
+                                let dest = archive_cache_dir.join(format!("{safe}.{ext}"));
+                                if write_file_atomic(&dest, &bytes).is_ok() {
+                                    preview_bytes_used =
+                                        preview_bytes_used.saturating_add(bytes.len());
+                                    cached_previews.insert(guid.clone(), dest);
+                                    wrote_any_cache = true;
+                                }
+                                handled = true;
+                            }
+                            Ok(_) => {
+                                handled = true;
+                            }
+                            Err(ReadBoundedError::Exceeded(_)) => {
+                                std::io::copy(&mut e, &mut sink).map_err(|err| {
+                                    format!("读取归档内容失败：{} ({err})", path.display())
+                                })?;
+                                handled = true;
+                            }
+                            Err(ReadBoundedError::Io(err)) => {
+                                return Err(format!("读取预览图失败：{} ({err})", path.display()));
+                            }
+                        }
+                    }
+                }
+            }
+            if !handled {
+                std::io::copy(&mut e, &mut sink)
+                    .map_err(|err| format!("读取归档内容失败：{} ({err})", path.display()))?;
+            }
+        } else {
+            std::io::copy(&mut e, &mut sink)
+                .map_err(|err| format!("读取归档内容失败：{} ({err})", path.display()))?;
+        }
+    }
+
+    std::io::copy(&mut archive.into_inner(), &mut sink)
+        .map_err(|err| format!("归档校验失败，文件可能已损坏：{} ({err})", path.display()))?;
+
+    let enc = {
+        let raws: Vec<&[u8]> = named.iter().map(|(_, b)| b.as_slice()).collect();
+        pick_decoder(&raws)
+    };
+
+    let items: Vec<UnityWalkItem> = named
+        .into_iter()
+        .map(|(guid, raw)| {
+            let has_asset = asset_sizes.contains_key(&guid);
+            let size = asset_sizes.get(&guid).copied().unwrap_or(0);
+            let has_preview = preview_guids.contains(&guid);
+            UnityWalkItem {
+                guid,
+                name: enc.decode(&raw).0.into_owned(),
+                size,
+                has_asset,
+                has_preview,
+            }
+        })
+        .collect();
+
+    Ok(UnityWalkResult {
+        entries: items,
+        total_entries: total_named,
+        truncated,
+        cached_previews,
+        wrote_any_cache,
+    })
+}
+
+/// 校验归档条目键安全性：拒绝 `..`、NUL、控制字符、前导 `/` / `\` 与 Windows 盘符前缀（如 `C:`）。
+pub fn validate_entry_key(key: &str) -> Result<(), String> {
+    if key.is_empty() {
+        return Err("条目键不能为空".to_string());
+    }
+    if key.bytes().any(|b| b == 0) || key.chars().any(char::is_control) {
+        return Err("条目键包含非法控制字符或 NUL 字节".to_string());
+    }
+    if key.starts_with('/') || key.starts_with('\\') {
+        return Err(format!("条目键禁止使用绝对路径：{key}"));
+    }
+    let bytes = key.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(format!("条目键禁止包含盘符前缀：{key}"));
+    }
+    if key.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err(format!("条目键禁止路径穿越（..）：{key}"));
+    }
+    Ok(())
+}
+
+/// 按路径折叠为可展开目录树，目录优先、名称排序，并汇总目录体积。
+pub fn build_asset_tree(entries: &[AssetTreeEntry]) -> Vec<AssetTreeNode> {
+    struct BuilderNode {
+        name: String,
+        path: String,
+        is_dir: bool,
+        size: u64,
+        guid: Option<String>,
+        has_preview: bool,
+        is_image: bool,
+        preview_key: Option<String>,
+        children: HashMap<String, BuilderNode>,
+    }
+
+    fn finalize(map: HashMap<String, BuilderNode>) -> Vec<AssetTreeNode> {
+        let mut out: Vec<AssetTreeNode> = map
+            .into_values()
+            .map(|node| {
+                let children = finalize(node.children);
+                let is_dir = node.is_dir || !children.is_empty();
+                let size = if is_dir {
+                    children
+                        .iter()
+                        .fold(0u64, |acc, c| acc.saturating_add(c.size))
+                } else {
+                    node.size
+                };
+                AssetTreeNode {
+                    name: node.name,
+                    path: node.path,
+                    is_dir,
+                    size,
+                    guid: node.guid,
+                    has_preview: if is_dir { false } else { node.has_preview },
+                    is_image: if is_dir { false } else { node.is_image },
+                    preview_key: if is_dir { None } else { node.preview_key },
+                    children,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            (!a.is_dir, a.name.to_ascii_lowercase(), a.name.as_str()).cmp(&(
+                !b.is_dir,
+                b.name.to_ascii_lowercase(),
+                b.name.as_str(),
+            ))
+        });
+        out
+    }
+
+    let mut root: HashMap<String, BuilderNode> = HashMap::new();
+
+    for entry in entries {
+        let first_line = entry.path.split(['\r', '\n']).next().unwrap_or("").trim();
+        if first_line.is_empty() {
+            continue;
+        }
+        let normalized = first_line.replace('\\', "/");
+        let explicit_dir = entry.is_dir || normalized.ends_with('/');
+
+        let mut segments: Vec<&str> = Vec::new();
+        for seg in normalized.split('/') {
+            if seg.is_empty() || seg == "." {
+                continue;
+            }
+            if seg == ".." || seg.chars().any(char::is_control) {
+                segments.clear();
+                break;
+            }
+            segments.push(seg);
+        }
+        if segments.is_empty() {
+            continue;
+        }
+
+        let mut cur_map = &mut root;
+        let mut cur_path = String::new();
+
+        for (idx, seg) in segments.iter().enumerate() {
+            if !cur_path.is_empty() {
+                cur_path.push('/');
+            }
+            cur_path.push_str(seg);
+            let is_last = idx + 1 == segments.len();
+
+            if !is_last {
+                let node = cur_map
+                    .entry((*seg).to_string())
+                    .or_insert_with(|| BuilderNode {
+                        name: (*seg).to_string(),
+                        path: cur_path.clone(),
+                        is_dir: true,
+                        size: 0,
+                        guid: None,
+                        has_preview: false,
+                        is_image: false,
+                        preview_key: None,
+                        children: HashMap::new(),
+                    });
+                node.is_dir = true;
+                node.is_image = false;
+                node.has_preview = false;
+                node.preview_key = None;
+                cur_map = &mut node.children;
+            } else {
+                let is_image = !explicit_dir && is_image_path(&cur_path);
+                let preview_key = if explicit_dir {
+                    None
+                } else {
+                    entry.preview_key.clone().or_else(|| {
+                        default_preview_key(
+                            &cur_path,
+                            entry.guid.as_deref(),
+                            entry.has_preview,
+                            is_image,
+                        )
+                    })
+                };
+
+                if let Some(existing) = cur_map.get_mut(*seg) {
+                    if existing.is_dir {
+                        if existing.guid.is_none() && entry.guid.is_some() {
+                            existing.guid = entry.guid.clone();
+                        }
+                    } else if !explicit_dir {
+                        existing.size = entry.size;
+                        existing.guid = entry.guid.clone();
+                        existing.has_preview = entry.has_preview;
+                        existing.is_image = is_image;
+                        existing.preview_key = preview_key;
+                    }
+                } else {
+                    cur_map.insert(
+                        (*seg).to_string(),
+                        BuilderNode {
+                            name: (*seg).to_string(),
+                            path: cur_path.clone(),
+                            is_dir: explicit_dir,
+                            size: if explicit_dir { 0 } else { entry.size },
+                            guid: entry.guid.clone(),
+                            has_preview: !explicit_dir && entry.has_preview,
+                            is_image,
+                            preview_key,
+                            children: HashMap::new(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    finalize(root)
+}
+
+/// 生成压缩包目录树预览（unitypackage 在单次流式遍历内同时完成校验、建树与预览图缓存）。
+pub fn preview_archive_tree(
+    path: &Path,
+    cache_dir: Option<&Path>,
+) -> Result<ArchiveTreePreview, String> {
+    let effective_cache = resolve_cache_dir(cache_dir);
+
+    match ext_of(path).as_deref() {
+        Some("zip") => {
+            let Some(mut entries) = zip_entries(path) else {
+                return Err(format!("无法解析，文件可能已损坏：{}", path.display()));
+            };
+            let total_entries = entries.len();
+            let truncated = total_entries > MAX_ARCHIVE_ENTRIES;
+            if truncated {
+                entries.truncate(MAX_ARCHIVE_ENTRIES);
+            }
+
+            let archive_cache_dir = effective_cache
+                .as_ref()
+                .and_then(|root| archive_fingerprint(path).ok().map(|fp| root.join(fp)))
+                .filter(|dir| dir.is_dir());
+
+            let mut cached_previews: HashMap<String, PathBuf> = HashMap::new();
+            let tree_entries: Vec<AssetTreeEntry> = entries
+                .into_iter()
+                .map(|e| {
+                    let is_dir = e.name.ends_with('/') || e.name.ends_with('\\');
+                    let norm_key = normalize_entry_key_for_lookup(&e.name);
+                    let is_img = !is_dir && is_image_path(&norm_key);
+                    let preview_key = if is_img && validate_entry_key(&norm_key).is_ok() {
+                        if let Some(ref dir) = archive_cache_dir {
+                            let safe = safe_key_filename(&norm_key);
+                            if let Some(hit) = find_cached_file(dir, &safe) {
+                                let _ = touch_file_mtime(&hit);
+                                cached_previews.insert(norm_key.clone(), hit);
+                            }
+                        }
+                        Some(norm_key)
+                    } else {
+                        None
+                    };
+                    AssetTreeEntry {
+                        path: e.name,
+                        size: e.size,
+                        is_dir,
+                        guid: None,
+                        has_preview: false,
+                        preview_key,
+                    }
+                })
+                .collect();
+
+            Ok(ArchiveTreePreview {
+                path: path.to_path_buf(),
+                format: "zip".to_string(),
+                total_entries,
+                truncated,
+                tree: build_asset_tree(&tree_entries),
+                cached_previews,
+            })
+        }
+        Some("unitypackage") => {
+            let archive_cache_dir = effective_cache
+                .as_ref()
+                .and_then(|root| archive_fingerprint(path).ok().map(|fp| root.join(fp)));
+
+            let walked = unitypackage_walk_core(path, true, archive_cache_dir.as_deref())?;
+            if walked.wrote_any_cache
+                && let Some(ref cache_root) = effective_cache
+            {
+                evict_cache_lru(cache_root, MAX_CACHE_DIR_BYTES);
+            }
+
+            let tree_entries: Vec<AssetTreeEntry> = walked
+                .entries
+                .into_iter()
+                .map(|item| {
+                    let is_dir = !item.has_asset && !item.has_preview;
+                    let is_img = !is_dir && is_image_path(&item.name);
+                    let preview_key = if is_dir {
+                        None
+                    } else if item.has_preview {
+                        Some(item.guid.clone())
+                    } else if is_img {
+                        Some(format!("{}/asset", item.guid))
+                    } else {
+                        None
+                    };
+                    AssetTreeEntry {
+                        path: item.name,
+                        size: item.size,
+                        is_dir,
+                        guid: Some(item.guid),
+                        has_preview: item.has_preview,
+                        preview_key,
+                    }
+                })
+                .collect();
+
+            Ok(ArchiveTreePreview {
+                path: path.to_path_buf(),
+                format: "unitypackage".to_string(),
+                total_entries: walked.total_entries,
+                truncated: walked.truncated,
+                tree: build_asset_tree(&tree_entries),
+                cached_previews: walked.cached_previews,
+            })
+        }
+        _ => Err(format!(
+            "不支持的格式（仅 zip / unitypackage）：{}",
+            path.display()
+        )),
+    }
+}
+
+/// 按需提取压缩包内指定预览图或贴图到受控缓存目录，并执行容量上限与防炸弹守卫。
+pub fn extract_archive_preview_image(
+    archive: &Path,
+    key: &str,
+    max_bytes: usize,
+    cache_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    validate_entry_key(key)?;
+    let cap = max_bytes.min(MAX_SINGLE_PREVIEW_BYTES);
+    if cap == 0 {
+        return Err("单文件字节上限必须大于 0".to_string());
+    }
+
+    let cache_root =
+        resolve_cache_dir(cache_dir).ok_or_else(|| "无法解析预览缓存目录".to_string())?;
+    let fp = archive_fingerprint(archive)?;
+    let archive_cache_dir = cache_root.join(fp);
+    let safe = safe_key_filename(key);
+
+    if let Some(hit) = find_cached_file(&archive_cache_dir, &safe)
+        && let Ok(meta) = std::fs::metadata(&hit)
+    {
+        if meta.len() > cap as u64 {
+            return Err(format!("预览图体积超出上限（最大 {cap} 字节）：{key}"));
+        }
+        let _ = touch_file_mtime(&hit);
+        return Ok(hit);
+    }
+
+    let (bytes, hint_name) = match ext_of(archive).as_deref() {
+        Some("zip") => extract_zip_entry_bounded(archive, key, cap)?,
+        Some("unitypackage") => extract_unitypackage_entry_bounded(archive, key, cap)?,
+        _ => {
+            return Err(format!(
+                "不支持的格式（仅 zip / unitypackage）：{}",
+                archive.display()
+            ));
+        }
+    };
+
+    if bytes.is_empty() {
+        return Err(format!("预览图为空：{key}"));
+    }
+
+    let ext = detect_image_ext(&bytes, hint_name.as_deref().or(Some(key)));
+    let dest = archive_cache_dir.join(format!("{safe}.{ext}"));
+    write_file_atomic(&dest, &bytes)?;
+    evict_cache_lru(&cache_root, MAX_CACHE_DIR_BYTES);
+    Ok(dest)
+}
+
+fn extract_zip_entry_bounded(
+    archive: &Path,
+    key: &str,
+    cap: usize,
+) -> Result<(Vec<u8>, Option<String>), String> {
+    use zip::read::HasZipMetadata;
+
+    let fh = std::fs::File::open(archive)
+        .map_err(|e| format!("无法打开归档：{} ({e})", archive.display()))?;
+    let mut zip = zip::ZipArchive::new(fh)
+        .map_err(|_| format!("无法解析，文件可能已损坏：{}", archive.display()))?;
+    let n = zip.len().min(MAX_ARCHIVE_ENTRIES);
+
+    let mut raws: Vec<(Vec<u8>, bool)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let f = zip
+            .by_index_raw(i)
+            .map_err(|_| format!("无法解析，文件可能已损坏：{}", archive.display()))?;
+        raws.push((
+            f.name_raw().to_vec(),
+            f.get_metadata().flags.as_u16() & FLAG_LANGUAGE_ENCODING != 0,
+        ));
+    }
+
+    let ambiguous: Vec<&[u8]> = raws
+        .iter()
+        .filter(|(_, utf8)| !*utf8)
+        .map(|(nm, _)| nm.as_slice())
+        .collect();
+    let enc = pick_decoder(&ambiguous);
+    let wanted_norm = normalize_entry_key_for_lookup(key);
+
+    let mut matched_idx = None;
+    let mut matched_name = None;
+    for (idx, (nm, utf8)) in raws.into_iter().enumerate() {
+        let decoded = if utf8 {
+            String::from_utf8_lossy(&nm).into_owned()
+        } else {
+            enc.decode(&nm).0.into_owned()
+        };
+        if decoded == key || normalize_entry_key_for_lookup(&decoded) == wanted_norm {
+            matched_idx = Some(idx);
+            matched_name = Some(decoded);
+            break;
+        }
+    }
+
+    let Some(idx) = matched_idx else {
+        return Err(format!("归档中未找到目标条目：{key}"));
+    };
+
+    let mut entry = zip
+        .by_index(idx)
+        .map_err(|e| format!("无法读取归档条目：{key} ({e})"))?;
+    match read_bounded(&mut entry, cap) {
+        Ok(bytes) => Ok((bytes, matched_name)),
+        Err(ReadBoundedError::Exceeded(limit)) => {
+            Err(format!("预览图体积超出上限（最大 {limit} 字节）：{key}"))
+        }
+        Err(ReadBoundedError::Io(e)) => Err(format!("读取归档条目失败：{key} ({e})")),
+    }
+}
+
+fn extract_unitypackage_entry_bounded(
+    archive: &Path,
+    key: &str,
+    cap: usize,
+) -> Result<(Vec<u8>, Option<String>), String> {
+    enum TargetKind {
+        PreviewOnly,
+        AssetOnly,
+        PreviewOrAsset,
+    }
+
+    let norm_key = key.replace('\\', "/");
+    let (target_guid, kind) =
+        if let Some(prefix) = strip_suffix_ignore_ascii_case(&norm_key, "/preview.png") {
+            (prefix.to_string(), TargetKind::PreviewOnly)
+        } else if let Some(prefix) = strip_suffix_ignore_ascii_case(&norm_key, "/asset") {
+            (prefix.to_string(), TargetKind::AssetOnly)
+        } else {
+            (norm_key, TargetKind::PreviewOrAsset)
+        };
+
+    let fh = std::fs::File::open(archive)
+        .map_err(|e| format!("无法打开归档：{} ({e})", archive.display()))?;
+    let dec = GzDecoder::new(fh);
+    let mut tar = Archive::new(dec);
+    let entries = tar
+        .entries()
+        .map_err(|_| format!("无法解析，文件可能已损坏：{}", archive.display()))?;
+
+    let mut fallback_asset: Option<Vec<u8>> = None;
+    let mut fallback_asset_exceeded = false;
+    let mut pathname_hint: Option<String> = None;
+    let max_tar_scan = MAX_ARCHIVE_ENTRIES.saturating_mul(4);
+
+    for (seen, entry) in entries.enumerate() {
+        if seen >= max_tar_scan {
+            return Err(format!("归档条目数超出安全上限：{}", archive.display()));
+        }
+        let mut e =
+            entry.map_err(|err| format!("读取归档条目失败：{} ({err})", archive.display()))?;
+        let raw = e.path_bytes().into_owned();
+        let Some((raw_guid, base)) = split_tar_path(&raw) else {
+            continue;
+        };
+        let guid = normalize_tar_guid(&raw_guid);
+        if guid != target_guid {
+            continue;
+        }
+
+        if base.eq_ignore_ascii_case("pathname") {
+            if let Ok(buf) = read_bounded(&mut e, MAX_PATHNAME_BYTES) {
+                let text = String::from_utf8_lossy(trim_bytes(&buf)).into_owned();
+                if !text.is_empty() {
+                    pathname_hint = Some(text);
+                }
+            }
+            continue;
+        }
+
+        match kind {
+            TargetKind::PreviewOnly if base.eq_ignore_ascii_case("preview.png") => {
+                return match read_bounded(&mut e, cap) {
+                    Ok(bytes) => Ok((bytes, Some("preview.png".to_string()))),
+                    Err(ReadBoundedError::Exceeded(limit)) => {
+                        Err(format!("预览图体积超出上限（最大 {limit} 字节）：{key}"))
+                    }
+                    Err(ReadBoundedError::Io(err)) => Err(format!("读取预览图失败：{key} ({err})")),
+                };
+            }
+            TargetKind::AssetOnly if base.eq_ignore_ascii_case("asset") => {
+                return match read_bounded(&mut e, cap) {
+                    Ok(bytes) => Ok((bytes, pathname_hint)),
+                    Err(ReadBoundedError::Exceeded(limit)) => {
+                        Err(format!("预览图体积超出上限（最大 {limit} 字节）：{key}"))
+                    }
+                    Err(ReadBoundedError::Io(err)) => {
+                        Err(format!("读取归档资源失败：{key} ({err})"))
+                    }
+                };
+            }
+            TargetKind::PreviewOrAsset if base.eq_ignore_ascii_case("preview.png") => {
+                if e.size() == 0 {
+                    continue;
+                }
+                return match read_bounded(&mut e, cap) {
+                    Ok(bytes) => Ok((bytes, Some("preview.png".to_string()))),
+                    Err(ReadBoundedError::Exceeded(limit)) => {
+                        Err(format!("预览图体积超出上限（最大 {limit} 字节）：{key}"))
+                    }
+                    Err(ReadBoundedError::Io(err)) => Err(format!("读取预览图失败：{key} ({err})")),
+                };
+            }
+            TargetKind::PreviewOrAsset if base.eq_ignore_ascii_case("asset") => {
+                match read_bounded(&mut e, cap) {
+                    Ok(bytes) => fallback_asset = Some(bytes),
+                    Err(ReadBoundedError::Exceeded(_)) => fallback_asset_exceeded = true,
+                    Err(ReadBoundedError::Io(err)) => {
+                        return Err(format!("读取归档资源失败：{key} ({err})"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(bytes) = fallback_asset {
+        return Ok((bytes, pathname_hint));
+    }
+    if fallback_asset_exceeded {
+        return Err(format!("预览图体积超出上限（最大 {cap} 字节）：{key}"));
+    }
+    Err(format!("归档中未找到目标预览：{key}"))
+}
+
+fn strip_suffix_ignore_ascii_case<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    if s.len() < suffix.len() {
+        return None;
+    }
+    let split_at = s.len() - suffix.len();
+    if s.is_char_boundary(split_at) && s[split_at..].eq_ignore_ascii_case(suffix) {
+        Some(&s[..split_at])
+    } else {
+        None
+    }
+}
+
+fn resolve_cache_dir(cache_dir: Option<&Path>) -> Option<PathBuf> {
+    cache_dir
+        .map(Path::to_path_buf)
+        .or_else(crate::config::preview_cache_dir)
+}
+
+fn archive_fingerprint(path: &Path) -> Result<String, String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("无法读取归档元信息：{} ({e})", path.display()))?;
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let size = meta.len();
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    let mut hasher = Sha256::new();
+    hasher.update(canon.to_string_lossy().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(size.to_le_bytes());
+    hasher.update(mtime_ns.to_le_bytes());
+    let digest = hasher.finalize();
+    Ok(hex_encode(&digest[..16]))
+}
+
+fn safe_key_filename(key: &str) -> String {
+    if key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return key.to_ascii_lowercase();
+    }
+    let digest = Sha256::digest(key.as_bytes());
+    format!("k_{}", hex_encode(&digest[..16]))
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn is_image_path(path: &str) -> bool {
+    let clean = path.split(['\r', '\n']).next().unwrap_or("");
+    Path::new(clean)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| IMAGE_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+fn default_preview_key(
+    path: &str,
+    guid: Option<&str>,
+    has_preview: bool,
+    is_image: bool,
+) -> Option<String> {
+    if has_preview {
+        return guid.map(str::to_string);
+    }
+    if is_image {
+        return match guid {
+            Some(g) => Some(format!("{g}/asset")),
+            None => Some(path.to_string()),
+        };
+    }
+    None
+}
+
+fn detect_image_ext(bytes: &[u8], hint_name: Option<&str>) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return "png";
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return "jpg";
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return "gif";
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return "webp";
+    }
+    if bytes.starts_with(b"BM") {
+        return "bmp";
+    }
+    if let Some(name) = hint_name
+        && let Some(ext) = Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+    {
+        match ext.as_str() {
+            "png" => return "png",
+            "jpg" | "jpeg" => return "jpg",
+            "webp" => return "webp",
+            "gif" => return "gif",
+            "bmp" => return "bmp",
+            _ => {}
+        }
+    }
+    "bin"
+}
+
+fn normalize_tar_guid(raw_guid: &str) -> &str {
+    raw_guid.strip_prefix("./").unwrap_or(raw_guid)
+}
+
+fn normalize_entry_key_for_lookup(raw: &str) -> String {
+    let s = raw.replace('\\', "/");
+    s.trim_start_matches("./").to_string()
+}
+
+fn find_cached_file(archive_cache_dir: &Path, safe_key: &str) -> Option<PathBuf> {
+    for ext in CACHE_LOOKUP_EXTS {
+        let candidate = archive_cache_dir.join(format!("{safe_key}.{ext}"));
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn touch_file_mtime(path: &Path) -> std::io::Result<()> {
+    let f = std::fs::OpenOptions::new().write(true).open(path)?;
+    f.set_modified(SystemTime::now())
+}
+
+fn write_file_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建预览缓存目录失败: {e}"))?;
+    }
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dest.with_extension(format!("tmp.{}.{seq}", std::process::id()));
+    std::fs::write(&tmp, bytes).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("写入预览缓存失败: {e}")
+    })?;
+    if std::fs::rename(&tmp, dest).is_ok() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(dest);
+    if let Err(e) = std::fs::rename(&tmp, dest) {
+        let _ = std::fs::remove_file(&tmp);
+        if dest.is_file() {
+            return Ok(());
+        }
+        return Err(format!("提交预览缓存失败: {e}"));
+    }
+    Ok(())
+}
+
+/// 按 mtime 升序（最久未访问/未写入优先）淘汰超出总预算的缓存文件，并清理空指纹子目录。
+fn evict_cache_lru(cache_root: &Path, max_bytes: u64) {
+    let Ok(rd) = std::fs::read_dir(cache_root) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    let mut total: u64 = 0;
+
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            subdirs.push(p.clone());
+            if let Ok(inner) = std::fs::read_dir(&p) {
+                for f in inner.flatten() {
+                    let fp = f.path();
+                    let name = f.file_name();
+                    if name.to_string_lossy().contains(".tmp.") || !fp.is_file() {
+                        continue;
+                    }
+                    if let Ok(meta) = std::fs::metadata(&fp) {
+                        let size = meta.len();
+                        let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+                        total = total.saturating_add(size);
+                        files.push((fp, size, mtime));
+                    }
+                }
+            }
+        } else if p.is_file() {
+            let name = entry.file_name();
+            if name.to_string_lossy().contains(".tmp.") {
+                continue;
+            }
+            if let Ok(meta) = std::fs::metadata(&p) {
+                let size = meta.len();
+                let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+                total = total.saturating_add(size);
+                files.push((p, size, mtime));
+            }
+        }
+    }
+
+    if total <= max_bytes {
+        return;
+    }
+
+    files.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+
+    for (path, size, _) in files {
+        if total <= max_bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
+
+    for dir in subdirs {
+        let is_empty = std::fs::read_dir(&dir)
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false);
+        if is_empty {
+            let _ = std::fs::remove_dir(&dir);
+        }
+    }
 }
 
 /// `{guid}/pathname` → `(guid, pathname)`。
@@ -735,5 +1711,475 @@ mod tests {
         assert!(is_checkable(Path::new("a.UnityPackage")));
         assert!(!is_checkable(Path::new("a.rar")));
         assert!(!is_checkable(Path::new("a")));
+    }
+
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "bvt_integrity_dir_{}_{}_{tag}",
+            std::process::id(),
+            seq
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn fake_png_bytes(payload_len: usize) -> Vec<u8> {
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        out.resize(8 + payload_len, 0x42);
+        out
+    }
+
+    fn fake_jpg_bytes(payload_len: usize) -> Vec<u8> {
+        let mut out = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        out.resize(4 + payload_len, 0x24);
+        out
+    }
+
+    struct TestUnityEntry<'a> {
+        guid: &'a str,
+        pathname: &'a str,
+        asset: Option<&'a [u8]>,
+        preview: Option<&'a [u8]>,
+    }
+
+    fn build_unitypackage(items: &[TestUnityEntry<'_>]) -> Vec<u8> {
+        let mut tar_buf = Vec::new();
+        {
+            let mut b = tar::Builder::new(&mut tar_buf);
+            for item in items {
+                let mut h_pn = tar::Header::new_gnu();
+                h_pn.set_size(item.pathname.len() as u64);
+                h_pn.set_cksum();
+                b.append_data(
+                    &mut h_pn,
+                    format!("{}/pathname", item.guid),
+                    item.pathname.as_bytes(),
+                )
+                .unwrap();
+
+                if let Some(asset) = item.asset {
+                    let mut h_a = tar::Header::new_gnu();
+                    h_a.set_size(asset.len() as u64);
+                    h_a.set_cksum();
+                    b.append_data(&mut h_a, format!("{}/asset", item.guid), asset)
+                        .unwrap();
+                }
+                if let Some(preview) = item.preview {
+                    let mut h_p = tar::Header::new_gnu();
+                    h_p.set_size(preview.len() as u64);
+                    h_p.set_cksum();
+                    b.append_data(&mut h_p, format!("{}/preview.png", item.guid), preview)
+                        .unwrap();
+                }
+            }
+            b.finish().unwrap();
+        }
+        let mut e = GzEncoder::new(Vec::new(), Compression::default());
+        e.write_all(&tar_buf).unwrap();
+        e.finish().unwrap()
+    }
+
+    fn build_zip_with_files(files: &[(&str, &[u8], zip::CompressionMethod)]) -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            for (name, data, method) in files {
+                let o = zip::write::SimpleFileOptions::default().compression_method(*method);
+                w.start_file(*name, o).unwrap();
+                w.write_all(data).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn validate_entry_key_accepts_safe_keys_and_rejects_dangerous_ones() {
+        for ok in [
+            "0123456789abcdef0123456789abcdef",
+            "0123456789abcdef0123456789abcdef/asset",
+            "0123456789abcdef0123456789abcdef/preview.png",
+            "Assets/Textures/body.png",
+            "模型/贴图/身体.png",
+            "file..name.png",
+        ] {
+            assert!(validate_entry_key(ok).is_ok(), "should accept {ok}");
+        }
+
+        for bad in [
+            "",
+            "..",
+            "../secret.png",
+            "a/../b.png",
+            "a/..",
+            r"a\..\b.png",
+            "/etc/passwd",
+            r"\Windows\System32",
+            "C:",
+            "C:/Windows/win.ini",
+            r"d:\secret.png",
+            "foo\0bar.png",
+            "foo\nbar.png",
+            "foo\rbar.png",
+            "foo\tbar.png",
+            "foo\x1fbar.png",
+            "foo\x7fbar.png",
+        ] {
+            assert!(validate_entry_key(bad).is_err(), "should reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn build_asset_tree_nests_sorts_aggregates_and_preserves_unity_dirs() {
+        let entries = vec![
+            AssetTreeEntry {
+                path: "Assets/Textures/body.png\n00".to_string(),
+                size: 2048,
+                is_dir: false,
+                guid: Some("aaaa0000000000000000000000000001".to_string()),
+                has_preview: true,
+                preview_key: None,
+            },
+            AssetTreeEntry {
+                path: "Assets/Textures".to_string(),
+                size: 0,
+                is_dir: true,
+                guid: Some("aaaa0000000000000000000000000000".to_string()),
+                has_preview: false,
+                preview_key: None,
+            },
+            AssetTreeEntry {
+                path: r"Assets\Models\avatar.prefab".to_string(),
+                size: 1024,
+                is_dir: false,
+                guid: Some("aaaa0000000000000000000000000002".to_string()),
+                has_preview: false,
+                preview_key: None,
+            },
+            AssetTreeEntry {
+                path: "Assets/readme.txt".to_string(),
+                size: 100,
+                is_dir: false,
+                guid: Some("aaaa0000000000000000000000000003".to_string()),
+                has_preview: false,
+                preview_key: None,
+            },
+            AssetTreeEntry {
+                path: "Assets/Textures/raw_tex.jpg".to_string(),
+                size: 512,
+                is_dir: false,
+                guid: Some("aaaa0000000000000000000000000004".to_string()),
+                has_preview: false,
+                preview_key: None,
+            },
+            AssetTreeEntry {
+                path: "../evil/escape.png".to_string(),
+                size: 999,
+                is_dir: false,
+                guid: None,
+                has_preview: false,
+                preview_key: None,
+            },
+        ];
+
+        let tree = build_asset_tree(&entries);
+        assert_eq!(tree.len(), 1);
+        let assets = &tree[0];
+        assert_eq!(assets.name, "Assets");
+        assert!(assets.is_dir);
+        assert_eq!(assets.size, 2048 + 1024 + 100 + 512);
+        assert_eq!(assets.children.len(), 3);
+        assert_eq!(assets.children[0].name, "Models");
+        assert!(assets.children[0].is_dir);
+        assert_eq!(assets.children[1].name, "Textures");
+        assert!(assets.children[1].is_dir);
+        assert_eq!(
+            assets.children[1].guid.as_deref(),
+            Some("aaaa0000000000000000000000000000")
+        );
+        assert_eq!(assets.children[1].size, 2048 + 512);
+        assert_eq!(assets.children[2].name, "readme.txt");
+        assert!(!assets.children[2].is_dir);
+        assert!(!assets.children[2].is_image);
+        assert_eq!(assets.children[2].preview_key, None);
+
+        let tex_children = &assets.children[1].children;
+        assert_eq!(tex_children.len(), 2);
+        assert_eq!(tex_children[0].name, "body.png");
+        assert!(tex_children[0].has_preview);
+        assert!(tex_children[0].is_image);
+        assert_eq!(
+            tex_children[0].preview_key.as_deref(),
+            Some("aaaa0000000000000000000000000001")
+        );
+        assert_eq!(tex_children[1].name, "raw_tex.jpg");
+        assert!(!tex_children[1].has_preview);
+        assert!(tex_children[1].is_image);
+        assert_eq!(
+            tex_children[1].preview_key.as_deref(),
+            Some("aaaa0000000000000000000000000004/asset")
+        );
+    }
+
+    #[test]
+    fn preview_archive_tree_unitypackage_single_pass_caches_previews() {
+        let dir = tmp_dir("unity_tree");
+        let cache = dir.join("cache");
+        let pkg_path = dir.join("sample.unitypackage");
+        let g1 = "0123456789abcdef0123456789abcdef";
+        let g2 = "fedcba9876543210fedcba9876543210";
+        let g_dir = "11111111111111111111111111111111";
+        let png = fake_png_bytes(64);
+        let jpg = fake_jpg_bytes(48);
+
+        let raw = build_unitypackage(&[
+            TestUnityEntry {
+                guid: g_dir,
+                pathname: "Assets/Avatar",
+                asset: None,
+                preview: None,
+            },
+            TestUnityEntry {
+                guid: g1,
+                pathname: "Assets/Avatar/model.prefab",
+                asset: Some(b"prefab-payload"),
+                preview: Some(&png),
+            },
+            TestUnityEntry {
+                guid: g2,
+                pathname: "Assets/Avatar/albedo.jpg",
+                asset: Some(&jpg),
+                preview: None,
+            },
+        ]);
+        std::fs::write(&pkg_path, &raw).unwrap();
+
+        let tree_pv = preview_archive_tree(&pkg_path, Some(&cache)).unwrap();
+        assert_eq!(tree_pv.format, "unitypackage");
+        assert_eq!(tree_pv.total_entries, 3);
+        assert!(!tree_pv.truncated);
+        assert_eq!(tree_pv.cached_previews.len(), 1);
+        let cached_p = tree_pv.cached_previews.get(g1).expect("preview cached");
+        assert!(cached_p.is_file());
+        assert!(cached_p.starts_with(&cache));
+        assert_eq!(cached_p.extension().and_then(|e| e.to_str()), Some("png"));
+        assert_eq!(std::fs::read(cached_p).unwrap(), png);
+
+        let extracted_hit =
+            extract_archive_preview_image(&pkg_path, g1, MAX_SINGLE_PREVIEW_BYTES, Some(&cache))
+                .unwrap();
+        assert_eq!(&extracted_hit, cached_p);
+
+        let extracted_asset = extract_archive_preview_image(
+            &pkg_path,
+            &format!("{g2}/asset"),
+            MAX_SINGLE_PREVIEW_BYTES,
+            Some(&cache),
+        )
+        .unwrap();
+        assert!(extracted_asset.is_file());
+        assert_eq!(
+            extracted_asset.extension().and_then(|e| e.to_str()),
+            Some("jpg")
+        );
+        assert_eq!(std::fs::read(&extracted_asset).unwrap(), jpg);
+
+        let extracted_fallback =
+            extract_archive_preview_image(&pkg_path, g2, MAX_SINGLE_PREVIEW_BYTES, Some(&cache))
+                .unwrap();
+        assert_eq!(std::fs::read(&extracted_fallback).unwrap(), jpg);
+
+        let json = serde_json::to_string(&tree_pv).unwrap();
+        let back: ArchiveTreePreview = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, tree_pv);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_archive_tree_and_extract_for_zip() {
+        let dir = tmp_dir("zip_tree");
+        let cache = dir.join("cache");
+        let zip_path = dir.join("pack.zip");
+        let png = fake_png_bytes(80);
+        let raw = build_zip_with_files(&[
+            ("docs/readme.txt", b"hello", zip::CompressionMethod::Stored),
+            ("textures/body.png", &png, zip::CompressionMethod::Deflated),
+        ]);
+        std::fs::write(&zip_path, &raw).unwrap();
+
+        let pv = preview_archive_tree(&zip_path, Some(&cache)).unwrap();
+        assert_eq!(pv.format, "zip");
+        assert_eq!(pv.total_entries, 2);
+        assert!(!pv.truncated);
+        assert!(pv.cached_previews.is_empty());
+        assert_eq!(pv.tree.len(), 2);
+        assert_eq!(pv.tree[0].name, "docs");
+        assert_eq!(pv.tree[1].name, "textures");
+        let img_node = &pv.tree[1].children[0];
+        assert_eq!(img_node.name, "body.png");
+        assert!(img_node.is_image);
+        assert_eq!(img_node.preview_key.as_deref(), Some("textures/body.png"));
+
+        let extracted = extract_archive_preview_image(
+            &zip_path,
+            "textures/body.png",
+            MAX_SINGLE_PREVIEW_BYTES,
+            Some(&cache),
+        )
+        .unwrap();
+        assert!(extracted.is_file());
+        assert_eq!(std::fs::read(&extracted).unwrap(), png);
+
+        let pv2 = preview_archive_tree(&zip_path, Some(&cache)).unwrap();
+        assert_eq!(
+            pv2.cached_previews.get("textures/body.png"),
+            Some(&extracted)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_archive_preview_image_blocks_zip_and_gzip_bombs() {
+        let dir = tmp_dir("bomb");
+        let cache = dir.join("cache");
+
+        let big_zeros = vec![0u8; 512 * 1024];
+        let zip_path = dir.join("bomb.zip");
+        let raw_zip = build_zip_with_files(&[(
+            "textures/huge.png",
+            &big_zeros,
+            zip::CompressionMethod::Deflated,
+        )]);
+        std::fs::write(&zip_path, &raw_zip).unwrap();
+        let err = extract_archive_preview_image(&zip_path, "textures/huge.png", 4096, Some(&cache))
+            .unwrap_err();
+        assert!(err.contains("超出上限"), "unexpected err: {err}");
+
+        let g_bomb = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let up_path = dir.join("bomb.unitypackage");
+        let raw_up = build_unitypackage(&[TestUnityEntry {
+            guid: g_bomb,
+            pathname: "Assets/huge.prefab",
+            asset: Some(b"small"),
+            preview: Some(&big_zeros),
+        }]);
+        std::fs::write(&up_path, &raw_up).unwrap();
+        let err_up =
+            extract_archive_preview_image(&up_path, g_bomb, 4096, Some(&cache)).unwrap_err();
+        assert!(err_up.contains("超出上限"), "unexpected err: {err_up}");
+
+        assert!(
+            extract_archive_preview_image(&zip_path, "../escape.png", 4096, Some(&cache)).is_err()
+        );
+        assert!(
+            extract_archive_preview_image(&zip_path, "textures/huge.png", 0, Some(&cache)).is_err()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_archive_preview_image_enforces_cap_even_on_cache_hit() {
+        let dir = tmp_dir("cap_cache_hit");
+        let cache = dir.join("cache");
+        let zip_path = dir.join("img.zip");
+        let png = fake_png_bytes(1024);
+        let raw = build_zip_with_files(&[("a.png", &png, zip::CompressionMethod::Stored)]);
+        std::fs::write(&zip_path, &raw).unwrap();
+
+        let p = extract_archive_preview_image(&zip_path, "a.png", 4096, Some(&cache)).unwrap();
+        assert!(p.is_file());
+
+        let err = extract_archive_preview_image(&zip_path, "a.png", 64, Some(&cache)).unwrap_err();
+        assert!(err.contains("超出上限"), "unexpected err: {err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn evict_cache_lru_removes_oldest_and_prunes_empty_dirs() {
+        let cache = tmp_dir("lru");
+        let d_old = cache.join("fp_old");
+        let d_new = cache.join("fp_new");
+        std::fs::create_dir_all(&d_old).unwrap();
+        std::fs::create_dir_all(&d_new).unwrap();
+
+        let f1 = d_old.join("a.png");
+        let f2 = d_new.join("b.png");
+        let f3 = d_new.join("c.png");
+        std::fs::write(&f1, vec![1u8; 500]).unwrap();
+        std::fs::write(&f2, vec![2u8; 500]).unwrap();
+        std::fs::write(&f3, vec![3u8; 500]).unwrap();
+
+        let base = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&f1)
+            .unwrap()
+            .set_modified(base)
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&f2)
+            .unwrap()
+            .set_modified(base + std::time::Duration::from_secs(10))
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&f3)
+            .unwrap()
+            .set_modified(base + std::time::Duration::from_secs(20))
+            .unwrap();
+
+        evict_cache_lru(&cache, 900);
+
+        assert!(!f1.exists(), "oldest file should be evicted");
+        assert!(!d_old.exists(), "empty fingerprint subdir should be pruned");
+        assert!(!f2.exists(), "second oldest needed to get under 900 bytes");
+        assert!(f3.exists(), "newest file should survive");
+        assert!(cache.is_dir(), "cache root must remain");
+
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn preview_archive_tree_rejects_unsupported_and_corrupt_archives() {
+        let dir = tmp_dir("err_tree");
+        let cache = dir.join("cache");
+
+        let rar = dir.join("a.rar");
+        std::fs::write(&rar, b"not-a-rar").unwrap();
+        assert!(
+            preview_archive_tree(&rar, Some(&cache))
+                .unwrap_err()
+                .contains("不支持的格式")
+        );
+
+        let full = unitypackage_multi(6, 4096);
+        let bad = dir.join("trunc.unitypackage");
+        std::fs::write(&bad, &full[..full.len() / 2]).unwrap();
+        assert!(preview_archive_tree(&bad, Some(&cache)).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn archive_fingerprint_changes_when_archive_changes() {
+        let dir = tmp_dir("fp");
+        let p = dir.join("a.zip");
+        std::fs::write(&p, b"1234").unwrap();
+        let fp1 = archive_fingerprint(&p).unwrap();
+        let fp1_again = archive_fingerprint(&p).unwrap();
+        assert_eq!(fp1, fp1_again);
+
+        std::fs::write(&p, b"12345678").unwrap();
+        let fp2 = archive_fingerprint(&p).unwrap();
+        assert_ne!(fp1, fp2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

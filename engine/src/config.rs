@@ -295,8 +295,33 @@ pub fn protocol_backup_path() -> Option<PathBuf> {
     user_config_dir().map(|d| d.join("protocol-registry-backup.json"))
 }
 
+/// 侧车元数据主库路径（vault.redb，daemon 独占，绝不写入 BOOTH 库）。
+pub fn vault_db_path() -> Option<PathBuf> {
+    user_config_dir().map(|d| d.join("vault.redb"))
+}
+
+/// daemon 日志路径（不写继承 stdio，避免污染 MCP JSON-RPC 通道）。
+pub fn daemon_log_path() -> Option<PathBuf> {
+    user_config_dir().map(|d| d.join("daemon.log"))
+}
+
+/// daemon 本地 IPC 端点目录（Unix 侧需收紧为 0700）。
+pub fn daemon_runtime_dir() -> Option<PathBuf> {
+    user_config_dir()
+}
+
+/// 包内预览缩略图缓存目录（位于用户配置目录，不写 %TEMP% 也不进 BOOTH 库）。
+pub fn preview_cache_dir() -> Option<PathBuf> {
+    user_config_dir().map(|d| d.join("preview-cache"))
+}
+
+/// 店铺头像小图缓存目录。
+pub fn shop_avatar_cache_dir() -> Option<PathBuf> {
+    user_config_dir().map(|d| d.join("shop-avatars"))
+}
+
 /// 用户级配置目录（`dirs::config_dir()/booth-vault-toolhub`）。
-fn user_config_dir() -> Option<PathBuf> {
+pub fn user_config_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("booth-vault-toolhub"))
 }
 

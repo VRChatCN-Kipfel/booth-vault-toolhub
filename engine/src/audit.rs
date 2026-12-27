@@ -29,7 +29,7 @@ pub const DESKTOP_INI: &str = "desktop.ini";
 pub const COVER_FILENAME: &str = "cover.jpg";
 
 /// 是否已有文件夹图标：Windows 看 `.folder_icon.ico`；macOS 还认 Finder `Icon\r` / `.folder_icon.png`。
-fn folder_icon_present(dir: &Path) -> bool {
+pub(crate) fn folder_icon_present(dir: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
         dir.join(FOLDER_ICO).is_file() || shell_mac::folder_icon::has_folder_icon(dir)
@@ -41,7 +41,7 @@ fn folder_icon_present(dir: &Path) -> bool {
 }
 
 /// macOS 不写 desktop.ini，巡检不把它当缺失项。
-fn ini_required() -> bool {
+pub(crate) fn ini_required() -> bool {
     !cfg!(target_os = "macos")
 }
 
@@ -412,7 +412,7 @@ fn walk_dirs(dir: &Path, out: &mut Vec<ScannedDir>, visited: &mut HashSet<PathBu
 }
 
 /// 是否隐藏目录：点前缀（跨平台约定）或 Windows 隐藏属性。
-fn is_hidden(p: &Path) -> bool {
+pub(crate) fn is_hidden(p: &Path) -> bool {
     let dot = p
         .file_name()
         .and_then(|n| n.to_str())
@@ -582,9 +582,9 @@ pub fn list_library(root: &Path) -> Vec<LibraryItem> {
 
 /// 索引里的单个商品。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct CachedItem {
-    id: String,
-    name: String,
+pub(crate) struct CachedItem {
+    pub(crate) id: String,
+    pub(crate) name: String,
     /// 磁盘上的**真实目录名**。
     ///
     /// 不可由 `id` + `name` 反推：`ID_DIR_RE` 的分隔符类是 `[\s_\-－　ー]+`
@@ -592,7 +592,7 @@ struct CachedItem {
     /// `2345678　Hair`、`4567890ーーFoo`。按 `{id}_{name}` 拼出来的路径会指向
     /// 不存在的目录，而 CLI 的 `path`、MCP 的 `LibraryRow.path`、GUI 的
     /// `preview_dir` / `revealItemInDir` 都直接拿它去访问磁盘。
-    dir: String,
+    pub(crate) dir: String,
 }
 
 /// 单个分类目录的缓存。
@@ -638,7 +638,7 @@ fn dir_mtime_ns(p: &Path) -> Option<u64> {
 ///
 /// 相对 `scan_library` 省掉的是它给每个商品目录做的三次 `exists`（封面/图标/ini）
 /// 与按文件名的版本解析——那两项与 `LibraryItem` 无关，才是本次提速的来源。
-fn walk_library_dirs(root: &Path) -> BTreeMap<PathBuf, Vec<CachedItem>> {
+pub(crate) fn walk_library_dirs(root: &Path) -> BTreeMap<PathBuf, Vec<CachedItem>> {
     let mut out: BTreeMap<PathBuf, Vec<CachedItem>> = BTreeMap::new();
     let mut visited: HashSet<PathBuf> = HashSet::new();
     let mut stack = vec![root.to_path_buf()];
@@ -719,7 +719,7 @@ pub fn refresh_library_cache(root: &Path, cache_file: Option<&Path>) {
 /// 同一个库可能以 `G:\BOOTH`、`G:\BOOTH\`、`\\?\G:\BOOTH`、`g:\booth` 等写法进来
 /// （配置项与 CLI 参数的来源不同）。直接用原始串比较的话，换一种写法就会被判成换了库
 /// ——每次全扫，而且两种写法互相覆盖同一份缓存、永远不命中。这里只做身份归一化。
-fn root_key_of(root: &Path) -> String {
+pub(crate) fn root_key_of(root: &Path) -> String {
     let s = root.to_string_lossy();
     let s = s
         .strip_prefix(r"\\?\")

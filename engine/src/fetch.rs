@@ -41,6 +41,12 @@ pub struct ItemJson {
     /// 是否已停止销售（同上）。
     #[serde(default, deserialize_with = "de_stock_flag")]
     pub is_end_of_sale: Option<bool>,
+    /// 是否 R-18 成人向商品（宽容反序列化，未知/缺失 → None）。
+    #[serde(default, deserialize_with = "de_stock_flag")]
+    pub is_adult: Option<bool>,
+    /// BOOTH 原始发布时间串（RFC 3339，如 "2025-09-18T03:52:10.000+09:00"）。
+    #[serde(default)]
+    pub published_at: Option<String>,
     /// 收藏数（热度参考；不参与变动判定，仅作展示依据）。
     pub wish_lists_count: i64,
 }
@@ -63,7 +69,7 @@ pub struct TagJson {
 /// 手写 Visitor 需要在嵌套泛型里重复声明 `'de`，容易踩「can't use generic
 /// parameters from outer item」；用 Value 中转虽然多一次分配，但语义更直白、
 /// 不会因 serde 版本细节而编译失败。本字段每件商品只出现两次，代价可忽略。
-fn de_stock_flag<'de, D>(d: D) -> Result<Option<bool>, D::Error>
+pub(crate) fn de_stock_flag<'de, D>(d: D) -> Result<Option<bool>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -146,6 +152,17 @@ pub struct DownloadFileJson {
     pub file_extension: String,
     /// 人类可读大小（如 "247 KB"），JSON API 为字符串。
     pub file_size: String,
+}
+
+/// 严格按 RFC 3339 解析 BOOTH `published_at` 原始串为 Unix 秒；非法或缺失返回 None。
+pub fn parse_published_at(raw: Option<&str>) -> Option<i64> {
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|dt| dt.timestamp())
 }
 
 /// 解析价格：数字直用 / 字符串剥非数字 / 其他 -1。
@@ -507,5 +524,29 @@ mod tests {
         let err =
             parse_item_body(br#"{"id":"123","name":"   "}"#, "123").expect_err("空白名必须被拒");
         assert!(err.contains("缺少商品名"), "实际：{err}");
+    }
+
+    #[test]
+    fn item_json_parses_is_adult_and_published_at_tolerantly() {
+        let raw = br#"{"id":123,"name":"Test","is_adult":true,"published_at":"2025-09-18T03:52:10.000+09:00"}"#;
+        let item = parse_item_body(raw, "123").unwrap();
+        assert_eq!(item.is_adult, Some(true));
+        assert_eq!(
+            item.published_at.as_deref(),
+            Some("2025-09-18T03:52:10.000+09:00")
+        );
+        assert!(parse_published_at(item.published_at.as_deref()).is_some());
+
+        let weird =
+            br#"{"id":123,"name":"Test","is_adult":"unexpected","published_at":"not-a-date"}"#;
+        let item2 = parse_item_body(weird, "123").unwrap();
+        assert_eq!(item2.is_adult, None);
+        assert_eq!(parse_published_at(item2.published_at.as_deref()), None);
+
+        let missing = br#"{"id":123,"name":"Test"}"#;
+        let item3 = parse_item_body(missing, "123").unwrap();
+        assert_eq!(item3.is_adult, None);
+        assert_eq!(item3.published_at, None);
+        assert_eq!(parse_published_at(None), None);
     }
 }
