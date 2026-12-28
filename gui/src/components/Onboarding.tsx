@@ -291,6 +291,19 @@ const DriverStyle = createGlobalStyle`
     border-color: var(--bvt-accent);
   }
 
+  .driver-active .driver-active-element-raised {
+    border-radius: var(--bvt-radius-overlay);
+    outline: 1.5px solid color-mix(in srgb, var(--bvt-accent) 72%, transparent);
+    outline-offset: 8px;
+    box-shadow: none;
+  }
+
+  .driver-active [data-tour='gallery-viewport'].driver-active-element-raised,
+  .driver-active [data-tour='audit-shell'].driver-active-element-raised,
+  .driver-active [data-tour='inspector-panel'].driver-active-element-raised {
+    outline-offset: -2px;
+  }
+
   .bvt-onboarding-popover .driver-popover-arrow-side-left,
   .bvt-onboarding-popover .driver-popover-arrow-side-right,
   .bvt-onboarding-popover .driver-popover-arrow-side-top,
@@ -750,7 +763,7 @@ export function Onboarding({ ready }: { ready: boolean }) {
       doneBtnText: phase === 'setup' ? '直接进入画廊' : '完成导览',
       closeBtnLabel: '暂时关闭引导',
       popoverClass: 'bvt-onboarding-popover',
-      stagePadding: 8,
+      stagePadding: 10,
       stageRadius: 12,
       overlayClickBehavior: 'none',
       waitForElement: 3000,
