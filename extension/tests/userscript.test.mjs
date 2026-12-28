@@ -255,7 +255,7 @@ test('packed userscript cleans up __BVT_CLIENT__ and triggers ping with GM_info 
       Date,
       setTimeout: () => 1,
       clearTimeout: () => {},
-      GM_info: { scriptHandler: 'Tampermonkey', script: { version: '9.9.9' } },
+      GM_info: { scriptHandler: 'Tampermonkey', version: '5.3.3', script: { version: '9.9.9' } },
       GM_xmlhttpRequest: () => ({ abort: () => {} }),
     };
 
@@ -265,7 +265,7 @@ test('packed userscript cleans up __BVT_CLIENT__ and triggers ping with GM_info 
     assert.equal(sandbox.__BVT_CSS__, undefined);
     assert.equal(sandbox.__BVT_CLIENT__, undefined);
     assert.deepEqual(navigated, [
-      `booth-vault-toolhub://ping?nonce=${nonce}&client=userscript&ext_ver=1.5.0&handler=Tampermonkey`,
+      `booth-vault-toolhub://ping?nonce=${nonce}&client=userscript&ext_ver=1.5.0&handler=Tampermonkey+5.3.3`,
     ]);
     assert.equal(body.children.length, 1);
     assert.equal(body.children[0].attrs['data-bvt-ping-banner'], '1');

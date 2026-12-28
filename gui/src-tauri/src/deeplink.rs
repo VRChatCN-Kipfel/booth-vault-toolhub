@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -36,6 +36,7 @@ const MAX_PENDING_NOTICES: usize = 32;
 
 const PING_NONCE_TTL: Duration = Duration::from_secs(60);
 const PING_POST_HIT_GRACE: Duration = Duration::from_secs(3);
+const PING_STATUS_RETENTION: Duration = Duration::from_secs(120);
 const MAX_ACTIVE_PINGS: usize = 16;
 const MAX_CLIENTS_PER_PING: usize = 8;
 
@@ -96,9 +97,18 @@ pub struct ExtensionPingResult {
     pub received_at: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PingPollStatus {
+    pub matched: bool,
+    pub clients: Vec<ExtensionClientInfo>,
+    pub elapsed_ms: Option<u64>,
+}
+
 struct PendingPingEntry {
     issued_at: Instant,
     first_hit_at: Option<Instant>,
+    first_hit_elapsed_ms: Option<u64>,
     seen_clients: Vec<ExtensionClientInfo>,
 }
 
@@ -108,8 +118,8 @@ struct PendingPingsInner {
     order: VecDeque<String>,
 }
 
-#[derive(Default)]
-pub struct PendingPings(Mutex<PendingPingsInner>);
+#[derive(Clone, Default)]
+pub struct PendingPings(Arc<Mutex<PendingPingsInner>>);
 
 impl PendingPings {
     fn lock(&self) -> MutexGuard<'_, PendingPingsInner> {
@@ -139,6 +149,7 @@ impl PendingPings {
             PendingPingEntry {
                 issued_at: now,
                 first_hit_at: None,
+                first_hit_elapsed_ms: None,
                 seen_clients: Vec::new(),
             },
         );
@@ -158,17 +169,26 @@ impl PendingPings {
         let mut inner = self.lock();
         prune_pings(&mut inner, now);
         let entry = inner.entries.get_mut(&payload.nonce)?;
+        if now.saturating_duration_since(entry.issued_at) >= PING_NONCE_TTL {
+            return None;
+        }
+        if let Some(first_hit) = entry.first_hit_at
+            && now.saturating_duration_since(first_hit) >= PING_POST_HIT_GRACE
+        {
+            return None;
+        }
         if entry.seen_clients.contains(&payload.client) {
             return None;
         }
         if entry.seen_clients.len() >= MAX_CLIENTS_PER_PING {
             return None;
         }
+        let elapsed_ms = now.saturating_duration_since(entry.issued_at).as_millis() as u64;
         if entry.first_hit_at.is_none() {
             entry.first_hit_at = Some(now);
+            entry.first_hit_elapsed_ms = Some(elapsed_ms);
         }
         entry.seen_clients.push(payload.client.clone());
-        let elapsed_ms = now.saturating_duration_since(entry.issued_at).as_millis() as u64;
         let received_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -180,17 +200,37 @@ impl PendingPings {
             received_at,
         })
     }
+
+    pub fn poll_status(&self, nonce: &str) -> PingPollStatus {
+        self.poll_status_at(nonce, Instant::now())
+    }
+
+    pub fn poll_status_at(&self, nonce: &str, now: Instant) -> PingPollStatus {
+        let mut inner = self.lock();
+        prune_pings(&mut inner, now);
+        match inner.entries.get(nonce) {
+            Some(entry) if !entry.seen_clients.is_empty() => PingPollStatus {
+                matched: true,
+                clients: entry.seen_clients.clone(),
+                elapsed_ms: entry.first_hit_elapsed_ms,
+            },
+            _ => PingPollStatus {
+                matched: false,
+                clients: Vec::new(),
+                elapsed_ms: None,
+            },
+        }
+    }
 }
 
 fn prune_pings(inner: &mut PendingPingsInner, now: Instant) {
     let expired: Vec<String> = inner
         .entries
         .iter()
-        .filter(|(_, entry)| {
-            now.saturating_duration_since(entry.issued_at) >= PING_NONCE_TTL
-                || entry
-                    .first_hit_at
-                    .is_some_and(|t| now.saturating_duration_since(t) >= PING_POST_HIT_GRACE)
+        .filter(|(_, entry)| match entry.first_hit_at {
+            // Retain hit entries so browser polling observes matched status while verify_ping enforces the 3s grace.
+            Some(t) => now.saturating_duration_since(t) >= PING_STATUS_RETENTION,
+            None => now.saturating_duration_since(entry.issued_at) >= PING_NONCE_TTL,
         })
         .map(|(k, _)| k.clone())
         .collect();
@@ -1003,5 +1043,65 @@ mod tests {
                 handler: Some("Edge".to_string()),
             })
         );
+    }
+
+    #[test]
+    fn poll_status_retains_matched_for_120s_while_verify_rejects_after_grace() {
+        let pings = PendingPings::default();
+        let t0 = Instant::now();
+        let nonce = pings.issue_nonce_at(t0);
+
+        let initial = pings.poll_status_at(&nonce, t0);
+        assert!(!initial.matched);
+        assert!(initial.clients.is_empty());
+        assert_eq!(initial.elapsed_ms, None);
+
+        let chromium = ExtensionClientInfo {
+            kind: engine::deeplink::ExtensionClientKind::Chromium,
+            version: Some("0.2.0".to_string()),
+            handler: Some("Edge".to_string()),
+        };
+        let hit_at = t0 + Duration::from_millis(420);
+        assert!(
+            pings
+                .verify_ping_at(
+                    PingPayload {
+                        nonce: nonce.clone(),
+                        client: chromium.clone(),
+                    },
+                    hit_at,
+                )
+                .is_some()
+        );
+
+        let status_mid = pings.poll_status_at(&nonce, hit_at + Duration::from_secs(60));
+        assert!(status_mid.matched);
+        assert_eq!(status_mid.clients, vec![chromium]);
+        assert_eq!(status_mid.elapsed_ms, Some(420));
+
+        let firefox = ExtensionClientInfo {
+            kind: engine::deeplink::ExtensionClientKind::Firefox,
+            version: Some("0.2.0".to_string()),
+            handler: Some("Firefox".to_string()),
+        };
+        assert!(
+            pings
+                .verify_ping_at(
+                    PingPayload {
+                        nonce: nonce.clone(),
+                        client: firefox,
+                    },
+                    hit_at + PING_POST_HIT_GRACE,
+                )
+                .is_none()
+        );
+
+        let status_late = pings.poll_status_at(&nonce, hit_at + Duration::from_secs(119));
+        assert!(status_late.matched);
+
+        let status_expired = pings.poll_status_at(&nonce, hit_at + PING_STATUS_RETENTION);
+        assert!(!status_expired.matched);
+        assert!(status_expired.clients.is_empty());
+        assert_eq!(status_expired.elapsed_ms, None);
     }
 }

@@ -31,10 +31,8 @@ export function formatExtensionClient(client: ExtensionClientInfo): string {
       : client.kind === 'userscript'
         ? '油猴脚本'
         : 'Chromium 扩展';
-  const parts = [kindLabel];
-  if (client.handler) parts.push(client.handler);
-  if (client.version) parts.push(`v${client.version}`);
-  return parts.join(' · ');
+  const base = client.handler ? `${kindLabel} · ${client.handler}` : kindLabel;
+  return client.version ? `${base}（助手 v${client.version}）` : base;
 }
 
 function isValidClientKind(raw: unknown): raw is ExtensionClientKind {

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { openUrl } from '@tauri-apps/plugin-opener';
 import styled, { keyframes } from 'styled-components';
 import { ExternalLink, GripVertical, Undo2 } from 'lucide-react';
 import { AccentButton, Input, SecondaryButton } from './ui';
@@ -16,7 +15,7 @@ import { useVaultStore } from '../store/vaultStore';
 
 type ChromiumBrowser = 'edge' | 'chrome';
 type BrowserTarget = ChromiumBrowser | 'firefox';
-type InstallGuideMode = 'crx' | 'unpacked' | 'firefox';
+type InstallGuideMode = 'crx' | 'unpacked' | 'firefox' | 'userscript';
 type AllowlistState = 'written' | 'already' | 'skipped';
 type PingState = 'idle' | 'waiting' | 'timeout' | 'error';
 type RowKey = 'crx' | 'unpacked' | 'firefox' | 'userscript';
@@ -354,9 +353,7 @@ function formatPillClient(client: ExtensionClientInfo): string {
       : client.kind === 'userscript'
         ? '油猴脚本'
         : 'Chromium';
-  const label = client.handler?.trim() || defaultLabel;
-  const ver = client.version?.trim();
-  return ver ? `${label} v${ver}` : label;
+  return client.handler?.trim() || defaultLabel;
 }
 
 async function copyText(value: string): Promise<void> {
@@ -799,7 +796,7 @@ export function ExtensionInstallGuide() {
                   aria-disabled={!userscriptAvailable}
                   title={
                     userscriptAvailable
-                      ? '拖入浏览器标签栏，或点击直接打开安装'
+                      ? '拖进浏览器标签栏直装，或点击打开安装引导页'
                       : '未找到已打包的 booth-vault-toolhub-helper.user.js'
                   }
                   onDragStart={(e) => {
@@ -820,17 +817,23 @@ export function ExtensionInstallGuide() {
                       });
                       return;
                     }
-                    void openUrl(userscriptInfo.url)
-                      .then(() => {
+                    void invoke<InstallGuideOpenResult>('open_extension_install_guide', {
+                      browser: 'edge',
+                      mode: 'userscript',
+                      allowlistState: null,
+                    })
+                      .then((res) => {
                         setCard4Feedback({
                           tone: 'ok',
-                          text: '已请求浏览器打开油猴用户脚本安装链接。',
+                          text: res.launched
+                            ? '已在 Edge 打开油猴脚本安装引导页。'
+                            : '未检测到 Edge，请将此按钮拖进浏览器标签栏直装。',
                         });
                       })
                       .catch((err) => {
                         setCard4Feedback({
                           tone: 'err',
-                          text: `打开用户脚本失败（${String(err)}）。`,
+                          text: `打开安装引导页失败（${String(err)}）。`,
                         });
                       });
                   }}

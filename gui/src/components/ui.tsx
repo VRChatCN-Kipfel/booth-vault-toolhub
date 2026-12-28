@@ -471,28 +471,29 @@ const SegWrap = styled.div`
   border-radius: var(--bvt-pill);
 `;
 
-const SegKnob = styled.div<{ $index: number; $accent: string }>`
+const SegKnob = styled.div<{ $index: number; $accent: string; $width: number }>`
   position: absolute;
   top: 2px;
   left: 2px;
-  width: ${SEG_W}px;
+  width: ${({ $width }) => $width}px;
   height: ${SEG_H - 6}px;
   background: ${({ $accent }) => $accent};
   border-radius: var(--bvt-pill);
-  transform: translateX(${({ $index }) => $index * SEG_W}px);
+  transform: translateX(${({ $index, $width }) => $index * $width}px);
   transition: transform calc(0.3s / var(--bvt-anim)) var(--bvt-ease),
     background-color calc(0.35s / var(--bvt-anim));
 `;
 
-const SegItem = styled.button<{ $selected: boolean }>`
+const SegItem = styled.button<{ $selected: boolean; $width: number }>`
   position: relative;
   z-index: 1;
-  width: ${SEG_W}px;
+  width: ${({ $width }) => $width}px;
   height: ${SEG_H - 6}px;
   border: none;
   background: transparent;
   border-radius: var(--bvt-pill);
   font-size: var(--bvt-fz-md);
+  white-space: nowrap;
   cursor: pointer;
   color: ${({ $selected }) => ($selected ? 'var(--bvt-on-accent)' : 'var(--bvt-text2)')};
   font-weight: ${({ $selected }) => ($selected ? 600 : 400)};
@@ -503,11 +504,13 @@ export function SegSlider({
   options,
   value,
   accent,
+  itemWidth = SEG_W,
   onChange,
 }: {
   options: string[];
   value: number;
   accent: string;
+  itemWidth?: number;
   onChange: (index: number) => void;
 }) {
   const move = (next: number, el: HTMLElement) => {
@@ -526,7 +529,7 @@ export function SegSlider({
   };
   return (
     <SegWrap role="radiogroup">
-      <SegKnob $index={value} $accent={accent} />
+      <SegKnob $index={value} $accent={accent} $width={itemWidth} />
       {options.map((label, i) => (
         <SegItem
           key={label}
@@ -535,6 +538,7 @@ export function SegSlider({
           aria-checked={i === value}
           tabIndex={i === value ? 0 : -1}
           $selected={i === value}
+          $width={itemWidth}
           onClick={() => onChange(i)}
           onKeyDown={onKeyDown}
         >

@@ -2028,6 +2028,16 @@ pub fn open_extension_install_guide(
     let allowlist = allowlist_state
         .as_deref()
         .and_then(|raw| crate::extension_server::AllowlistState::parse(raw).ok());
+    match install_mode {
+        crate::extension_server::InstallMode::Crx
+        | crate::extension_server::InstallMode::Firefox => {
+            let _ = crate::extension_server::reveal_extension_asset(install_mode);
+        }
+        crate::extension_server::InstallMode::Unpacked => {
+            let _ = crate::extension_server::sync_unpacked_extension();
+        }
+        crate::extension_server::InstallMode::Userscript => {}
+    }
     let url = server.build_install_url(target, install_mode, allowlist)?;
     let launched = match crate::extension_policy::open_browser_url(target, &url)? {
         true => true,

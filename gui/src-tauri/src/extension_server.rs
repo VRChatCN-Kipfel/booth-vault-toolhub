@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -5,10 +6,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use engine::config::protocol_backup_path;
+use engine::deeplink::is_valid_ping_nonce;
+
+use crate::deeplink::PendingPings;
 use crate::extension_policy::BrowserTarget;
 
 pub const USERSCRIPT_ROUTE: &str = "/booth-vault-toolhub-helper.user.js";
 pub const INSTALL_ROUTE: &str = "/install";
+pub const START_PING_ROUTE: &str = "/start-ping";
+pub const PING_STATUS_ROUTE: &str = "/ping-status";
+pub const REVEAL_ROUTE: &str = "/reveal";
+
+const USERSCRIPT_FILENAME: &str = "booth-vault-toolhub-helper.user.js";
+const CRX_FILENAME: &str = "booth-vault-toolhub-extension-chromium.crx";
+const XPI_FILENAME: &str = "booth-vault-toolhub-extension-firefox.xpi";
+const UNPACKED_DIRNAME: &str = "chromium-unpacked";
 
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_REQUEST_HEAD_BYTES: usize = 8192;
@@ -19,6 +32,7 @@ pub enum InstallMode {
     Crx,
     Unpacked,
     Firefox,
+    Userscript,
 }
 
 impl InstallMode {
@@ -27,6 +41,7 @@ impl InstallMode {
             "crx" => Ok(Self::Crx),
             "unpacked" => Ok(Self::Unpacked),
             "firefox" => Ok(Self::Firefox),
+            "userscript" => Ok(Self::Userscript),
             other => Err(format!("不支持的安装模式：{other}")),
         }
     }
@@ -36,6 +51,7 @@ impl InstallMode {
             Self::Crx => "crx",
             Self::Unpacked => "unpacked",
             Self::Firefox => "firefox",
+            Self::Userscript => "userscript",
         }
     }
 }
@@ -66,12 +82,27 @@ impl AllowlistState {
     }
 }
 
-#[derive(Default)]
-pub struct ExtensionLoopbackServer(Mutex<Option<u16>>);
+pub struct ExtensionLoopbackServer {
+    port: Mutex<Option<u16>>,
+    pending_pings: PendingPings,
+}
+
+impl Default for ExtensionLoopbackServer {
+    fn default() -> Self {
+        Self::new(PendingPings::default())
+    }
+}
 
 impl ExtensionLoopbackServer {
+    pub fn new(pending_pings: PendingPings) -> Self {
+        Self {
+            port: Mutex::new(None),
+            pending_pings,
+        }
+    }
+
     pub fn ensure_started(&self) -> Result<u16, String> {
-        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.port.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(port) = *guard {
             return Ok(port);
         }
@@ -81,9 +112,14 @@ impl ExtensionLoopbackServer {
             .local_addr()
             .map_err(|e| format!("读取本地扩展辅助服务端口失败: {e}"))?
             .port();
+        let ctx = ServerContext {
+            pending_pings: self.pending_pings.clone(),
+            userscript_override: None,
+            unpacked_dir_override: None,
+        };
         std::thread::Builder::new()
             .name("bvt-ext-loopback".to_string())
-            .spawn(move || accept_loop(listener, None))
+            .spawn(move || accept_loop(listener, ctx))
             .map_err(|e| format!("启动本地扩展辅助服务线程失败: {e}"))?;
         *guard = Some(port);
         Ok(port)
@@ -118,33 +154,245 @@ impl ExtensionLoopbackServer {
     }
 }
 
-pub fn resolve_userscript_path() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
+fn extension_asset_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(exe_dir) = exe.parent()
     {
-        candidates.push(
-            exe_dir
-                .join("extension")
-                .join("booth-vault-toolhub-helper.user.js"),
-        );
-        candidates.push(exe_dir.join("booth-vault-toolhub-helper.user.js"));
+        dirs.push(exe_dir.join("extension"));
         #[cfg(target_os = "macos")]
         {
-            candidates.push(
-                exe_dir
-                    .join("..")
-                    .join("Resources")
-                    .join("extension")
-                    .join("booth-vault-toolhub-helper.user.js"),
-            );
+            dirs.push(exe_dir.join("..").join("Resources").join("extension"));
+        }
+        dirs.push(exe_dir.to_path_buf());
+    }
+    if let Some(repo_root) = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+    {
+        dirs.push(repo_root.join("extension").join("dist"));
+    }
+    dirs
+}
+
+pub fn resolve_userscript_path() -> Option<PathBuf> {
+    extension_asset_search_dirs()
+        .into_iter()
+        .map(|dir| dir.join(USERSCRIPT_FILENAME))
+        .find(|path| path.is_file())
+}
+
+pub fn resolve_crx_path() -> Option<PathBuf> {
+    extension_asset_search_dirs()
+        .into_iter()
+        .map(|dir| dir.join(CRX_FILENAME))
+        .find(|path| path.is_file())
+}
+
+pub fn resolve_xpi_path() -> Option<PathBuf> {
+    extension_asset_search_dirs()
+        .into_iter()
+        .map(|dir| dir.join(XPI_FILENAME))
+        .find(|path| path.is_file())
+}
+
+pub fn resolve_unpacked_source_dir() -> Option<PathBuf> {
+    extension_asset_search_dirs()
+        .into_iter()
+        .map(|dir| dir.join(UNPACKED_DIRNAME))
+        .find(|dir| dir.is_dir() && dir.join("manifest.json").is_file())
+}
+
+fn resolve_extension_parent_dir() -> Option<PathBuf> {
+    resolve_xpi_path()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .or_else(|| resolve_unpacked_source_dir().and_then(|d| d.parent().map(Path::to_path_buf)))
+        .or_else(|| resolve_userscript_path().and_then(|p| p.parent().map(Path::to_path_buf)))
+}
+
+fn stable_unpacked_extension_dir() -> Result<PathBuf, String> {
+    let config_dir = protocol_backup_path()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .ok_or_else(|| "无法解析用户配置目录".to_string())?;
+    Ok(config_dir.join("extension").join(UNPACKED_DIRNAME))
+}
+
+pub fn sync_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    if !src.is_dir() {
+        return Err(format!("源目录不存在：{}", src.display()));
+    }
+    std::fs::create_dir_all(dst)
+        .map_err(|e| format!("创建目标目录失败（{}）：{e}", dst.display()))?;
+
+    let mut expected = HashSet::new();
+    let entries =
+        std::fs::read_dir(src).map_err(|e| format!("读取源目录失败（{}）：{e}", src.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("读取源目录项失败：{e}"))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("读取源目录项类型失败：{e}"))?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name();
+        let src_path = entry.path();
+        let dst_path = dst.join(&name);
+        if file_type.is_dir() {
+            if dst_path.is_file() {
+                std::fs::remove_file(&dst_path)
+                    .map_err(|e| format!("清理旧文件失败（{}）：{e}", dst_path.display()))?;
+            }
+            sync_dir_recursive(&src_path, &dst_path)?;
+            expected.insert(name);
+        } else if file_type.is_file() {
+            if dst_path.is_dir() {
+                std::fs::remove_dir_all(&dst_path)
+                    .map_err(|e| format!("清理旧目录失败（{}）：{e}", dst_path.display()))?;
+            }
+            std::fs::copy(&src_path, &dst_path).map_err(|e| {
+                format!(
+                    "复制扩展文件失败（{} -> {}）：{e}",
+                    src_path.display(),
+                    dst_path.display()
+                )
+            })?;
+            expected.insert(name);
         }
     }
-    candidates.push(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../extension/dist/booth-vault-toolhub-helper.user.js"),
-    );
-    candidates.into_iter().find(|path| path.is_file())
+
+    let existing = std::fs::read_dir(dst)
+        .map_err(|e| format!("读取目标目录失败（{}）：{e}", dst.display()))?;
+    for entry in existing {
+        let entry = entry.map_err(|e| format!("读取目标目录项失败：{e}"))?;
+        let name = entry.file_name();
+        if expected.contains(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("读取目标目录项类型失败：{e}"))?;
+        if file_type.is_dir() {
+            std::fs::remove_dir_all(&path)
+                .map_err(|e| format!("清理过期目录失败（{}）：{e}", path.display()))?;
+        } else {
+            std::fs::remove_file(&path)
+                .map_err(|e| format!("清理过期文件失败（{}）：{e}", path.display()))?;
+        }
+    }
+
+    Ok(())
+}
+
+// 将打包目录同步到固定用户目录，避免便携版更新路径后浏览器已加载的解压扩展失效。
+pub fn sync_unpacked_extension() -> Result<PathBuf, String> {
+    let src = resolve_unpacked_source_dir()
+        .ok_or_else(|| "未找到已打包的 chromium-unpacked 扩展目录".to_string())?;
+    let dst = stable_unpacked_extension_dir()?;
+    sync_dir_recursive(&src, &dst)?;
+    Ok(dst)
+}
+
+#[cfg(any(windows, test))]
+fn strip_extended_win_prefix(raw: &str) -> String {
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.to_string()
+    };
+    stripped.replace('/', "\\")
+}
+
+#[cfg(windows)]
+fn windows_explorer_path(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    strip_extended_win_prefix(&resolved.to_string_lossy())
+}
+
+#[cfg(windows)]
+fn reveal_in_file_manager(path: &Path, select: bool) -> Result<(), String> {
+    let normalized = windows_explorer_path(path);
+    let mut cmd = std::process::Command::new("explorer.exe");
+    if select {
+        cmd.arg(format!("/select,{normalized}"));
+    } else {
+        cmd.arg(&normalized);
+    }
+    cmd.spawn()
+        .map_err(|e| format!("启动资源管理器失败：{e}"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn reveal_in_file_manager(path: &Path, select: bool) -> Result<(), String> {
+    let mut cmd = std::process::Command::new("open");
+    if select {
+        cmd.arg("-R");
+    }
+    cmd.arg(path);
+    cmd.spawn().map_err(|e| format!("启动 Finder 失败：{e}"))?;
+    Ok(())
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn reveal_in_file_manager(path: &Path, select: bool) -> Result<(), String> {
+    let target = if select {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    };
+    std::process::Command::new("xdg-open")
+        .arg(target)
+        .spawn()
+        .map_err(|e| format!("启动文件管理器失败：{e}"))?;
+    Ok(())
+}
+
+pub fn reveal_extension_asset(mode: InstallMode) -> Result<bool, String> {
+    match mode {
+        InstallMode::Crx => {
+            if let Some(crx) = resolve_crx_path() {
+                reveal_in_file_manager(&crx, true)?;
+                Ok(true)
+            } else if let Some(ext_dir) = resolve_extension_parent_dir() {
+                reveal_in_file_manager(&ext_dir, false)?;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+        InstallMode::Firefox => {
+            if let Some(xpi) = resolve_xpi_path() {
+                reveal_in_file_manager(&xpi, true)?;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+        InstallMode::Unpacked => {
+            let dir = sync_unpacked_extension()?;
+            reveal_in_file_manager(&dir, false)?;
+            Ok(true)
+        }
+        InstallMode::Userscript => {
+            if let Some(script) = resolve_userscript_path() {
+                reveal_in_file_manager(&script, true)?;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ServerContext {
+    pending_pings: PendingPings,
+    userscript_override: Option<PathBuf>,
+    unpacked_dir_override: Option<PathBuf>,
 }
 
 struct ActiveConnGuard(Arc<AtomicUsize>);
@@ -155,7 +403,7 @@ impl Drop for ActiveConnGuard {
     }
 }
 
-fn accept_loop(listener: TcpListener, userscript_override: Option<PathBuf>) {
+fn accept_loop(listener: TcpListener, ctx: ServerContext) {
     let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let Ok(stream) = stream else {
@@ -166,12 +414,12 @@ fn accept_loop(listener: TcpListener, userscript_override: Option<PathBuf>) {
         }
         active.fetch_add(1, Ordering::AcqRel);
         let active_clone = Arc::clone(&active);
-        let override_clone = userscript_override.clone();
+        let ctx_clone = ctx.clone();
         let _ = std::thread::Builder::new()
             .name("bvt-ext-conn".to_string())
             .spawn(move || {
                 let _guard = ActiveConnGuard(active_clone);
-                handle_connection(stream, override_clone.as_deref());
+                handle_connection(stream, &ctx_clone);
             });
     }
 }
@@ -223,6 +471,23 @@ fn write_response(
     let _ = stream.flush();
 }
 
+fn write_json_response(
+    stream: &mut TcpStream,
+    status: &str,
+    value: &serde_json::Value,
+    head_only: bool,
+) {
+    let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
+    write_response(
+        stream,
+        status,
+        "application/json; charset=utf-8",
+        &[],
+        &body,
+        head_only,
+    );
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct InstallParams {
     browser: BrowserTarget,
@@ -263,7 +528,48 @@ fn parse_install_params(query: &str) -> InstallParams {
     }
 }
 
-fn handle_connection(mut stream: TcpStream, userscript_override: Option<&Path>) {
+fn extract_unique_query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    let mut found = None;
+    for pair in query.split('&') {
+        if let Some((key, value)) = pair.split_once('=')
+            && key == name
+        {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(value);
+        }
+    }
+    found
+}
+
+fn parse_reveal_mode(query: &str) -> Option<InstallMode> {
+    let raw = extract_unique_query_param(query, "mode")?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "crx" => Some(InstallMode::Crx),
+        "unpacked" => Some(InstallMode::Unpacked),
+        "firefox" => Some(InstallMode::Firefox),
+        "userscript" => Some(InstallMode::Userscript),
+        _ => None,
+    }
+}
+
+fn escape_html(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn handle_connection(mut stream: TcpStream, ctx: &ServerContext) {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
 
@@ -295,38 +601,152 @@ fn handle_connection(mut stream: TcpStream, userscript_override: Option<&Path>) 
         return;
     };
 
-    let head_only = match method {
-        "GET" => false,
-        "HEAD" => true,
-        _ => {
-            write_response(
-                &mut stream,
-                "405 Method Not Allowed",
-                "text/plain; charset=utf-8",
-                &[("Allow", "GET, HEAD")],
-                b"Method Not Allowed",
-                false,
-            );
-            return;
-        }
-    };
-
     let without_fragment = target.split('#').next().unwrap_or(target);
     let (path, query) = without_fragment
         .split_once('?')
         .unwrap_or((without_fragment, ""));
 
     match path {
+        START_PING_ROUTE => {
+            if method != "POST" {
+                write_response(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "text/plain; charset=utf-8",
+                    &[("Allow", "POST")],
+                    b"Method Not Allowed",
+                    method == "HEAD",
+                );
+                return;
+            }
+            let nonce = ctx.pending_pings.issue_nonce();
+            let url = format!("https://booth.pm/ja/items/0#bvt_ping={nonce}");
+            let payload = serde_json::json!({
+                "nonce": nonce,
+                "url": url,
+            });
+            write_json_response(&mut stream, "200 OK", &payload, false);
+        }
+        REVEAL_ROUTE => {
+            if method != "POST" {
+                write_response(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "text/plain; charset=utf-8",
+                    &[("Allow", "POST")],
+                    b"Method Not Allowed",
+                    method == "HEAD",
+                );
+                return;
+            }
+            let Some(mode) = parse_reveal_mode(query) else {
+                write_json_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    &serde_json::json!({ "error": "invalid mode" }),
+                    false,
+                );
+                return;
+            };
+            match reveal_extension_asset(mode) {
+                Ok(revealed) => write_json_response(
+                    &mut stream,
+                    "200 OK",
+                    &serde_json::json!({ "revealed": revealed }),
+                    false,
+                ),
+                Err(err) => write_json_response(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &serde_json::json!({ "revealed": false, "error": err }),
+                    false,
+                ),
+            }
+        }
+        PING_STATUS_ROUTE => {
+            let head_only = match method {
+                "GET" => false,
+                "HEAD" => true,
+                _ => {
+                    write_response(
+                        &mut stream,
+                        "405 Method Not Allowed",
+                        "text/plain; charset=utf-8",
+                        &[("Allow", "GET, HEAD")],
+                        b"Method Not Allowed",
+                        false,
+                    );
+                    return;
+                }
+            };
+            let Some(nonce) =
+                extract_unique_query_param(query, "nonce").filter(|n| is_valid_ping_nonce(n))
+            else {
+                write_json_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    &serde_json::json!({ "error": "invalid nonce" }),
+                    head_only,
+                );
+                return;
+            };
+            let status = ctx.pending_pings.poll_status(nonce);
+            let payload = serde_json::to_value(status).unwrap_or_else(
+                |_| serde_json::json!({ "matched": false, "clients": [], "elapsedMs": null }),
+            );
+            write_json_response(&mut stream, "200 OK", &payload, head_only);
+        }
         USERSCRIPT_ROUTE => {
-            let resolved = userscript_override
-                .map(Path::to_path_buf)
+            // Tampermonkey MV3 会从公网中转页回源抓取本地脚本，需放行 CORS 与 Chromium PNA 预检。
+            let cors_headers = [
+                ("Access-Control-Allow-Origin", "*"),
+                ("Access-Control-Allow-Private-Network", "true"),
+            ];
+            let head_only = match method {
+                "GET" => false,
+                "HEAD" => true,
+                "OPTIONS" => {
+                    write_response(
+                        &mut stream,
+                        "204 No Content",
+                        "text/plain; charset=utf-8",
+                        &[
+                            ("Access-Control-Allow-Origin", "*"),
+                            ("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS"),
+                            ("Access-Control-Allow-Headers", "*"),
+                            ("Access-Control-Allow-Private-Network", "true"),
+                        ],
+                        b"",
+                        true,
+                    );
+                    return;
+                }
+                _ => {
+                    write_response(
+                        &mut stream,
+                        "405 Method Not Allowed",
+                        "text/plain; charset=utf-8",
+                        &[
+                            ("Allow", "GET, HEAD, OPTIONS"),
+                            ("Access-Control-Allow-Origin", "*"),
+                            ("Access-Control-Allow-Private-Network", "true"),
+                        ],
+                        b"Method Not Allowed",
+                        false,
+                    );
+                    return;
+                }
+            };
+            let resolved = ctx
+                .userscript_override
+                .clone()
                 .or_else(resolve_userscript_path);
             let Some(file_path) = resolved else {
                 write_response(
                     &mut stream,
                     "404 Not Found",
                     "text/plain; charset=utf-8",
-                    &[],
+                    &cors_headers,
                     b"Userscript not found",
                     head_only,
                 );
@@ -337,7 +757,7 @@ fn handle_connection(mut stream: TcpStream, userscript_override: Option<&Path>) 
                     &mut stream,
                     "200 OK",
                     "text/javascript; charset=utf-8",
-                    &[],
+                    &cors_headers,
                     &bytes,
                     head_only,
                 ),
@@ -345,15 +765,37 @@ fn handle_connection(mut stream: TcpStream, userscript_override: Option<&Path>) 
                     &mut stream,
                     "404 Not Found",
                     "text/plain; charset=utf-8",
-                    &[],
+                    &cors_headers,
                     b"Userscript unreadable",
                     head_only,
                 ),
             }
         }
         INSTALL_ROUTE => {
+            let head_only = match method {
+                "GET" => false,
+                "HEAD" => true,
+                _ => {
+                    write_response(
+                        &mut stream,
+                        "405 Method Not Allowed",
+                        "text/plain; charset=utf-8",
+                        &[("Allow", "GET, HEAD")],
+                        b"Method Not Allowed",
+                        false,
+                    );
+                    return;
+                }
+            };
             let params = parse_install_params(query);
-            let html = render_install_html(params);
+            let unpacked_dir = if params.mode == InstallMode::Unpacked {
+                ctx.unpacked_dir_override
+                    .clone()
+                    .or_else(|| stable_unpacked_extension_dir().ok())
+            } else {
+                None
+            };
+            let html = render_install_html(params, unpacked_dir.as_deref());
             write_response(
                 &mut stream,
                 "200 OK",
@@ -370,13 +812,13 @@ fn handle_connection(mut stream: TcpStream, userscript_override: Option<&Path>) 
                 "text/plain; charset=utf-8",
                 &[],
                 b"Not Found",
-                head_only,
+                method == "HEAD",
             );
         }
     }
 }
 
-fn render_install_html(params: InstallParams) -> String {
+fn render_install_html(params: InstallParams, unpacked_dir: Option<&Path>) -> String {
     let browser_name = match params.browser {
         BrowserTarget::Edge => "Microsoft Edge",
         BrowserTarget::Chrome => "Google Chrome",
@@ -387,6 +829,31 @@ fn render_install_html(params: InstallParams) -> String {
         InstallMode::Crx => "CRX 离线包",
         InstallMode::Unpacked => "解压目录（开发者模式）",
         InstallMode::Firefox => "Firefox 附加组件",
+        InstallMode::Userscript => "油猴用户脚本",
+    };
+    let header_meta = match params.mode {
+        InstallMode::Userscript => format!("安装方式：{mode_label}"),
+        _ => format!("目标浏览器：{browser_name} · 安装方式：{mode_label}"),
+    };
+
+    let step1_html = match params.mode {
+        InstallMode::Userscript => r#"<h2><span class="step-num">1</span>安装用户脚本管理器</h2>
+    <p>若浏览器尚未安装用户脚本管理器，请先从官方站点安装其中之一：</p>
+    <div class="url-row">
+      <a class="btn-secondary" href="https://www.tampermonkey.net/" target="_blank" rel="noopener noreferrer">前往 Tampermonkey 官网 ↗</a>
+      <a class="btn-secondary" href="https://violentmonkey.github.io/" target="_blank" rel="noopener noreferrer">前往 Violentmonkey 官网 ↗</a>
+    </div>
+    <p class="note">安装完成后请确认已在浏览器扩展管理页中启用该脚本管理器，然后进入下一步。</p>"#.to_string(),
+        _ => format!(
+            r#"<h2><span class="step-num">1</span>打开浏览器扩展管理页</h2>
+    <div class="url-row">
+      <div class="url-badge" id="ext-url">{ext_url}</div>
+      <button type="button" data-copy-target="ext-url" data-copy-status="copy-status">复制地址</button>
+      <span class="copy-status" id="copy-status" aria-live="polite"></span>
+    </div>
+    <p class="shortcut">复制后按 <kbd>Ctrl+L</kbd> → <kbd>Ctrl+V</kbd> → <kbd>Enter</kbd> 直达扩展页（macOS 使用 <kbd>Cmd+L</kbd> / <kbd>Cmd+V</kbd>）。</p>
+    <p class="note">备用直链：<a href="{ext_url}">{ext_url}</a>（Chromium / Firefox 通常会拦截网页直接打开内部地址，点不动属正常现象，按上方快捷键即可。）</p>"#
+        ),
     };
 
     let step2_html = match params.mode {
@@ -404,15 +871,52 @@ fn render_install_html(params: InstallParams) -> String {
                 None => "",
             };
             format!(
-                r#"{allowlist_block}<p>打开 <code>{ext_url}</code> 扩展管理页，将下载或导出的 <code>.crx</code> 文件拖入页面并确认安装。</p><p class="note">提示：非域加入的 Windows 设备上，Chrome 可能会忽略 HKCU 白名单策略；若被拦截，请改用「解压目录（开发者模式）」方式安装。</p>"#
+                r#"{allowlist_block}<p>打开 <code>{ext_url}</code> 扩展管理页，将 <code>{CRX_FILENAME}</code> 拖入页面并确认安装。</p>
+    <div class="url-row">
+      <button type="button" class="btn-secondary" data-reveal-mode="crx" data-reveal-status="reveal-status">再次在文件夹中显示 .crx</button>
+      <span class="copy-status" id="reveal-status" aria-live="polite"></span>
+    </div>
+    <p class="note">提示：非域加入的 Windows 设备上，Chrome 可能会忽略 HKCU 白名单策略；若被拦截，请改用「解压目录（开发者模式）」方式安装。</p>"#
             )
         }
         InstallMode::Unpacked => {
-            "<p>在扩展页右上角开启『开发人员模式』→ 点击『加载解压缩的扩展』→ 选择解压后的 <code>chromium-unpacked</code> 目录（含 <code>manifest.json</code>）。</p>".to_string()
+            let path_text = unpacked_dir
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| format!("<config_dir>/extension/{UNPACKED_DIRNAME}"));
+            let escaped_path = escape_html(&path_text);
+            format!(
+                r#"<p>在扩展页右上角开启『开发人员模式』→ 点击『加载解压缩的扩展』→ 选择下方已同步的稳定目录（含 <code>manifest.json</code>）：</p>
+    <div class="url-row">
+      <div class="path-badge" id="unpacked-path">{escaped_path}</div>
+    </div>
+    <div class="url-row">
+      <button type="button" data-copy-target="unpacked-path" data-copy-status="path-copy-status">复制目录路径</button>
+      <button type="button" class="btn-secondary" data-reveal-mode="unpacked" data-reveal-status="reveal-status">打开所在文件夹</button>
+      <span class="copy-status" id="path-copy-status" aria-live="polite"></span>
+      <span class="copy-status" id="reveal-status" aria-live="polite"></span>
+    </div>
+    <p class="note">升级便携版时，应用会自动把最新扩展文件同步到此稳定目录，不会导致浏览器中已加载的扩展失效。</p>"#
+            )
         }
         InstallMode::Firefox => {
-            "<p>正式版在 <code>about:addons</code> 安装签名 XPI；开发测试可打开 <code>about:debugging#/runtime/this-firefox</code> 点击『临时载入附加组件』。</p>".to_string()
+            format!(
+                r#"<p>正式版在 <code>about:addons</code> 安装签名 XPI（<code>{XPI_FILENAME}</code>）；开发测试可打开 <code>about:debugging#/runtime/this-firefox</code> 点击『临时载入附加组件』。</p>
+    <div class="url-row">
+      <button type="button" class="btn-secondary" data-reveal-mode="firefox" data-reveal-status="reveal-status">再次在文件夹中显示 .xpi</button>
+      <span class="copy-status" id="reveal-status" aria-live="polite"></span>
+    </div>"#
+            )
         }
+        InstallMode::Userscript => format!(
+            r#"<div class="url-row">
+      <button type="button" id="copy-userscript-btn">复制脚本源码</button>
+      <button type="button" class="btn-secondary" data-reveal-mode="userscript" data-reveal-status="reveal-status">在文件夹中显示 .user.js</button>
+      <a class="btn-secondary" href="{USERSCRIPT_ROUTE}" target="_blank" rel="noopener">尝试直链安装 →</a>
+      <span class="copy-status" id="userscript-copy-status" aria-live="polite"></span>
+      <span class="copy-status" id="reveal-status" aria-live="polite"></span>
+    </div>
+    <div class="callout warn">若 Tampermonkey 卡在 <code>script_installation.php</code> 中转页（常见于开启本地代理或 MV3 环境），直接点「复制脚本源码」到 Tampermonkey「添加新脚本」粘贴保存，或通过「实用工具 → 从文件导入」导入本地 <code>.user.js</code>。若新标签页直接显示原始 JavaScript 代码，说明尚未安装或启用油猴扩展，请先完成第 1 步。</div>"#
+        ),
     };
 
     format!(
@@ -532,7 +1036,21 @@ fn render_install_html(params: InstallParams) -> String {
     user-select: all;
     word-break: break-all;
   }}
-  button {{
+  .path-badge {{
+    width: 100%;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--badge-bg);
+    border: 1px solid var(--border);
+    user-select: all;
+    word-break: break-all;
+  }}
+  button, .btn-primary, .btn-secondary {{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     border: 1px solid var(--accent);
     background: var(--accent);
     color: #fff;
@@ -541,8 +1059,19 @@ fn render_install_html(params: InstallParams) -> String {
     padding: 10px 16px;
     border-radius: 8px;
     cursor: pointer;
+    text-decoration: none;
   }}
-  button:hover {{ opacity: 0.92; }}
+  .btn-primary {{
+    font-size: 15px;
+    padding: 12px 20px;
+  }}
+  .btn-secondary {{
+    background: var(--badge-bg);
+    color: var(--text);
+    border-color: var(--border);
+  }}
+  button:hover, .btn-primary:hover, .btn-secondary:hover {{ opacity: 0.92; }}
+  button:disabled {{ opacity: 0.65; cursor: progress; }}
   .shortcut {{
     margin: 10px 0 8px;
     padding: 10px 12px;
@@ -585,6 +1114,7 @@ fn render_install_html(params: InstallParams) -> String {
     background: var(--ok-bg);
     border-color: var(--ok-border);
     color: var(--ok-text);
+    font-weight: 600;
   }}
   code {{
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -599,24 +1129,23 @@ fn render_install_html(params: InstallParams) -> String {
     font-size: 13px;
     color: var(--muted);
   }}
+  #ping-result {{
+    margin-top: 12px;
+  }}
+  .hidden {{
+    display: none;
+  }}
 </style>
 </head>
 <body>
 <main>
   <header>
     <h1>BOOTH Vault Toolhub · 浏览器扩展安装引导</h1>
-    <p class="meta">目标浏览器：{browser_name} · 安装方式：{mode_label}</p>
+    <p class="meta">{header_meta}</p>
   </header>
 
   <section>
-    <h2><span class="step-num">1</span>打开浏览器扩展管理页</h2>
-    <div class="url-row">
-      <div class="url-badge" id="ext-url">{ext_url}</div>
-      <button type="button" id="copy-btn">复制地址</button>
-      <span class="copy-status" id="copy-status" aria-live="polite"></span>
-    </div>
-    <p class="shortcut">复制后按 <kbd>Ctrl+L</kbd> → <kbd>Ctrl+V</kbd> → <kbd>Enter</kbd> 直达扩展页（macOS 使用 <kbd>Cmd+L</kbd> / <kbd>Cmd+V</kbd>）。</p>
-    <p class="note">备用直链：<a href="{ext_url}">{ext_url}</a>（Chromium / Firefox 通常会拦截网页直接打开内部地址，点不动属正常现象，按上方快捷键即可。）</p>
+    {step1_html}
   </section>
 
   <section>
@@ -626,14 +1155,15 @@ fn render_install_html(params: InstallParams) -> String {
 
   <section>
     <h2><span class="step-num">3</span>验证扩展连接</h2>
-    <p>回到 BOOTH Vault Toolhub，点击对应安装行的『等待扩展连接』胶囊即可实时验证连通性。</p>
+    <p>点击下方按钮将在新标签页打开 BOOTH 握手页并实时检测回传（最长等待 30 秒）。</p>
+    <div class="url-row">
+      <button type="button" id="ping-btn">立即验证扩展连通</button>
+    </div>
+    <div id="ping-result" class="callout hidden" aria-live="polite"></div>
   </section>
 </main>
 <script>
 (function () {{
-  var urlEl = document.getElementById("ext-url");
-  var btn = document.getElementById("copy-btn");
-  var status = document.getElementById("copy-status");
   function fallbackCopy(text) {{
     var ta = document.createElement("textarea");
     ta.value = text;
@@ -651,18 +1181,158 @@ fn render_install_html(params: InstallParams) -> String {
       return false;
     }}
   }}
-  btn.addEventListener("click", function () {{
-    var text = urlEl.textContent || "";
-    if (navigator.clipboard && navigator.clipboard.writeText) {{
-      navigator.clipboard.writeText(text).then(function () {{
-        status.textContent = "已复制";
-      }}, function () {{
+
+  var copyButtons = document.querySelectorAll("[data-copy-target]");
+  copyButtons.forEach(function (btn) {{
+    btn.addEventListener("click", function () {{
+      var target = document.getElementById(btn.getAttribute("data-copy-target"));
+      var status = document.getElementById(btn.getAttribute("data-copy-status"));
+      var text = (target && target.textContent) || "";
+      if (navigator.clipboard && navigator.clipboard.writeText) {{
+        navigator.clipboard.writeText(text).then(function () {{
+          if (status) status.textContent = "已复制";
+        }}, function () {{
+          if (status) status.textContent = fallbackCopy(text) ? "已复制" : "请手动复制";
+        }});
+      }} else if (status) {{
         status.textContent = fallbackCopy(text) ? "已复制" : "请手动复制";
-      }});
-    }} else {{
-      status.textContent = fallbackCopy(text) ? "已复制" : "请手动复制";
-    }}
+      }}
+    }});
   }});
+
+  var revealButtons = document.querySelectorAll("[data-reveal-mode]");
+  revealButtons.forEach(function (btn) {{
+    btn.addEventListener("click", function () {{
+      var mode = btn.getAttribute("data-reveal-mode");
+      var status = document.getElementById(btn.getAttribute("data-reveal-status"));
+      btn.disabled = true;
+      if (status) status.textContent = "正在打开…";
+      fetch("{REVEAL_ROUTE}?mode=" + encodeURIComponent(mode), {{ method: "POST" }})
+        .then(function (res) {{ return res.json(); }})
+        .then(function (data) {{
+          if (!status) return;
+          if (data && data.revealed) {{
+            status.textContent = "已在文件管理器中打开";
+          }} else {{
+            status.textContent = "未找到对应文件，请确认已打包";
+          }}
+        }})
+        .catch(function () {{
+          if (status) status.textContent = "打开失败，请确认应用仍在运行";
+        }})
+        .finally(function () {{
+          btn.disabled = false;
+        }});
+    }});
+  }});
+
+  var copyUserscriptBtn = document.getElementById("copy-userscript-btn");
+  var userscriptCopyStatus = document.getElementById("userscript-copy-status");
+  if (copyUserscriptBtn) {{
+    copyUserscriptBtn.addEventListener("click", function () {{
+      copyUserscriptBtn.disabled = true;
+      if (userscriptCopyStatus) userscriptCopyStatus.textContent = "正在读取脚本…";
+      fetch("{USERSCRIPT_ROUTE}")
+        .then(function (res) {{
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          return res.text();
+        }})
+        .then(function (code) {{
+          if (navigator.clipboard && navigator.clipboard.writeText) {{
+            return navigator.clipboard.writeText(code).then(function () {{
+              if (userscriptCopyStatus) userscriptCopyStatus.textContent = "已复制源码，请在 Tampermonkey「添加新脚本」粘贴保存";
+            }}, function () {{
+              if (userscriptCopyStatus) userscriptCopyStatus.textContent = fallbackCopy(code)
+                ? "已复制源码，请在 Tampermonkey「添加新脚本」粘贴保存"
+                : "复制失败，请点击「在文件夹中显示 .user.js」手动导入";
+            }});
+          }}
+          if (userscriptCopyStatus) userscriptCopyStatus.textContent = fallbackCopy(code)
+            ? "已复制源码，请在 Tampermonkey「添加新脚本」粘贴保存"
+            : "复制失败，请点击「在文件夹中显示 .user.js」手动导入";
+        }})
+        .catch(function () {{
+          if (userscriptCopyStatus) userscriptCopyStatus.textContent = "读取脚本失败，请确认应用仍在运行";
+        }})
+        .finally(function () {{
+          copyUserscriptBtn.disabled = false;
+        }});
+    }});
+  }}
+
+  var pingBtn = document.getElementById("ping-btn");
+  var pingResult = document.getElementById("ping-result");
+  var pollTimer = null;
+
+  function setPingBox(cls, text) {{
+    if (!pingResult) return;
+    pingResult.className = "callout" + (cls ? " " + cls : "");
+    pingResult.textContent = text;
+  }}
+
+  function formatClient(c) {{
+    if (!c) return "未知扩展";
+    var base = c.handler && c.handler.trim()
+      ? c.handler.trim()
+      : c.kind === "firefox"
+        ? "Firefox"
+        : c.kind === "userscript"
+          ? "油猴脚本"
+          : "Chromium";
+    return c.version && c.version.trim() ? base + "（助手 v" + c.version.trim() + "）" : base;
+  }}
+
+  if (pingBtn) {{
+    pingBtn.addEventListener("click", function () {{
+      if (pollTimer) {{
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }}
+      pingBtn.disabled = true;
+      setPingBox("", "正在发起握手请求，请在打开的 BOOTH 页面允许外部协议弹窗…");
+      fetch("{START_PING_ROUTE}", {{ method: "POST" }})
+        .then(function (res) {{
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          return res.json();
+        }})
+        .then(function (data) {{
+          if (!data || !data.nonce || !data.url) throw new Error("invalid response");
+          window.open(data.url, "_blank", "noopener");
+          var startedAt = Date.now();
+          var nonce = data.nonce;
+          var checking = false;
+          pollTimer = setInterval(function () {{
+            if (checking) return;
+            if (Date.now() - startedAt >= 30000) {{
+              clearInterval(pollTimer);
+              pollTimer = null;
+              pingBtn.disabled = false;
+              setPingBox("warn", "30 秒内未检测到扩展回传。请确认扩展已启用、允许在 booth.pm 运行并已允许外部协议弹窗。");
+              return;
+            }}
+            checking = true;
+            fetch("{PING_STATUS_ROUTE}?nonce=" + encodeURIComponent(nonce))
+              .then(function (r) {{ return r.ok ? r.json() : null; }})
+              .then(function (st) {{
+                if (st && st.matched) {{
+                  clearInterval(pollTimer);
+                  pollTimer = null;
+                  pingBtn.disabled = false;
+                  var names = Array.isArray(st.clients) ? st.clients.map(formatClient).join("、") : "已识别扩展";
+                  var ms = typeof st.elapsedMs === "number" ? "（耗时 " + st.elapsedMs + "ms）" : "";
+                  setPingBox("ok", "已连通：" + names + ms);
+                }}
+              }})
+              .catch(function () {{}})
+              .finally(function () {{ checking = false; }});
+          }}, 800);
+        }})
+        .catch(function () {{
+          pingBtn.disabled = false;
+          setPingBox("warn", "无法发起握手，请确认 BOOTH Vault Toolhub 应用仍在运行。");
+        }});
+    }});
+  }}
 }})();
 </script>
 </body>
@@ -674,6 +1344,7 @@ fn render_install_html(params: InstallParams) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::deeplink::{ExtensionClientInfo, ExtensionClientKind, PingPayload};
 
     fn http_request(port: u16, method: &str, target: &str) -> (String, String, Vec<u8>) {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -691,10 +1362,10 @@ mod tests {
         (status, head, body)
     }
 
-    fn spawn_test_server(userscript: Option<PathBuf>) -> u16 {
+    fn spawn_test_server(ctx: ServerContext) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || accept_loop(listener, userscript));
+        std::thread::spawn(move || accept_loop(listener, ctx));
         port
     }
 
@@ -703,7 +1374,28 @@ mod tests {
         assert_eq!(InstallMode::parse("CRX"), Ok(InstallMode::Crx));
         assert_eq!(InstallMode::parse(" unpacked "), Ok(InstallMode::Unpacked));
         assert_eq!(InstallMode::parse("Firefox"), Ok(InstallMode::Firefox));
+        assert_eq!(
+            InstallMode::parse(" Userscript "),
+            Ok(InstallMode::Userscript)
+        );
         assert!(InstallMode::parse("safari").is_err());
+
+        assert_eq!(parse_reveal_mode("mode=crx"), Some(InstallMode::Crx));
+        assert_eq!(
+            parse_reveal_mode("mode=UNPACKED"),
+            Some(InstallMode::Unpacked)
+        );
+        assert_eq!(
+            parse_reveal_mode("mode=firefox"),
+            Some(InstallMode::Firefox)
+        );
+        assert_eq!(
+            parse_reveal_mode("mode=userscript"),
+            Some(InstallMode::Userscript)
+        );
+        assert_eq!(parse_reveal_mode("mode=safari"), None);
+        assert_eq!(parse_reveal_mode("path=C:/Windows"), None);
+        assert_eq!(parse_reveal_mode("mode=crx&mode=firefox"), None);
 
         assert_eq!(
             AllowlistState::parse("Written"),
@@ -721,7 +1413,7 @@ mod tests {
     }
 
     #[test]
-    fn install_params_whitelist_blocks_xss_and_defaults_safely() {
+    fn install_params_whitelist_blocks_xss_and_renders_all_four_modes() {
         let xss = parse_install_params(
             "browser=<script>alert(1)</script>&mode=<b>bad</b>&allowlist=<i>x</i>",
         );
@@ -729,50 +1421,76 @@ mod tests {
         assert_eq!(xss.mode, InstallMode::Unpacked);
         assert_eq!(xss.allowlist, None);
 
-        let html = render_install_html(xss);
-        assert!(!html.contains("<script>alert(1)</script>"));
-        assert!(!html.contains("<b>bad</b>"));
-        assert!(!html.contains("<i>x</i>"));
-        assert!(html.contains("edge://extensions"));
-        assert!(html.contains("chromium-unpacked"));
+        let evil_dir = Path::new(r"C:\test\<script>alert(9)</script>\chromium-unpacked");
+        let unpacked_html = render_install_html(xss, Some(evil_dir));
+        assert!(!unpacked_html.contains("<script>alert(1)</script>"));
+        assert!(!unpacked_html.contains("<b>bad</b>"));
+        assert!(!unpacked_html.contains("<i>x</i>"));
+        assert!(!unpacked_html.contains("<script>alert(9)</script>"));
+        assert!(unpacked_html.contains("&lt;script&gt;alert(9)&lt;/script&gt;"));
+        assert!(unpacked_html.contains("edge://extensions"));
+        assert!(unpacked_html.contains("复制目录路径"));
+        assert!(unpacked_html.contains("打开所在文件夹"));
+        assert!(unpacked_html.contains("立即验证扩展连通"));
+
+        let crx = parse_install_params("browser=chrome&mode=crx&allowlist=written");
+        let crx_html = render_install_html(crx, None);
+        assert!(crx_html.contains("chrome://extensions"));
+        assert!(crx_html.contains("再次在文件夹中显示 .crx"));
+        assert!(crx_html.contains("请先完全退出并重启浏览器，让白名单生效"));
+        assert!(crx_html.contains("立即验证扩展连通"));
 
         let ff = parse_install_params("browser=firefox");
         assert_eq!(ff.browser, BrowserTarget::Firefox);
         assert_eq!(ff.mode, InstallMode::Firefox);
-        let ff_html = render_install_html(ff);
+        let ff_html = render_install_html(ff, None);
         assert!(ff_html.contains("about:addons"));
         assert!(ff_html.contains("about:debugging#/runtime/this-firefox"));
+        assert!(ff_html.contains("再次在文件夹中显示 .xpi"));
+        assert!(ff_html.contains("立即验证扩展连通"));
+
+        let us = parse_install_params("browser=edge&mode=userscript");
+        assert_eq!(us.mode, InstallMode::Userscript);
+        let us_html = render_install_html(us, None);
+        assert!(us_html.contains("https://www.tampermonkey.net/"));
+        assert!(us_html.contains("https://violentmonkey.github.io/"));
+        assert!(us_html.contains("复制脚本源码"));
+        assert!(us_html.contains("在文件夹中显示 .user.js"));
+        assert!(us_html.contains("尝试直链安装 →"));
+        assert!(us_html.contains("script_installation.php"));
+        assert!(us_html.contains(USERSCRIPT_ROUTE));
+        assert!(us_html.contains("原始 JavaScript 代码"));
+        assert!(us_html.contains("立即验证扩展连通"));
     }
 
     #[test]
-    fn loopback_server_handles_routes_methods_and_userscript_bytes() {
+    fn loopback_server_handles_routes_methods_userscript_and_live_ping() {
         let tmp_dir =
             std::env::temp_dir().join(format!("bvt-ext-server-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp_dir);
         std::fs::create_dir_all(&tmp_dir).unwrap();
-        let script_path = tmp_dir.join("booth-vault-toolhub-helper.user.js");
+        let script_path = tmp_dir.join(USERSCRIPT_FILENAME);
         let expected_bytes = b"// ==UserScript==\nconsole.log('bvt');\n".to_vec();
         std::fs::write(&script_path, &expected_bytes).unwrap();
 
-        let port = spawn_test_server(Some(script_path));
+        let pending = PendingPings::default();
+        let port = spawn_test_server(ServerContext {
+            pending_pings: pending.clone(),
+            userscript_override: Some(script_path),
+            unpacked_dir_override: Some(PathBuf::from(r"C:\<script>x</script>\chromium-unpacked")),
+        });
 
-        let (status, head, body) = http_request(
-            port,
-            "GET",
-            "/install?browser=edge&mode=crx&allowlist=written",
-        );
+        let (status, head, body) = http_request(port, "GET", "/install?browser=edge&mode=unpacked");
         assert!(status.contains("200 OK"), "unexpected status: {status}");
         assert!(head.contains("Content-Type: text/html; charset=utf-8"));
         assert!(head.contains("Cache-Control: no-store"));
         let html = String::from_utf8(body).unwrap();
-        assert!(html.contains("edge://extensions"));
-        assert!(html.contains("请先完全退出并重启浏览器，让白名单生效"));
-        assert!(html.contains("等待扩展连接"));
+        assert!(!html.contains("<script>x</script>"));
+        assert!(html.contains("&lt;script&gt;x&lt;/script&gt;"));
 
         let (status, head, body) = http_request(port, "GET", USERSCRIPT_ROUTE);
         assert!(status.contains("200 OK"), "unexpected status: {status}");
         assert!(head.contains("Content-Type: text/javascript; charset=utf-8"));
-        assert!(head.contains("Cache-Control: no-store"));
         assert_eq!(body, expected_bytes);
 
         let (status, head, body) = http_request(port, "HEAD", USERSCRIPT_ROUTE);
@@ -786,6 +1504,151 @@ mod tests {
         let (status, head, _) = http_request(port, "POST", INSTALL_ROUTE);
         assert!(status.contains("405 Method Not Allowed"));
         assert!(head.contains("Allow: GET, HEAD"));
+
+        let (status, head, _) = http_request(port, "GET", START_PING_ROUTE);
+        assert!(status.contains("405 Method Not Allowed"));
+        assert!(head.contains("Allow: POST"));
+
+        let (status, head, _) = http_request(port, "POST", PING_STATUS_ROUTE);
+        assert!(status.contains("405 Method Not Allowed"));
+        assert!(head.contains("Allow: GET, HEAD"));
+
+        let (status, head, _) = http_request(port, "GET", "/reveal?mode=crx");
+        assert!(status.contains("405 Method Not Allowed"));
+        assert!(head.contains("Allow: POST"));
+
+        let (status, _, _) = http_request(port, "POST", "/reveal?mode=safari");
+        assert!(status.contains("400 Bad Request"));
+
+        let (status, _, _) = http_request(port, "POST", "/reveal?path=C:/evil");
+        assert!(status.contains("400 Bad Request"));
+
+        let (status, _, _) = http_request(port, "GET", "/ping-status?nonce=bad");
+        assert!(status.contains("400 Bad Request"));
+
+        let (status, _, body) = http_request(port, "POST", START_PING_ROUTE);
+        assert!(status.contains("200 OK"));
+        let start_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let nonce = start_json["nonce"].as_str().unwrap().to_string();
+        assert_eq!(
+            start_json["url"].as_str().unwrap(),
+            format!("https://booth.pm/ja/items/0#bvt_ping={nonce}")
+        );
+
+        let (status, _, body) =
+            http_request(port, "GET", &format!("{PING_STATUS_ROUTE}?nonce={nonce}"));
+        assert!(status.contains("200 OK"));
+        let before: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(before["matched"], serde_json::json!(false));
+
+        let client = ExtensionClientInfo {
+            kind: ExtensionClientKind::Chromium,
+            version: Some("0.2.0".to_string()),
+            handler: Some("Edge".to_string()),
+        };
+        assert!(
+            pending
+                .verify_ping(PingPayload {
+                    nonce: nonce.clone(),
+                    client: client.clone(),
+                })
+                .is_some()
+        );
+
+        let (status, _, body) =
+            http_request(port, "GET", &format!("{PING_STATUS_ROUTE}?nonce={nonce}"));
+        assert!(status.contains("200 OK"));
+        let after: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(after["matched"], serde_json::json!(true));
+        assert_eq!(after["clients"][0]["kind"], serde_json::json!("chromium"));
+        assert_eq!(after["clients"][0]["handler"], serde_json::json!("Edge"));
+        assert_eq!(after["clients"][0]["version"], serde_json::json!("0.2.0"));
+        assert!(after["elapsedMs"].as_u64().is_some());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn sync_dir_recursive_copies_new_files_and_prunes_stale_entries() {
+        let base = std::env::temp_dir().join(format!("bvt-ext-sync-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        let dst = base.join("dst");
+
+        std::fs::create_dir_all(src.join("src")).unwrap();
+        std::fs::write(src.join("manifest.json"), br#"{"version":"2"}"#).unwrap();
+        std::fs::write(src.join("src/content.js"), b"new-content").unwrap();
+
+        std::fs::create_dir_all(dst.join("stale_dir")).unwrap();
+        std::fs::write(dst.join("manifest.json"), br#"{"version":"1"}"#).unwrap();
+        std::fs::write(dst.join("stale.txt"), b"old").unwrap();
+        std::fs::write(dst.join("stale_dir/old.js"), b"old").unwrap();
+
+        sync_dir_recursive(&src, &dst).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(dst.join("manifest.json")).unwrap(),
+            r#"{"version":"2"}"#
+        );
+        assert_eq!(
+            std::fs::read_to_string(dst.join("src/content.js")).unwrap(),
+            "new-content"
+        );
+        assert!(!dst.join("stale.txt").exists());
+        assert!(!dst.join("stale_dir").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn strip_extended_win_prefix_normalizes_verbatim_and_mixed_separators() {
+        assert_eq!(
+            strip_extended_win_prefix(r"\\?\E:\foo/bar\baz"),
+            r"E:\foo\bar\baz"
+        );
+        assert_eq!(
+            strip_extended_win_prefix(r"\\?\UNC\server\share/dir"),
+            r"\\server\share\dir"
+        );
+        assert_eq!(
+            strip_extended_win_prefix(r"E:\repo/gui\src-tauri/../../extension/dist"),
+            r"E:\repo\gui\src-tauri\..\..\extension\dist"
+        );
+    }
+
+    #[test]
+    fn userscript_route_allows_cors_and_pna_preflight_only() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("bvt-ext-cors-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let script_path = tmp_dir.join(USERSCRIPT_FILENAME);
+        let expected_bytes = b"// ==UserScript==\n// ok\n".to_vec();
+        std::fs::write(&script_path, &expected_bytes).unwrap();
+
+        let port = spawn_test_server(ServerContext {
+            pending_pings: PendingPings::default(),
+            userscript_override: Some(script_path),
+            unpacked_dir_override: None,
+        });
+
+        let (status, head, body) = http_request(port, "OPTIONS", USERSCRIPT_ROUTE);
+        assert!(status.contains("204 No Content"), "status={status}");
+        assert!(head.contains("Access-Control-Allow-Origin: *"));
+        assert!(head.contains("Access-Control-Allow-Methods: GET, HEAD, OPTIONS"));
+        assert!(head.contains("Access-Control-Allow-Headers: *"));
+        assert!(head.contains("Access-Control-Allow-Private-Network: true"));
+        assert!(body.is_empty());
+
+        let (status, head, body) = http_request(port, "GET", USERSCRIPT_ROUTE);
+        assert!(status.contains("200 OK"), "status={status}");
+        assert!(head.contains("Access-Control-Allow-Origin: *"));
+        assert!(head.contains("Access-Control-Allow-Private-Network: true"));
+        assert_eq!(body, expected_bytes);
+
+        let (status, head, _) = http_request(port, "OPTIONS", REVEAL_ROUTE);
+        assert!(status.contains("405 Method Not Allowed"), "status={status}");
+        assert!(!head.contains("Access-Control-Allow-Origin"));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

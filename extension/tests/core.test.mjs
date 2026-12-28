@@ -1169,18 +1169,24 @@ test('detectBrowserHandler detects Edge via userAgentData.brands and UA strings 
     detectBrowserHandler(chromeUa, {
       brands: [
         { brand: 'Chromium', version: '131' },
-        { brand: 'Microsoft Edge', version: '131' },
+        { brand: 'Microsoft Edge', version: '160' },
       ],
+    }),
+    'Edge 160'
+  );
+  assert.equal(
+    detectBrowserHandler(chromeUa, {
+      brands: [{ brand: 'Microsoft Edge', version: '' }],
     }),
     'Edge'
   );
-  assert.equal(detectBrowserHandler(chromeUa + ' Edg/131.0.0.0'), 'Edge');
-  assert.equal(detectBrowserHandler(chromeUa + ' EdgA/131.0.0.0'), 'Edge');
-  assert.equal(detectBrowserHandler('Mozilla/5.0 (iPhone) Mobile/15E148 EdgiOS/131.0.0.0'), 'Edge');
-  assert.equal(detectBrowserHandler(chromeUa + ' OPR/114.0.0.0'), 'Opera');
-  assert.equal(detectBrowserHandler(chromeUa + ' Vivaldi/7.0'), 'Vivaldi');
-  assert.equal(detectBrowserHandler('Mozilla/5.0 Firefox/140.0'), 'Firefox');
-  assert.equal(detectBrowserHandler(chromeUa), 'Chrome');
+  assert.equal(detectBrowserHandler(chromeUa + ' Edg/131.0.0.0'), 'Edge 131');
+  assert.equal(detectBrowserHandler(chromeUa + ' EdgA/131.0.0.0'), 'Edge 131');
+  assert.equal(detectBrowserHandler('Mozilla/5.0 (iPhone) Mobile/15E148 EdgiOS/131.0.0.0'), 'Edge 131');
+  assert.equal(detectBrowserHandler(chromeUa + ' OPR/114.0.0.0'), 'Opera 114');
+  assert.equal(detectBrowserHandler(chromeUa + ' Vivaldi/7.0'), 'Vivaldi 7');
+  assert.equal(detectBrowserHandler('Mozilla/5.0 Firefox/140.0'), 'Firefox 140');
+  assert.equal(detectBrowserHandler(chromeUa), 'Chrome 131');
   assert.equal(detectBrowserHandler(''), null);
   assert.equal(detectBrowserHandler('CustomAgent/1.0'), null);
 });
@@ -1222,8 +1228,8 @@ test('ping helpers normalize identity, extract nonce, build ping URL, and append
   assert.equal(buildPingUrl(nonce, { kind: 'unknown' }).ok, false);
 
   assert.equal(
-    formatClientIdentity({ kind: 'chromium', version: '0.1.0', handler: 'Edge' }, MESSAGES.zh),
-    'Chromium 扩展 · Edge · v0.1.0'
+    formatClientIdentity({ kind: 'chromium', version: '0.1.0', handler: 'Edge 160' }, MESSAGES.zh),
+    'Edge 160 · 助手 v0.1.0'
   );
 
   const baseHandoff =

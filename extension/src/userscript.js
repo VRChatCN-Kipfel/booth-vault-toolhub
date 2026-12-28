@@ -188,12 +188,16 @@
   }
 
   function resolveUserscriptClientInfo() {
-    let handler = null;
+    let handlerName = null;
+    let managerVersion = null;
     let gmVersion = null;
     try {
       if (typeof GM_info !== 'undefined' && GM_info) {
         if (typeof GM_info.scriptHandler === 'string') {
-          handler = GM_info.scriptHandler;
+          handlerName = GM_info.scriptHandler;
+        }
+        if (typeof GM_info.version === 'string') {
+          managerVersion = GM_info.version;
         }
         if (GM_info.script && typeof GM_info.script.version === 'string') {
           gmVersion = GM_info.script.version;
@@ -202,11 +206,14 @@
     } catch (_) {
       // Defensive read: no extra @grant needed.
     }
-    if (!handler || !gmVersion) {
+    if (!handlerName || !managerVersion || !gmVersion) {
       try {
         if (typeof GM !== 'undefined' && GM && GM.info) {
-          if (!handler && typeof GM.info.scriptHandler === 'string') {
-            handler = GM.info.scriptHandler;
+          if (!handlerName && typeof GM.info.scriptHandler === 'string') {
+            handlerName = GM.info.scriptHandler;
+          }
+          if (!managerVersion && typeof GM.info.version === 'string') {
+            managerVersion = GM.info.version;
           }
           if (!gmVersion && GM.info.script && typeof GM.info.script.version === 'string') {
             gmVersion = GM.info.script.version;
@@ -214,6 +221,16 @@
         }
       } catch (_) {
         // Defensive read: no extra @grant needed.
+      }
+    }
+    let handler = handlerName ? handlerName.trim() : null;
+    if (handler && managerVersion) {
+      const cleanMgrVer = /^\d+(?:\.\d+){0,3}/.exec(managerVersion.trim());
+      if (cleanMgrVer) {
+        const combined = handler + ' ' + cleanMgrVer[0];
+        if (combined.length <= 32) {
+          handler = combined;
+        }
       }
     }
     return {

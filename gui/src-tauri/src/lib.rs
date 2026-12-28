@@ -36,11 +36,14 @@ use tray::DesktopPrefsState;
 pub fn run() {
     // 顺序契约：`single-instance` 必须是第一个插件（早于 deep-link 及全部其余插件），
     // 确保二次实例在任何窗口/副作用初始化前移交参数并退出。
+    let pending_pings = PendingPings::default();
     let builder = tauri::Builder::default()
         .manage(TaskRegistry::default())
         .manage(PendingDeeplinks::default())
-        .manage(PendingPings::default())
-        .manage(extension_server::ExtensionLoopbackServer::default())
+        .manage(pending_pings.clone())
+        .manage(extension_server::ExtensionLoopbackServer::new(
+            pending_pings,
+        ))
         .manage(DesktopPrefsState::default())
         .register_asynchronous_uri_scheme_protocol(
             cover_proto::COVER_SCHEME,

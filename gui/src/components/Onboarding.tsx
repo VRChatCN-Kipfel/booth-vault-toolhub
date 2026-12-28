@@ -707,26 +707,26 @@ export function Onboarding({ ready }: { ready: boolean }) {
           statusEl.className = 'bvt-onboarding-status bvt-onboarding-status--ok';
           statusEl.textContent =
             '✓ 浏览器扩展已连通，常规单文件免费下载免填 Cookie（仅整店下载、CLI 或批量补全时需要）。';
-          activePopover.nextButton.textContent = '直接进入画廊';
+          activePopover.nextButton.textContent = '继续功能导览（6 步）';
 
-          const tourBtn = document.createElement('button');
-          tourBtn.type = 'button';
-          tourBtn.className = 'bvt-onboarding-secondary';
-          tourBtn.textContent = '继续功能导览（6 步）';
-          tourBtn.addEventListener('click', transitionSetupToFeatures);
-          extrasEl.appendChild(tourBtn);
+          const galleryBtn = document.createElement('button');
+          galleryBtn.type = 'button';
+          galleryBtn.className = 'bvt-onboarding-secondary';
+          galleryBtn.textContent = '直接进入画廊';
+          galleryBtn.addEventListener('click', completeSetupToGallery);
+          extrasEl.appendChild(galleryBtn);
         } else if (gate === 'cookie') {
           statusEl.className = 'bvt-onboarding-status bvt-onboarding-status--info';
           statusEl.textContent =
             '已填写 Cookie，可用于 BOOTH 下载；之后随时可回到上方启用浏览器扩展以体验免 Cookie 下载。';
-          activePopover.nextButton.textContent = '直接进入画廊';
+          activePopover.nextButton.textContent = '继续功能导览（6 步）';
 
-          const tourBtn = document.createElement('button');
-          tourBtn.type = 'button';
-          tourBtn.className = 'bvt-onboarding-secondary';
-          tourBtn.textContent = '继续功能导览（6 步）';
-          tourBtn.addEventListener('click', transitionSetupToFeatures);
-          extrasEl.appendChild(tourBtn);
+          const galleryBtn = document.createElement('button');
+          galleryBtn.type = 'button';
+          galleryBtn.className = 'bvt-onboarding-secondary';
+          galleryBtn.textContent = '直接进入画廊';
+          galleryBtn.addEventListener('click', completeSetupToGallery);
+          extrasEl.appendChild(galleryBtn);
         } else {
           statusEl.className = 'bvt-onboarding-status bvt-onboarding-status--warn';
           statusEl.textContent =
@@ -844,7 +844,7 @@ export function Onboarding({ ready }: { ready: boolean }) {
           : '功能导览 · 第 {{current}} / {{total}} 步',
       nextBtnText: '下一步',
       prevBtnText: '上一步',
-      doneBtnText: phase === 'setup' ? '直接进入画廊' : '完成导览',
+      doneBtnText: phase === 'setup' ? '继续功能导览（6 步）' : '完成导览',
       closeBtnLabel: '暂时关闭引导',
       popoverClass: 'bvt-onboarding-popover',
       stagePadding: 10,
@@ -862,7 +862,7 @@ export function Onboarding({ ready }: { ready: boolean }) {
             void moveToIndex(1, controller);
             return;
           }
-          completeSetupToGallery();
+          transitionSetupToFeatures();
           return;
         }
         completeFeaturesToGallery();

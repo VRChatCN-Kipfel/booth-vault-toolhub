@@ -545,31 +545,39 @@
 
   function detectBrowserHandler(userAgent, userAgentData) {
     if (userAgentData && Array.isArray(userAgentData.brands)) {
-      for (let i = 0; i < userAgentData.brands.length; i += 1) {
-        const entry = userAgentData.brands[i];
-        const brand = entry && typeof entry.brand === 'string' ? entry.brand : '';
-        if (/microsoft\s+edge/i.test(brand)) {
-          return 'Edge';
+      var brandRules = [
+        { re: /microsoft\s+edge/i, name: 'Edge' },
+        { re: /^opera$/i, name: 'Opera' },
+        { re: /^vivaldi$/i, name: 'Vivaldi' },
+        { re: /google\s+chrome/i, name: 'Chrome' },
+      ];
+      for (let r = 0; r < brandRules.length; r += 1) {
+        for (let i = 0; i < userAgentData.brands.length; i += 1) {
+          const entry = userAgentData.brands[i];
+          const brand = entry && typeof entry.brand === 'string' ? entry.brand : '';
+          if (brandRules[r].re.test(brand)) {
+            const rawVer = entry && typeof entry.version === 'string' ? entry.version.trim() : '';
+            const major = /^\d+/.exec(rawVer);
+            return major ? brandRules[r].name + ' ' + major[0] : brandRules[r].name;
+          }
         }
       }
     }
     if (typeof userAgent !== 'string' || !userAgent) {
       return null;
     }
-    if (/\bEdg(?:A|iOS)?\//.test(userAgent)) {
-      return 'Edge';
-    }
-    if (/\bOPR\//.test(userAgent)) {
-      return 'Opera';
-    }
-    if (/\bVivaldi\//.test(userAgent)) {
-      return 'Vivaldi';
-    }
-    if (/\bFirefox\//.test(userAgent)) {
-      return 'Firefox';
-    }
-    if (/\bChrome\//.test(userAgent)) {
-      return 'Chrome';
+    var uaRules = [
+      { re: /\bEdg(?:A|iOS)?\/(\d+)/, name: 'Edge' },
+      { re: /\bOPR\/(\d+)/, name: 'Opera' },
+      { re: /\bVivaldi\/(\d+)/, name: 'Vivaldi' },
+      { re: /\bFirefox\/(\d+)/, name: 'Firefox' },
+      { re: /\bChrome\/(\d+)/, name: 'Chrome' },
+    ];
+    for (let i = 0; i < uaRules.length; i += 1) {
+      const m = uaRules[i].re.exec(userAgent);
+      if (m) {
+        return uaRules[i].name + ' ' + m[1];
+      }
     }
     return null;
   }
@@ -586,14 +594,8 @@
         : normalized.kind === 'userscript'
         ? msg.clientUserscript
         : msg.clientChromium;
-    const parts = [kindLabel];
-    if (normalized.handler) {
-      parts.push(normalized.handler);
-    }
-    if (normalized.version) {
-      parts.push('v' + normalized.version);
-    }
-    return parts.join(' · ');
+    const primary = normalized.handler || kindLabel;
+    return normalized.version ? primary + ' · 助手 v' + normalized.version : primary;
   }
 
   function extractPingNonce(locationLike) {

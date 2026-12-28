@@ -42,15 +42,14 @@
     );
     const kind = isFirefox ? 'firefox' : 'chromium';
     const version = manifest && typeof manifest.version === 'string' ? manifest.version : null;
-    const handler =
-      kind === 'firefox'
-        ? 'Firefox'
-        : typeof core.detectBrowserHandler === 'function'
+    const detected =
+      typeof core.detectBrowserHandler === 'function'
         ? core.detectBrowserHandler(
             typeof navigator !== 'undefined' ? navigator.userAgent : '',
             typeof navigator !== 'undefined' ? navigator.userAgentData : undefined
           )
         : null;
+    const handler = kind === 'firefox' ? detected || 'Firefox' : detected;
     return { kind: kind, version: version, handler: handler };
   }
 

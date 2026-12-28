@@ -296,36 +296,42 @@ const StatusHint = styled.div<{ $tone: 'ok' | 'info' }>`
   line-height: 1.7;
 `;
 
-const ChoiceGrid = styled.div`
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--bvt-s3);
-
-  @media (max-width: 700px) {
-    grid-template-columns: 1fr;
-  }
+const PrefList = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: var(--bvt-s2);
 `;
 
-const Choice = styled.label`
-  min-width: 0;
+const PrefRow = styled.div`
   display: flex;
-  align-items: flex-start;
-  gap: var(--bvt-s2);
-  color: var(--bvt-text2);
-  font-size: var(--bvt-fz-sm);
-  line-height: 1.7;
-  cursor: pointer;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--bvt-s3);
+  flex-wrap: wrap;
+  padding: var(--bvt-s2) var(--bvt-s3);
+  background: var(--bvt-surface2);
+  border: 1px solid var(--bvt-border2);
+  border-radius: var(--bvt-radius-card);
+`;
 
-  input {
-    margin-top: 3px;
-    accent-color: var(--bvt-accent);
-    flex: none;
-  }
+const PrefInfo = styled.div`
+  min-width: 0;
+  flex: 1 1 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 
   strong {
-    display: block;
     color: var(--bvt-text);
+    font-size: var(--bvt-fz-sm);
     font-weight: 600;
+    line-height: 1.4;
+  }
+
+  span {
+    color: var(--bvt-text2);
+    font-size: var(--bvt-fz-xs);
+    line-height: 1.5;
   }
 `;
 
@@ -746,44 +752,34 @@ export function SettingsPage() {
 
       <Section data-tour="optional-preferences">
         <PanelLabel>Cookie（备选）、代理与交互偏好</PanelLabel>
-        <ChoiceGrid>
-          <Choice>
-            <input
-              type="radio"
-              name="doubleClick"
-              checked={doubleClick === 'preview'}
-              onChange={() => setDoubleClick('preview')}
+        <PrefList>
+          <PrefRow>
+            <PrefInfo>
+              <strong>双击卡片动作</strong>
+              <span>Enter 始终打开所在文件夹，空格始终打开预览灯箱</span>
+            </PrefInfo>
+            <SegSlider
+              options={['预览灯箱', '所在文件夹']}
+              value={doubleClick === 'folder' ? 1 : 0}
+              accent={pal.accent}
+              itemWidth={96}
+              onChange={(i) => setDoubleClick(i === 1 ? 'folder' : 'preview')}
             />
-            <span><strong>双击打开预览灯箱</strong>Enter 始终打开所在文件夹。</span>
-          </Choice>
-          <Choice>
-            <input
-              type="radio"
-              name="doubleClick"
-              checked={doubleClick === 'folder'}
-              onChange={() => setDoubleClick('folder')}
+          </PrefRow>
+          <PrefRow>
+            <PrefInfo>
+              <strong>窄屏侧栏形态</strong>
+              <span>窗口较窄时保留图标栏或完全收起侧栏，把空间留给画廊</span>
+            </PrefInfo>
+            <SegSlider
+              options={['保留图标栏', '完全收起']}
+              value={collapseMode === 'hidden' ? 1 : 0}
+              accent={pal.accent}
+              itemWidth={96}
+              onChange={(i) => setCollapseMode(i === 1 ? 'hidden' : 'rail')}
             />
-            <span><strong>双击打开所在文件夹</strong>空格始终打开预览灯箱。</span>
-          </Choice>
-          <Choice>
-            <input
-              type="radio"
-              name="collapseMode"
-              checked={collapseMode === 'rail'}
-              onChange={() => setCollapseMode('rail')}
-            />
-            <span><strong>窄屏保留图标栏</strong>收起文字，保留主要入口。</span>
-          </Choice>
-          <Choice>
-            <input
-              type="radio"
-              name="collapseMode"
-              checked={collapseMode === 'hidden'}
-              onChange={() => setCollapseMode('hidden')}
-            />
-            <span><strong>窄屏完全收起侧栏</strong>把空间优先留给封面画廊。</span>
-          </Choice>
-        </ChoiceGrid>
+          </PrefRow>
+        </PrefList>
         <PanelLabel extra={
           <CheckLabel>
             <Checkbox checked={proxy} onChange={(e) => setProxy(e.target.checked)} />
