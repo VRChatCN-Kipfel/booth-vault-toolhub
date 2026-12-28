@@ -1242,7 +1242,7 @@ export function GalleryGrid({
     : null;
 
   return (
-    <Container>
+    <Container data-tour="gallery-viewport">
       <ScrollViewport
         ref={scrollRef}
         tabIndex={-1}

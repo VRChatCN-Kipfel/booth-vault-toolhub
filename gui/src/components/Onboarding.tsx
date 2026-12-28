@@ -1,17 +1,124 @@
 import { useEffect, useRef } from 'react';
-import { driver, type Driver, type DriverHook, type PopoverDOM } from 'driver.js';
+import { driver, type DriveStep, type Driver, type DriverHook, type PopoverDOM, type Side } from 'driver.js';
 import 'driver.js/dist/driver.css';
 import { createGlobalStyle } from 'styled-components';
 import { useUiStore } from '../store/uiStore';
 import { useDeeplinkStore } from '../store/deeplinkStore';
-import { ONBOARDING_VERSION, usePreferences } from '../store/preferences';
+import { useAppConfigStore } from '../store/appConfigStore';
+import { useVaultStore } from '../store/vaultStore';
+import {
+  formatExtensionClient,
+  ONBOARDING_FEATURES_VERSION,
+  ONBOARDING_SETUP_VERSION,
+  usePreferences,
+  type OnboardingMode,
+} from '../store/preferences';
 
-const TARGETS = [
-  '[data-tour="archive-root"]',
-  '[data-tour="extension-deeplink"]',
-  '[data-tour="optional-preferences"]',
-  '[data-tour="intake"]',
-] as const;
+type TourPage = 'settings' | 'gallery' | 'links' | 'audit';
+type SoftGateCase = 'extension' | 'cookie' | 'none';
+
+interface PhaseStepDef {
+  page: TourPage;
+  element: string;
+  fallbackElement?: string;
+  title: string;
+  description: string;
+  side: Side;
+  skipScroll?: boolean;
+  allowedSelector?: string;
+  beforeEnter?: () => number;
+}
+
+const SETUP_STEPS: readonly PhaseStepDef[] = [
+  {
+    page: 'settings',
+    element: '[data-tour="archive-root"]',
+    title: '先选好你的资产老家（重要）',
+    description:
+      'VRChat 素材动辄占用数十 GB，若保留默认的 Documents\\BOOTH Vault 容易占满系统 C 盘，建议选择大容量非系统盘或已有老库。指向已有老库只会建立索引，绝不会移动或覆盖你的原有文件。修改后会自动保存。',
+    side: 'bottom',
+    allowedSelector:
+      '[data-tour="archive-root"], [data-tour="archive-root"] input, [data-tour="archive-root"] button',
+  },
+  {
+    page: 'settings',
+    element: '[data-tour="extension-deeplink"]',
+    title: '启用浏览器扩展并检测连通（推荐）',
+    description:
+      '从下方四种方式中选择一种离线安装浏览器扩展或油猴脚本，然后点击「检测扩展连通」。收到回传后即可免 Cookie 下载常规单文件免费商品。',
+    side: 'top',
+    allowedSelector:
+      '[data-tour="extension-deeplink"], [data-tour="extension-deeplink"] button, [data-tour="extension-deeplink"] input, [data-tour="extension-deeplink"] a',
+  },
+  {
+    page: 'settings',
+    element: '[data-tour="optional-preferences"]',
+    title: 'Cookie（备选）、代理与交互偏好',
+    description:
+      '可在此配置网络代理、双击与窄屏侧栏偏好，以及备选的 BOOTH Cookie。所有设置均可随时在设置页调整。',
+    side: 'top',
+    allowedSelector:
+      '[data-tour="optional-preferences"], [data-tour="optional-preferences"] input, [data-tour="optional-preferences"] textarea, [data-tour="optional-preferences"] button, [data-tour="optional-preferences"] select',
+  },
+];
+
+const FEATURE_STEPS: readonly PhaseStepDef[] = [
+  {
+    page: 'gallery',
+    element: '[data-tour="search-bar"]',
+    title: '结构化检索',
+    description:
+      '按 Ctrl+K 或 / 快速聚焦搜索栏；支持筛选胶囊与 tag: / shop: / status: 等语法。在空输入开头按 Backspace 可还原上一个胶囊，点击 (i) 随时查语法与补全。',
+    side: 'bottom',
+  },
+  {
+    page: 'gallery',
+    element: '[data-tour="intake"]',
+    title: '极速入库入口',
+    description:
+      '点击「入库」打开工作台；非输入状态下全局按 Ctrl+V 可直接解析剪贴板里的链接或聊天记录，也可以把压缩包或文件夹直接拖入窗口。',
+    side: 'bottom',
+  },
+  {
+    page: 'links',
+    element: '[data-tour="intake-tabs"]',
+    fallbackElement: '[data-tour="intake-workbench"]',
+    title: '统一入库三标签工作台',
+    description:
+      '在「批量链接」粘贴商品或店铺地址，在「文件入库」归档本地压缩包与文件夹，在「实验检索」按名称人工消歧没有 ID 的文件。',
+    side: 'bottom',
+  },
+  {
+    page: 'gallery',
+    element: '[data-tour="gallery-viewport"]',
+    title: '画廊浏览与 Space 资产灯箱',
+    description:
+      '单击选中卡片，双击打开或预览（可在设置中切换）。按 Space 预览压缩包文件树与贴图缩放；当前若为空库，先入库几件藏品即可体验。',
+    side: 'bottom',
+    skipScroll: true,
+  },
+  {
+    page: 'gallery',
+    element: '[data-tour="inspector-panel"]',
+    title: '右侧检视与传输双模栏',
+    description:
+      '在「详情」覆写分类、标签、R-18 等个人元数据（不覆盖官方信息），在「传输」查看实时下载。顶部标题栏右侧胶囊也会随时展示活跃下载进度。',
+    side: 'left',
+    beforeEnter: () => {
+      useVaultStore.getState().openInspector('detail');
+      return prefersReducedMotion() ? 0 : 280;
+    },
+  },
+  {
+    page: 'audit',
+    element: '[data-tour="audit-shell"]',
+    title: '批量整理与目录巡检',
+    description:
+      '画廊支持多选、拖拽卡片到左侧分类并附带 4 秒撤销。在「目录巡检」可一键修复封面/图标三件套、纠正错位并检测远程版本更新。',
+    side: 'bottom',
+    skipScroll: true,
+  },
+];
 
 const DriverStyle = createGlobalStyle`
   .bvt-onboarding-popover.driver-popover {
@@ -22,8 +129,8 @@ const DriverStyle = createGlobalStyle`
     border: 1px solid var(--bvt-border);
     border-radius: var(--bvt-radius-overlay);
     box-shadow: var(--bvt-shadow-2);
-    width: min(360px, calc(100vw - 24px));
-    max-width: min(360px, calc(100vw - 24px));
+    width: min(400px, calc(100vw - 24px));
+    max-width: min(400px, calc(100vw - 24px));
     padding: var(--bvt-s5);
     font-family: inherit;
   }
@@ -41,6 +148,36 @@ const DriverStyle = createGlobalStyle`
     font-size: var(--bvt-fz-md);
     line-height: 1.75;
     margin-top: var(--bvt-s2);
+  }
+
+  .bvt-onboarding-status {
+    margin-top: var(--bvt-s3);
+    padding: var(--bvt-s2) var(--bvt-s3);
+    border-radius: var(--bvt-radius-sm);
+    font-size: var(--bvt-fz-xs);
+    line-height: 1.6;
+  }
+
+  .bvt-onboarding-status[hidden] {
+    display: none;
+  }
+
+  .bvt-onboarding-status--ok {
+    background: var(--bvt-success-l);
+    color: var(--bvt-success);
+    border-left: 3px solid var(--bvt-success);
+  }
+
+  .bvt-onboarding-status--info {
+    background: var(--bvt-surface2);
+    color: var(--bvt-text2);
+    border-left: 3px solid var(--bvt-border);
+  }
+
+  .bvt-onboarding-status--warn {
+    background: var(--bvt-warn-l);
+    color: var(--bvt-text2);
+    border-left: 3px solid var(--bvt-warn);
   }
 
   .bvt-onboarding-popover .driver-popover-close-btn {
@@ -61,6 +198,7 @@ const DriverStyle = createGlobalStyle`
   .bvt-onboarding-popover .driver-popover-footer {
     gap: var(--bvt-s2);
     margin-top: var(--bvt-s4);
+    flex-wrap: wrap;
   }
 
   .bvt-onboarding-popover .driver-popover-progress-text {
@@ -97,7 +235,39 @@ const DriverStyle = createGlobalStyle`
     background: var(--bvt-btn-fill-hover);
   }
 
-  .bvt-onboarding-skip {
+  .bvt-onboarding-extras {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--bvt-s2) var(--bvt-s4);
+    margin-top: var(--bvt-s3);
+  }
+
+  .bvt-onboarding-extras[hidden] {
+    display: none;
+  }
+
+  .bvt-onboarding-secondary {
+    appearance: none;
+    color: var(--bvt-text);
+    background: transparent;
+    border: 1px solid var(--bvt-border);
+    border-radius: var(--bvt-radius);
+    padding: 5px var(--bvt-s3);
+    min-height: 30px;
+    font: inherit;
+    font-size: var(--bvt-fz-sm);
+    cursor: pointer;
+  }
+
+  .bvt-onboarding-secondary:hover,
+  .bvt-onboarding-secondary:focus-visible {
+    background: var(--bvt-hover);
+    border-color: var(--bvt-accent);
+  }
+
+  .bvt-onboarding-skip,
+  .bvt-onboarding-link {
     appearance: none;
     border: 0;
     border-bottom: 1px solid var(--bvt-border);
@@ -106,12 +276,17 @@ const DriverStyle = createGlobalStyle`
     font: inherit;
     font-size: var(--bvt-fz-sm);
     cursor: pointer;
-    margin-top: var(--bvt-s3);
     padding: var(--bvt-s1) 0;
   }
 
+  .bvt-onboarding-skip {
+    margin-top: var(--bvt-s3);
+  }
+
   .bvt-onboarding-skip:hover,
-  .bvt-onboarding-skip:focus-visible {
+  .bvt-onboarding-skip:focus-visible,
+  .bvt-onboarding-link:hover,
+  .bvt-onboarding-link:focus-visible {
     color: var(--bvt-accent);
     border-color: var(--bvt-accent);
   }
@@ -150,9 +325,6 @@ const DriverStyle = createGlobalStyle`
     .bvt-onboarding-popover.driver-popover {
       padding: var(--bvt-s4);
     }
-    .bvt-onboarding-popover .driver-popover-footer {
-      flex-wrap: wrap;
-    }
     .bvt-onboarding-popover .driver-popover-progress-text {
       width: 100%;
       margin-bottom: var(--bvt-s1);
@@ -160,25 +332,68 @@ const DriverStyle = createGlobalStyle`
   }
 `;
 
-function mountSkip(popover: PopoverDOM, onSkip: () => void) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'bvt-onboarding-skip';
-  button.textContent = '跳过引导';
-  button.addEventListener('click', onSkip);
-  popover.wrapper.appendChild(button);
-}
-
 function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
+function getExtensionState(): { connected: boolean; summary: string } {
+  const { extensionConnection, lastHandoffAt } = usePreferences.getState();
+  const connected = Boolean(extensionConnection?.at || lastHandoffAt);
+  if (!connected) {
+    return { connected: false, summary: '' };
+  }
+  const clients = extensionConnection?.clients ?? [];
+  if (clients.length > 0) {
+    return {
+      connected: true,
+      summary: `✓ 已连通：${clients.map(formatExtensionClient).join(' / ')}`,
+    };
+  }
+  return {
+    connected: true,
+    summary: '✓ 已连通（旧版扩展未上报身份）',
+  };
+}
+
+function getSoftGateCase(): SoftGateCase {
+  if (getExtensionState().connected) return 'extension';
+  if (useAppConfigStore.getState().cookie.trim().length > 0) return 'cookie';
+  return 'none';
+}
+
+function resolveSelector(def: PhaseStepDef): string {
+  if (document.querySelector(def.element)) return def.element;
+  if (def.fallbackElement && document.querySelector(def.fallbackElement)) {
+    return def.fallbackElement;
+  }
+  return def.element;
+}
+
+function waitMs(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const id = window.setTimeout(resolve, ms);
+    signal.addEventListener(
+      'abort',
+      () => {
+        window.clearTimeout(id);
+        resolve();
+      },
+      { once: true },
+    );
+  });
+}
+
 async function navigateAndScroll(
-  page: 'settings' | 'gallery',
-  target: string,
+  step: PhaseStepDef,
   signal: AbortSignal,
 ): Promise<boolean> {
-  useUiStore.getState().goTo(page);
+  useUiStore.getState().goTo(step.page);
+  const extraDelay = step.beforeEnter ? step.beforeEnter() : 0;
+  if (extraDelay > 0) {
+    await waitMs(extraDelay, signal);
+    if (signal.aborted) return false;
+  }
   await new Promise<void>((resolve) => {
     let raf = 0;
     const deadline = Date.now() + 10000;
@@ -187,14 +402,19 @@ async function navigateAndScroll(
         resolve();
         return;
       }
-      const element = document.querySelector<HTMLElement>(target);
+      const selector = resolveSelector(step);
+      const element = document.querySelector<HTMLElement>(selector);
       if (element && element.getClientRects().length > 0) {
-        element.scrollIntoView({
-          behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-          block: 'center',
-          inline: 'nearest',
-        });
-        window.setTimeout(resolve, prefersReducedMotion() ? 0 : 220);
+        if (!step.skipScroll) {
+          element.scrollIntoView({
+            behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+            block: 'center',
+            inline: 'nearest',
+          });
+          window.setTimeout(resolve, prefersReducedMotion() ? 0 : 220);
+        } else {
+          resolve();
+        }
         return;
       }
       if (Date.now() >= deadline) {
@@ -206,78 +426,314 @@ async function navigateAndScroll(
     find();
     signal.addEventListener('abort', () => window.cancelAnimationFrame(raf), { once: true });
   });
-  return !signal.aborted && Boolean(document.querySelector(target));
+  return (
+    !signal.aborted &&
+    Boolean(
+      document.querySelector(step.element) ||
+        (step.fallbackElement && document.querySelector(step.fallbackElement)),
+    )
+  );
+}
+
+function buildSteps(defs: readonly PhaseStepDef[]): DriveStep[] {
+  return defs.map((def) => ({
+    element: () => {
+      const target =
+        document.querySelector(def.element) ??
+        (def.fallbackElement ? document.querySelector(def.fallbackElement) : null);
+      return target ?? document.body;
+    },
+    popover: {
+      title: def.title,
+      description: def.description,
+      side: def.side,
+    },
+    ...(def.allowedSelector
+      ? {
+          allowedElements: () =>
+            Array.from(document.querySelectorAll(def.allowedSelector!)),
+        }
+      : {}),
+  }));
 }
 
 export function Onboarding({ ready }: { ready: boolean }) {
   const hydrated = usePreferences((s) => s.hydrated);
-  const onboardingVersion = usePreferences((s) => s.onboardingVersion);
+  const onboardingSetupVersion = usePreferences((s) => s.onboardingSetupVersion);
+  const onboardingFeaturesVersion = usePreferences((s) => s.onboardingFeaturesVersion);
+  const onboardingMode = usePreferences((s) => s.onboardingMode);
   const onboardingRun = usePreferences((s) => s.onboardingRun);
-  const setOnboardingVersion = usePreferences((s) => s.setOnboardingVersion);
+  const setOnboardingSetupVersion = usePreferences((s) => s.setOnboardingSetupVersion);
+  const setOnboardingFeaturesVersion = usePreferences((s) => s.setOnboardingFeaturesVersion);
+  const clearOnboardingMode = usePreferences((s) => s.clearOnboardingMode);
   const pendingDeeplinks = useDeeplinkStore((s) => s.queue.length);
+
   const driverRef = useRef<Driver | null>(null);
   const runRef = useRef(0);
-  const versionRef = useRef(onboardingVersion);
-  const setVersionRef = useRef(setOnboardingVersion);
-  versionRef.current = onboardingVersion;
-  setVersionRef.current = setOnboardingVersion;
+  const transitioningRef = useRef(false);
+  const setupVersionRef = useRef(onboardingSetupVersion);
+  const featuresVersionRef = useRef(onboardingFeaturesVersion);
+  const setSetupVersionRef = useRef(setOnboardingSetupVersion);
+  const setFeaturesVersionRef = useRef(setOnboardingFeaturesVersion);
+  const clearModeRef = useRef(clearOnboardingMode);
+
+  setupVersionRef.current = onboardingSetupVersion;
+  featuresVersionRef.current = onboardingFeaturesVersion;
+  setSetupVersionRef.current = setOnboardingSetupVersion;
+  setFeaturesVersionRef.current = setOnboardingFeaturesVersion;
+  clearModeRef.current = clearOnboardingMode;
 
   useEffect(() => {
     return useDeeplinkStore.subscribe((state, previous) => {
       if (state.queue.length <= previous.queue.length || state.queue === previous.queue) return;
+      transitioningRef.current = false;
       runRef.current += 1;
+      clearModeRef.current();
       driverRef.current?.destroy();
     });
   }, []);
 
   useEffect(() => {
-    if (!ready || !hydrated || pendingDeeplinks > 0 || onboardingVersion >= ONBOARDING_VERSION) return;
+    const phase: OnboardingMode | null =
+      onboardingMode ??
+      (onboardingSetupVersion < ONBOARDING_SETUP_VERSION ? 'setup' : null);
+
+    if (!ready || !hydrated || !phase || pendingDeeplinks > 0) return;
     if (useDeeplinkStore.getState().queue.length > 0) return;
     if (driverRef.current) return;
 
+    const defs = phase === 'setup' ? SETUP_STEPS : FEATURE_STEPS;
     const run = ++runRef.current;
     const abort = new AbortController();
+    transitioningRef.current = false;
     let settling = false;
     let currentStep = 0;
 
-    const finish = async (version: number) => {
-      if (settling || versionRef.current >= version) return;
+    let activePopover: PopoverDOM | null = null;
+    let statusEl: HTMLDivElement | null = null;
+    let extrasEl: HTMLDivElement | null = null;
+    let lastLayoutKey = '';
+    let refreshRaf = 0;
+
+    const finishSetup = () => {
+      if (settling) return;
       settling = true;
-      try {
-        await setVersionRef.current(version);
-      } catch {
-        settling = false;
+      if (setupVersionRef.current < ONBOARDING_SETUP_VERSION) {
+        void setSetupVersionRef.current(ONBOARDING_SETUP_VERSION).catch(() => {
+          settling = false;
+        });
       }
     };
 
-    const skip = () => {
-      void finish(ONBOARDING_VERSION);
+    const finishFeatures = () => {
+      if (settling) return;
+      settling = true;
+      if (featuresVersionRef.current < ONBOARDING_FEATURES_VERSION) {
+        void setFeaturesVersionRef.current(ONBOARDING_FEATURES_VERSION).catch(() => {
+          settling = false;
+        });
+      }
+    };
+
+    const completeSetupToGallery = () => {
+      finishSetup();
+      clearModeRef.current();
+      useUiStore.getState().goTo('gallery');
       driverRef.current?.destroy();
     };
 
-    const move = async (
-      direction: 1 | -1,
-      index: number | undefined,
-      controller: Driver,
-    ) => {
-      const from = index ?? currentStep;
-      const target = from + direction;
-      if (target < 0 || target >= TARGETS.length) return;
-      const page = target === TARGETS.length - 1 ? 'gallery' : 'settings';
-      const found = await navigateAndScroll(page, TARGETS[target], abort.signal);
+    const transitionSetupToFeatures = () => {
+      transitioningRef.current = true;
+      finishSetup();
+      // Keep the overlay flag across the key={onboardingRun} remount so there is no gap.
+      usePreferences.getState().rerunOnboarding('features');
+    };
+
+    const completeFeaturesToGallery = () => {
+      finishFeatures();
+      clearModeRef.current();
+      useUiStore.getState().goTo('gallery');
+      driverRef.current?.destroy();
+    };
+
+    const skip = () => {
+      if (phase === 'setup') finishSetup();
+      else finishFeatures();
+      clearModeRef.current();
+      driverRef.current?.destroy();
+    };
+
+    const scheduleRefresh = () => {
+      if (refreshRaf) window.cancelAnimationFrame(refreshRaf);
+      refreshRaf = window.requestAnimationFrame(() => {
+        refreshRaf = 0;
+        if (runRef.current === run && !abort.signal.aborted && driverRef.current?.isActive()) {
+          driverRef.current.refresh();
+        }
+      });
+    };
+
+    const syncLiveUI = (allowRefresh: boolean) => {
+      if (!activePopover || !statusEl || !extrasEl) return;
+      if (phase !== 'setup') return;
+
+      if (currentStep === 1) {
+        const ext = getExtensionState();
+        const layoutKey = `ext:${ext.connected ? '1' : '0'}:${ext.summary}`;
+        statusEl.hidden = false;
+        statusEl.className = `bvt-onboarding-status ${
+          ext.connected ? 'bvt-onboarding-status--ok' : 'bvt-onboarding-status--info'
+        }`;
+        statusEl.textContent = ext.connected
+          ? ext.summary
+          : '尚未检测到扩展回传，可点击页面内「检测扩展连通」进行测试。';
+        extrasEl.hidden = true;
+        extrasEl.replaceChildren();
+        activePopover.nextButton.textContent = ext.connected
+          ? '下一步（已连通 ✓）'
+          : '暂不装扩展，去配 Cookie →';
+        if (allowRefresh && lastLayoutKey && lastLayoutKey !== layoutKey) {
+          scheduleRefresh();
+        }
+        lastLayoutKey = layoutKey;
+        return;
+      }
+
+      if (currentStep === 2) {
+        const gate = getSoftGateCase();
+        const layoutKey = `gate:${gate}`;
+        statusEl.hidden = false;
+        extrasEl.hidden = false;
+        extrasEl.replaceChildren();
+
+        if (gate === 'extension') {
+          statusEl.className = 'bvt-onboarding-status bvt-onboarding-status--ok';
+          statusEl.textContent =
+            '✓ 浏览器扩展已连通，常规单文件免费下载免填 Cookie（仅整店下载、CLI 或批量补全时需要）。';
+          activePopover.nextButton.textContent = '直接进入画廊';
+
+          const tourBtn = document.createElement('button');
+          tourBtn.type = 'button';
+          tourBtn.className = 'bvt-onboarding-secondary';
+          tourBtn.textContent = '继续功能导览（6 步）';
+          tourBtn.addEventListener('click', transitionSetupToFeatures);
+          extrasEl.appendChild(tourBtn);
+        } else if (gate === 'cookie') {
+          statusEl.className = 'bvt-onboarding-status bvt-onboarding-status--info';
+          statusEl.textContent =
+            '已填写 Cookie，可用于 BOOTH 下载；之后随时可回到上方启用浏览器扩展以体验免 Cookie 下载。';
+          activePopover.nextButton.textContent = '直接进入画廊';
+
+          const tourBtn = document.createElement('button');
+          tourBtn.type = 'button';
+          tourBtn.className = 'bvt-onboarding-secondary';
+          tourBtn.textContent = '继续功能导览（6 步）';
+          tourBtn.addEventListener('click', transitionSetupToFeatures);
+          extrasEl.appendChild(tourBtn);
+        } else {
+          statusEl.className = 'bvt-onboarding-status bvt-onboarding-status--warn';
+          statusEl.textContent =
+            '当前既未连通扩展也未填写 Cookie——你仍可浏览与整理本地库，但无法从 BOOTH 下载商品。推荐返回上一步启用扩展，或在此填写 Cookie。';
+          activePopover.nextButton.textContent = '返回上一步启用扩展';
+
+          const localOnlyLink = document.createElement('button');
+          localOnlyLink.type = 'button';
+          localOnlyLink.className = 'bvt-onboarding-link';
+          localOnlyLink.textContent = '仅管理本地库，稍后再配';
+          localOnlyLink.addEventListener('click', completeSetupToGallery);
+
+          const laterTourLink = document.createElement('button');
+          laterTourLink.type = 'button';
+          laterTourLink.className = 'bvt-onboarding-link';
+          laterTourLink.textContent = '稍后再配，先看功能导览';
+          laterTourLink.addEventListener('click', transitionSetupToFeatures);
+
+          extrasEl.append(localOnlyLink, laterTourLink);
+        }
+
+        if (allowRefresh && lastLayoutKey && lastLayoutKey !== layoutKey) {
+          scheduleRefresh();
+        }
+        lastLayoutKey = layoutKey;
+        return;
+      }
+
+      statusEl.hidden = true;
+      extrasEl.hidden = true;
+      extrasEl.replaceChildren();
+      lastLayoutKey = 'plain';
+    };
+
+    const unsubPrefs = usePreferences.subscribe((state, prev) => {
+      if (
+        state.extensionConnection !== prev.extensionConnection ||
+        state.lastHandoffAt !== prev.lastHandoffAt
+      ) {
+        syncLiveUI(true);
+      }
+    });
+
+    const unsubConfig = useAppConfigStore.subscribe((state, prev) => {
+      if (state.cookie !== prev.cookie) {
+        syncLiveUI(true);
+      }
+    });
+
+    const cleanupLive = () => {
+      unsubPrefs();
+      unsubConfig();
+      if (refreshRaf) {
+        window.cancelAnimationFrame(refreshRaf);
+        refreshRaf = 0;
+      }
+      activePopover = null;
+      statusEl = null;
+      extrasEl = null;
+    };
+
+    const moveToIndex = async (target: number, controller: Driver) => {
+      if (target < 0 || target >= defs.length) return;
+      const found = await navigateAndScroll(defs[target], abort.signal);
       if (runRef.current !== run || abort.signal.aborted) return;
       if (!found) {
         controller.nudge('页面尚未就绪，请再试一次；也可以跳过引导。');
         return;
       }
+      currentStep = target;
       controller.moveTo(target);
     };
 
     const onNextClick: DriverHook = (_element, _step, { driver: controller, index }) => {
-      void move(1, index, controller);
+      void moveToIndex((index ?? currentStep) + 1, controller);
     };
+
     const onPrevClick: DriverHook = (_element, _step, { driver: controller, index }) => {
-      void move(-1, index, controller);
+      void moveToIndex((index ?? currentStep) - 1, controller);
+    };
+
+    const mountPopoverChrome = (popover: PopoverDOM, opts: { index?: number }) => {
+      activePopover = popover;
+      currentStep = opts.index ?? currentStep;
+      lastLayoutKey = '';
+
+      statusEl = document.createElement('div');
+      statusEl.className = 'bvt-onboarding-status';
+      statusEl.hidden = true;
+      popover.wrapper.insertBefore(statusEl, popover.footer);
+
+      extrasEl = document.createElement('div');
+      extrasEl.className = 'bvt-onboarding-extras';
+      extrasEl.hidden = true;
+      popover.wrapper.appendChild(extrasEl);
+
+      const skipBtn = document.createElement('button');
+      skipBtn.type = 'button';
+      skipBtn.className = 'bvt-onboarding-skip';
+      skipBtn.textContent = '跳过引导';
+      skipBtn.addEventListener('click', skip);
+      popover.wrapper.appendChild(skipBtn);
+
+      syncLiveUI(false);
     };
 
     const instance = driver({
@@ -285,10 +741,13 @@ export function Onboarding({ ready }: { ready: boolean }) {
       animate: !prefersReducedMotion(),
       smoothScroll: !prefersReducedMotion(),
       showProgress: true,
-      progressText: '第 {{current}} 步，共 {{total}} 步',
+      progressText:
+        phase === 'setup'
+          ? '初始配置 · 第 {{current}} / {{total}} 步'
+          : '功能导览 · 第 {{current}} / {{total}} 步',
       nextBtnText: '下一步',
       prevBtnText: '上一步',
-      doneBtnText: '开始使用',
+      doneBtnText: phase === 'setup' ? '直接进入画廊' : '完成导览',
       closeBtnLabel: '暂时关闭引导',
       popoverClass: 'bvt-onboarding-popover',
       stagePadding: 8,
@@ -300,84 +759,48 @@ export function Onboarding({ ready }: { ready: boolean }) {
       },
       onNextClick,
       onPrevClick,
-      onDoneClick: () => {
-        void finish(ONBOARDING_VERSION);
-        instance.destroy();
+      onDoneClick: (_element, _step, { driver: controller }) => {
+        if (phase === 'setup') {
+          if (getSoftGateCase() === 'none') {
+            void moveToIndex(1, controller);
+            return;
+          }
+          completeSetupToGallery();
+          return;
+        }
+        completeFeaturesToGallery();
       },
       onCloseClick: () => {
+        clearModeRef.current();
         instance.destroy();
       },
-      onPopoverRender: (popover) => mountSkip(popover, skip),
+      onPopoverRender: mountPopoverChrome,
       onHighlighted: (_element, _step, { index }) => {
-        currentStep = index ?? 0;
+        currentStep = index ?? currentStep;
+        syncLiveUI(false);
       },
-      onDestroyed: (_element, _step, { reason }) => {
+      onDestroyed: () => {
         abort.abort();
-        delete document.body.dataset.bvtOnboarding;
-        if (reason === 'done') void finish(ONBOARDING_VERSION);
+        cleanupLive();
+        if (!transitioningRef.current) {
+          delete document.body.dataset.bvtOnboarding;
+        }
         if (driverRef.current === instance) driverRef.current = null;
       },
-      steps: [
-        {
-          element: TARGETS[0],
-          popover: {
-            title: '先确认素材放在哪里',
-            description:
-              'VRChat 素材可能占用大量空间。请确认下方生效目录，建议指向已有老库或大容量非系统盘；也可以保留默认目录。浏览、修改后会自动保存。',
-            side: 'bottom',
-          },
-          allowedElements: () =>
-            Array.from(
-              document.querySelectorAll('[data-tour="archive-root"], [data-tour="archive-root"] input, [data-tour="archive-root"] button'),
-            ),
-        },
-        {
-          element: TARGETS[1],
-          popover: {
-            title: '手动安装浏览器扩展',
-            description:
-              '从下方四种方式中选择一种。本应用不会代写浏览器策略或承诺一键安装。装好后，在 BOOTH 商品页点一次扩展主按钮；收到免 Cookie 回传即确认整条链路连通。',
-            side: 'top',
-          },
-          allowedElements: () =>
-            Array.from(
-              document.querySelectorAll('[data-tour="extension-deeplink"], [data-tour="extension-deeplink"] button, [data-tour="extension-deeplink"] input'),
-            ),
-        },
-        {
-          element: TARGETS[2],
-          popover: {
-            title: '按需配置下载与交互',
-            description:
-              '扩展成功回传时，单文件免费下载无需应用 Cookie。整店、油猴降级和元数据补齐仍可能需要 Cookie。现在可以检测 Cookie、设置代理，并选择双击动作与窄屏侧栏形态；都可稍后修改。',
-            side: 'top',
-          },
-          allowedElements: () =>
-            Array.from(
-              document.querySelectorAll('[data-tour="optional-preferences"], [data-tour="optional-preferences"] input, [data-tour="optional-preferences"] button'),
-            ),
-        },
-        {
-          element: TARGETS[3],
-          popover: {
-            title: '开始整理你的藏品',
-            description:
-              '点「入库」粘贴 BOOTH 链接，或在非输入状态下按 Ctrl+V。也可以把压缩包和文件夹直接拖入窗口。Enter 始终打开目录，空格打开资产预览。',
-            side: 'bottom',
-          },
-        },
-      ],
+      steps: buildSteps(defs),
     });
     driverRef.current = instance;
     document.body.dataset.bvtOnboarding = 'true';
 
-    void navigateAndScroll('settings', TARGETS[0], abort.signal).then((found) => {
+    void navigateAndScroll(defs[0], abort.signal).then((found) => {
       if (runRef.current !== run || abort.signal.aborted) return;
       if (!found) {
+        clearModeRef.current();
         driverRef.current?.destroy();
         return;
       }
       if (useDeeplinkStore.getState().queue.length > 0) {
+        clearModeRef.current();
         instance.destroy();
         return;
       }
@@ -386,11 +809,14 @@ export function Onboarding({ ready }: { ready: boolean }) {
 
     return () => {
       abort.abort();
-      delete document.body.dataset.bvtOnboarding;
+      cleanupLive();
+      if (!transitioningRef.current) {
+        delete document.body.dataset.bvtOnboarding;
+      }
       if (driverRef.current === instance) driverRef.current = null;
       instance.destroy();
     };
-  }, [ready, hydrated, onboardingVersion, onboardingRun, pendingDeeplinks]);
+  }, [ready, hydrated, onboardingMode, onboardingSetupVersion, onboardingRun, pendingDeeplinks]);
 
   return <DriverStyle />;
 }

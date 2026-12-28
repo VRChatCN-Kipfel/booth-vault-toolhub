@@ -888,7 +888,7 @@ export function GalleryTopbar({
     <Bar className={className ? `bvt-glass ${className}` : 'bvt-glass'}>
       <MainRow>
         <SearchAnchor ref={anchorRef}>
-          <SearchWrap $invalid={Boolean(queryError)}>
+          <SearchWrap data-tour="search-bar" $invalid={Boolean(queryError)}>
             <Search size={14} className="search-icon" aria-hidden />
             <SearchInput
               ref={inputRef}

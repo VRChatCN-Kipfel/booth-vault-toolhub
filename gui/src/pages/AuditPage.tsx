@@ -107,7 +107,7 @@ export function AuditPage() {
   const scanView = filter === 'missing' ? missingItems : scanItems;
 
   return (
-    <PageShell>
+    <PageShell data-tour="audit-shell">
       <PageTitle
         title="目录巡检"
         desc="封面、图标、目录名，一次扫完再决定修不修。"

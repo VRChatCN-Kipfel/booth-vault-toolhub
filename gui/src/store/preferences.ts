@@ -2,6 +2,9 @@ import { create } from 'zustand';
 import { useVaultStore } from './vaultStore';
 
 export const ONBOARDING_VERSION = 1;
+export const ONBOARDING_SETUP_VERSION = 1;
+export const ONBOARDING_FEATURES_VERSION = 1;
+export type OnboardingMode = 'setup' | 'features';
 
 export type DoubleClickAction = 'preview' | 'folder';
 export type SidebarCollapseMode = 'rail' | 'hidden';
@@ -93,6 +96,9 @@ interface PreferencesState {
   doubleClick: DoubleClickAction;
   collapseMode: SidebarCollapseMode;
   onboardingVersion: number;
+  onboardingSetupVersion: number;
+  onboardingFeaturesVersion: number;
+  onboardingMode: OnboardingMode | null;
   onboardingRun: number;
   lastHandoffAt: number | null;
   extensionConnection: ExtensionConnectionRecord | null;
@@ -101,7 +107,10 @@ interface PreferencesState {
   setDoubleClick: (value: DoubleClickAction) => void;
   setCollapseMode: (value: SidebarCollapseMode) => void;
   setOnboardingVersion: (value: number) => Promise<void>;
-  rerunOnboarding: () => void;
+  setOnboardingSetupVersion: (value: number) => Promise<void>;
+  setOnboardingFeaturesVersion: (value: number) => Promise<void>;
+  rerunOnboarding: (mode?: OnboardingMode) => void;
+  clearOnboardingMode: () => void;
   setHideAdult: (value: boolean) => void;
   recordHandoff: (value?: number) => void;
   recordExtensionContact: (input: ExtensionContactInput) => void;
@@ -119,6 +128,9 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
   doubleClick: 'preview',
   collapseMode: 'rail',
   onboardingVersion: 0,
+  onboardingSetupVersion: 0,
+  onboardingFeaturesVersion: 0,
+  onboardingMode: null,
   onboardingRun: 0,
   lastHandoffAt: null,
   extensionConnection: null,
@@ -133,6 +145,8 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
           doubleClick,
           collapseMode,
           onboardingVersion,
+          onboardingSetupVersion,
+          onboardingFeaturesVersion,
           lastHandoffAt,
           extensionConnection,
           hideAdult,
@@ -140,6 +154,8 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
           store.get<unknown>('doubleClick'),
           store.get<unknown>('collapseMode'),
           store.get<unknown>('onboardingVersion'),
+          store.get<unknown>('onboardingSetupVersion'),
+          store.get<unknown>('onboardingFeaturesVersion'),
           store.get<unknown>('lastHandoffAt'),
           store.get<unknown>('extensionConnection'),
           store.get<unknown>('hideAdult'),
@@ -148,13 +164,24 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
           typeof lastHandoffAt === 'number' && Number.isFinite(lastHandoffAt) && lastHandoffAt > 0
             ? lastHandoffAt
             : null;
+        const parsedLegacy =
+          typeof onboardingVersion === 'number' && Number.isInteger(onboardingVersion)
+            ? Math.max(0, onboardingVersion)
+            : 0;
+        const parsedSetup =
+          typeof onboardingSetupVersion === 'number' && Number.isInteger(onboardingSetupVersion)
+            ? Math.max(0, onboardingSetupVersion)
+            : parsedLegacy;
+        const parsedFeatures =
+          typeof onboardingFeaturesVersion === 'number' && Number.isInteger(onboardingFeaturesVersion)
+            ? Math.max(0, onboardingFeaturesVersion)
+            : 0;
         set({
           doubleClick: doubleClick === 'folder' ? 'folder' : 'preview',
           collapseMode: collapseMode === 'hidden' ? 'hidden' : 'rail',
-          onboardingVersion:
-            typeof onboardingVersion === 'number' && Number.isInteger(onboardingVersion)
-              ? Math.max(0, onboardingVersion)
-              : 0,
+          onboardingVersion: parsedLegacy,
+          onboardingSetupVersion: parsedSetup,
+          onboardingFeaturesVersion: parsedFeatures,
           lastHandoffAt: validLastHandoff,
           extensionConnection: sanitizeExtensionConnection(extensionConnection),
           hydrated: true,
@@ -187,22 +214,42 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
       .catch(() => undefined);
   },
 
-  setOnboardingVersion: (onboardingVersion) => {
-    set({ onboardingVersion });
+  setOnboardingVersion: (onboardingVersion) => get().setOnboardingSetupVersion(onboardingVersion),
+
+  setOnboardingSetupVersion: (onboardingSetupVersion) => {
+    set({
+      onboardingSetupVersion,
+      onboardingVersion: onboardingSetupVersion,
+    });
     onboardingWrite = onboardingWrite
       .catch(() => undefined)
       .then(async () => {
         const store = await openStore();
-        await store.set('onboardingVersion', onboardingVersion);
+        await store.set('onboardingSetupVersion', onboardingSetupVersion);
+        await store.set('onboardingVersion', onboardingSetupVersion);
         await store.save();
       });
     return onboardingWrite;
   },
 
-  rerunOnboarding: () => set((state) => ({
-    onboardingVersion: 0,
+  setOnboardingFeaturesVersion: (onboardingFeaturesVersion) => {
+    set({ onboardingFeaturesVersion });
+    onboardingWrite = onboardingWrite
+      .catch(() => undefined)
+      .then(async () => {
+        const store = await openStore();
+        await store.set('onboardingFeaturesVersion', onboardingFeaturesVersion);
+        await store.save();
+      });
+    return onboardingWrite;
+  },
+
+  rerunOnboarding: (mode) => set((state) => ({
+    onboardingMode: mode ?? 'setup',
     onboardingRun: state.onboardingRun + 1,
   })),
+
+  clearOnboardingMode: () => set({ onboardingMode: null }),
 
   setHideAdult: (value) => {
     useVaultStore.getState().setHideAdult(value);

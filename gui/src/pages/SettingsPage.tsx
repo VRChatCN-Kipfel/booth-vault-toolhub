@@ -28,8 +28,8 @@ import {
   formatExtensionClient,
   usePreferences,
   type ExtensionClientInfo,
+  type OnboardingMode,
 } from '../store/preferences';
-import { useUiStore } from '../store/uiStore';
 import { useVaultStore } from '../store/vaultStore';
 
 /** Cookie 获取说明：多行、可读性优先；代码字样等宽突出。 */
@@ -311,6 +311,16 @@ const Notice = styled.div`
   color: var(--bvt-text2);
   background: var(--bvt-warn-l);
   border-left: 3px solid var(--bvt-warn);
+  border-radius: var(--bvt-radius-sm);
+  padding: var(--bvt-s2) var(--bvt-s3);
+  font-size: var(--bvt-fz-sm);
+  line-height: 1.7;
+`;
+
+const StatusHint = styled.div<{ $tone: 'ok' | 'info' }>`
+  color: ${({ $tone }) => ($tone === 'ok' ? 'var(--bvt-success)' : 'var(--bvt-text2)')};
+  background: ${({ $tone }) => ($tone === 'ok' ? 'var(--bvt-success-l)' : 'var(--bvt-surface2)')};
+  border-left: 3px solid ${({ $tone }) => ($tone === 'ok' ? 'var(--bvt-success)' : 'var(--bvt-border)')};
   border-radius: var(--bvt-radius-sm);
   padding: var(--bvt-s2) var(--bvt-s3);
   font-size: var(--bvt-fz-sm);
@@ -647,13 +657,8 @@ export function SettingsPage() {
     }
   }
 
-  async function rerunOnboarding() {
-    try {
-      rerun();
-      useUiStore.getState().goTo('gallery');
-    } catch (e) {
-      await error('无法重新运行引导', String(e));
-    }
+  function rerunOnboarding(mode: OnboardingMode) {
+    rerun(mode);
   }
 
   // 检测当前输入框的值（未保存也能测）；为空则让后端读已保存的配置。
@@ -687,9 +692,14 @@ export function SettingsPage() {
         title="设置"
         desc="目录、连接和交互修改后自动保存。"
         actions={
-          <SecondaryButton type="button" onClick={() => void rerunOnboarding()}>
-            重新运行配置引导
-          </SecondaryButton>
+          <Row>
+            <SecondaryButton type="button" onClick={() => rerunOnboarding('setup')}>
+              重跑初始配置
+            </SecondaryButton>
+            <SecondaryButton type="button" onClick={() => rerunOnboarding('features')}>
+              功能导览（6 步）
+            </SecondaryButton>
+          </Row>
         }
       />
 
@@ -771,7 +781,7 @@ export function SettingsPage() {
       <Section data-tour="archive-root">
         <PanelLabel>归档目录</PanelLabel>
         <Notice>
-          请确认素材实际保存位置。VRChat 素材可能占用大量空间，建议选择已有老库或大容量非系统盘；保留默认目录也可以。
+          请先选好素材保存位置（非常重要）。VRChat 素材动辄占用数十 GB，若保留默认的 Documents\BOOTH Vault 容易占满系统 C 盘，建议选择大容量非系统盘或已有老库。指向已有老库只会建立索引，绝不会移动或覆盖你的原有文件。
         </Notice>
         <Row>
           <Input
@@ -791,98 +801,6 @@ export function SettingsPage() {
           当前存储目录所在磁盘剩余空间：
           {diskFreeBytes !== null ? formatBytes(diskFreeBytes) : '暂不可用，请确认目录或磁盘可访问'}
         </Muted>
-      </Section>
-
-      <Section data-tour="optional-preferences">
-        <PanelLabel>Cookie、代理与交互偏好（可选）</PanelLabel>
-        <Notice>
-          扩展成功回传时，单文件免费下载免填应用 Cookie；整店爬取、油猴降级和版本或元数据补齐仍可能需要 Cookie。
-        </Notice>
-        <ChoiceGrid>
-          <Choice>
-            <input
-              type="radio"
-              name="doubleClick"
-              checked={doubleClick === 'preview'}
-              onChange={() => setDoubleClick('preview')}
-            />
-            <span><strong>双击打开预览灯箱</strong>Enter 始终打开所在文件夹。</span>
-          </Choice>
-          <Choice>
-            <input
-              type="radio"
-              name="doubleClick"
-              checked={doubleClick === 'folder'}
-              onChange={() => setDoubleClick('folder')}
-            />
-            <span><strong>双击打开所在文件夹</strong>空格始终打开预览灯箱。</span>
-          </Choice>
-          <Choice>
-            <input
-              type="radio"
-              name="collapseMode"
-              checked={collapseMode === 'rail'}
-              onChange={() => setCollapseMode('rail')}
-            />
-            <span><strong>窄屏保留 56px 图标栏</strong>收起文字，保留主要入口。</span>
-          </Choice>
-          <Choice>
-            <input
-              type="radio"
-              name="collapseMode"
-              checked={collapseMode === 'hidden'}
-              onChange={() => setCollapseMode('hidden')}
-            />
-            <span><strong>窄屏完全收起侧栏</strong>把空间优先留给封面画廊。</span>
-          </Choice>
-        </ChoiceGrid>
-        <PanelLabel extra={
-          <CheckLabel>
-            <Checkbox checked={proxy} onChange={(e) => setProxy(e.target.checked)} />
-            启用
-          </CheckLabel>
-        }>
-          网络代理
-        </PanelLabel>
-        <Muted>留空则按系统代理走。修改后会自动保存，Cookie 检测也使用当前输入。</Muted>
-        <Input
-          value={proxyUrl}
-          onChange={(e) => setProxyUrl(e.target.value)}
-          disabled={!proxy}
-          placeholder="http://127.0.0.1:7890"
-          aria-label="代理地址"
-        />
-        <PanelLabel>Booth Cookie</PanelLabel>
-        <CookieHelp>
-          没有使用扩展回传时，免费文件下载也需要登录 Cookie，只存本地。可跳过此步。
-          <br />
-          <b>获取方式</b>：在 BOOTH 任意页面按 <b>F12</b> → <b>Application</b> →
-          <b> Storage → Cookies → https://booth.pm</b>，全选复制表格并粘贴到这里。
-          也支持 Network 请求中的 <code>Cookie</code> 行或 <b>Copy as cURL</b> 整段。
-          <br />
-          登录态依赖 <code>_plaza_session_nktz7u</code>。Cookie 会过期，下载报错时可重新检测。
-        </CookieHelp>
-        <Input
-          type="password"
-          value={cookie}
-          onChange={(e) => {
-            setCookie(e.target.value);
-            setCk(null);
-          }}
-          placeholder="可选：从浏览器复制 BOOTH 登录 Cookie"
-          aria-label="BOOTH Cookie"
-        />
-        <Row style={{ marginTop: 'var(--bvt-s2)' }}>
-          <SecondaryButton onClick={() => void doCheckCookie()} disabled={ckBusy}>
-            {ckBusy ? '检测中…' : '检测 Cookie'}
-          </SecondaryButton>
-          {ck && (
-            <CkResult $ok={ck.ok}>
-              {ck.ok ? '✓ ' : '✗ '}
-              {ck.detail}
-            </CkResult>
-          )}
-        </Row>
       </Section>
 
       <Section data-tour="extension-deeplink">
@@ -1010,6 +928,108 @@ export function SettingsPage() {
           </Notice>
         )}
         <Muted>普通链接、需 Cookie 的降级深链和官方协议不会被误判为扩展连通。</Muted>
+      </Section>
+
+      <Section data-tour="optional-preferences">
+        <PanelLabel>Cookie（备选）、代理与交互偏好</PanelLabel>
+        <ChoiceGrid>
+          <Choice>
+            <input
+              type="radio"
+              name="doubleClick"
+              checked={doubleClick === 'preview'}
+              onChange={() => setDoubleClick('preview')}
+            />
+            <span><strong>双击打开预览灯箱</strong>Enter 始终打开所在文件夹。</span>
+          </Choice>
+          <Choice>
+            <input
+              type="radio"
+              name="doubleClick"
+              checked={doubleClick === 'folder'}
+              onChange={() => setDoubleClick('folder')}
+            />
+            <span><strong>双击打开所在文件夹</strong>空格始终打开预览灯箱。</span>
+          </Choice>
+          <Choice>
+            <input
+              type="radio"
+              name="collapseMode"
+              checked={collapseMode === 'rail'}
+              onChange={() => setCollapseMode('rail')}
+            />
+            <span><strong>窄屏保留 56px 图标栏</strong>收起文字，保留主要入口。</span>
+          </Choice>
+          <Choice>
+            <input
+              type="radio"
+              name="collapseMode"
+              checked={collapseMode === 'hidden'}
+              onChange={() => setCollapseMode('hidden')}
+            />
+            <span><strong>窄屏完全收起侧栏</strong>把空间优先留给封面画廊。</span>
+          </Choice>
+        </ChoiceGrid>
+        <PanelLabel extra={
+          <CheckLabel>
+            <Checkbox checked={proxy} onChange={(e) => setProxy(e.target.checked)} />
+            启用
+          </CheckLabel>
+        }>
+          网络代理
+        </PanelLabel>
+        <Muted>留空则按系统代理走。修改后会自动保存，Cookie 检测也使用当前输入。</Muted>
+        <Input
+          value={proxyUrl}
+          onChange={(e) => setProxyUrl(e.target.value)}
+          disabled={!proxy}
+          placeholder="http://127.0.0.1:7890"
+          aria-label="代理地址"
+        />
+        <PanelLabel>Booth Cookie</PanelLabel>
+        {Boolean(extensionConnection?.at || lastHandoffAt) ? (
+          <StatusHint $tone="ok">
+            ✓ 浏览器扩展已连通，常规单文件免费下载免填 Cookie；仅整店下载、CLI 调用或批量补全时需要填写。
+          </StatusHint>
+        ) : cookie.trim().length > 0 ? (
+          <StatusHint $tone="info">
+            已填写 Cookie，可用于 BOOTH 下载；之后随时可在上方启用浏览器扩展以体验免 Cookie 下载。
+          </StatusHint>
+        ) : (
+          <Notice>
+            当前既未连通扩展，也未填写 Cookie。你仍可浏览与整理本地库，但无法从 BOOTH 下载商品；请在上方启用扩展，或在此填写 Cookie。
+          </Notice>
+        )}
+        <CookieHelp>
+          没有使用扩展回传时，免费文件下载也需要登录 Cookie，只存本地。可跳过此步。
+          <br />
+          <b>获取方式</b>：在 BOOTH 任意页面按 <b>F12</b> → <b>Application</b> →
+          <b> Storage → Cookies → https://booth.pm</b>，全选复制表格并粘贴到这里。
+          也支持 Network 请求中的 <code>Cookie</code> 行或 <b>Copy as cURL</b> 整段。
+          <br />
+          登录态依赖 <code>_plaza_session_nktz7u</code>。Cookie 会过期，下载报错时可重新检测。
+        </CookieHelp>
+        <Input
+          type="password"
+          value={cookie}
+          onChange={(e) => {
+            setCookie(e.target.value);
+            setCk(null);
+          }}
+          placeholder="可选：从浏览器复制 BOOTH 登录 Cookie"
+          aria-label="BOOTH Cookie"
+        />
+        <Row style={{ marginTop: 'var(--bvt-s2)' }}>
+          <SecondaryButton onClick={() => void doCheckCookie()} disabled={ckBusy}>
+            {ckBusy ? '检测中…' : '检测 Cookie'}
+          </SecondaryButton>
+          {ck && (
+            <CkResult $ok={ck.ok}>
+              {ck.ok ? '✓ ' : '✗ '}
+              {ck.detail}
+            </CkResult>
+          )}
+        </Row>
       </Section>
 
       <Section>

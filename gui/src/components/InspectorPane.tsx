@@ -900,7 +900,7 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
   return (
     <>
       <Scrim $open={inspectorOpen} onClick={() => setInspectorOpen(false)} aria-hidden />
-      <OuterShell $open={inspectorOpen} aria-label="检视与传输栏" data-bvt-drawer={inspectorOpen && narrow ? 'true' : undefined}>
+      <OuterShell data-tour="inspector-panel" $open={inspectorOpen} aria-label="检视与传输栏" data-bvt-drawer={inspectorOpen && narrow ? 'true' : undefined}>
         <InnerPanel>
           <Header>
             <TabTrack role="tablist" aria-label="右侧面板模式">

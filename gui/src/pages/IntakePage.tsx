@@ -106,7 +106,7 @@ export function IntakePage({ tab }: { tab: IntakeTab }) {
     <Workbench data-tour="intake-workbench">
       <WorkbenchHead>
         <PageTitle title="整理入库" desc={active.desc} />
-        <Tabs role="tablist" aria-label="整理入库方式">
+        <Tabs data-tour="intake-tabs" role="tablist" aria-label="整理入库方式">
           {TABS.map((item) => (
             <Tab
               key={item.key}

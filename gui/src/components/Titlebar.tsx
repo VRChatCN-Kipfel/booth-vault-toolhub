@@ -357,7 +357,7 @@ export function Titlebar({ onOpenTransfers }: TitlebarProps) {
   return (
     <Bar data-tauri-drag-region>
       <Title data-tauri-drag-region>展位库 · BOOTH VAULT</Title>
-      <Right>
+      <Right data-tour="titlebar-right">
         {primary && (
           <DownloadCapsule
             type="button"
