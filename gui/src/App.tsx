@@ -12,6 +12,7 @@ import {
   ClipboardCheck,
   Settings2,
 } from 'lucide-react';
+import { listen } from '@tauri-apps/api/event';
 import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
 import { applyAppIcon } from './theme/appIcon';
 import { THEMES } from './theme/themes';
@@ -23,10 +24,11 @@ import { StatusBar } from './components/StatusBar';
 import { confirmation, DialogHost, isDialogOpen } from './components/Dialog';
 import { DeeplinkDialog } from './components/DeeplinkDialog';
 import { isDownloadKind, useTaskStore } from './store/taskStore';
-import { cancelTask } from './lib/task';
+import { cancelTask, runTask } from './lib/task';
 import { coverUrl } from './lib/coverUrl';
 import { changeCategory } from './lib/overrides';
 import { VaultGalleryPage } from './pages/VaultGalleryPage';
+import { UpdatesPage } from './pages/UpdatesPage';
 import { IntakePage } from './pages/IntakePage';
 import { DownloadsPage } from './pages/DownloadsPage';
 import { AuditPage } from './pages/AuditPage';
@@ -37,6 +39,7 @@ import { QuickLook } from './components/QuickLook';
 import { UndoToast } from './components/UndoToast';
 import { BatchActionBar } from './components/BatchActionBar';
 import { usePreferences } from './store/preferences';
+import { useListStore } from './store/listStore';
 import { useQuickLookStore } from './store/quickLookStore';
 import { useDeeplinkStore } from './store/deeplinkStore';
 
@@ -141,6 +144,7 @@ function App() {
     void hydrateTheme();
     void hydrateConfig();
     void usePreferences.getState().hydrate();
+    void useListStore.getState().loadLists();
   }, [hydrateTheme, hydrateConfig]);
 
   useEffect(() => {
@@ -245,6 +249,98 @@ function App() {
     setPage('settings');
   }, []);
 
+  useEffect(() => {
+    const cleanups: Array<() => void> = [];
+    let disposed = false;
+
+    const register = async () => {
+      const unlisteners = await Promise.all([
+        listen<{ itemId?: string; url?: string }>('clipboard-toast://open-item', (evt) => {
+          const itemId = evt.payload?.itemId?.trim() ?? '';
+          const url = evt.payload?.url?.trim() ?? '';
+          const vault = useVaultStore.getState();
+          const exists = itemId && vault.items.some((it) => it.meta.item_id === itemId);
+          if (exists) {
+            useListStore.getState().setActiveList(null);
+            vault.setCategoryFilter(null);
+            vault.setQuickFilter('all');
+            vault.locateItem(itemId);
+            vault.openInspector('detail');
+            setPage('gallery');
+          } else {
+            useUiStore.getState().sendToLinks({ text: url || itemId, shop: '' });
+            if (itemId) {
+              useUiStore.getState().setStatus(`未在本地库找到商品 ${itemId}，已填入整理入库`);
+            }
+          }
+        }),
+        listen<{ rawInput?: string }>('clipboard-toast://download', (evt) => {
+          const rawInput = evt.payload?.rawInput?.trim() ?? '';
+          if (!rawInput) return;
+          const cfg = useAppConfigStore.getState();
+          const out = cfg.boothRoot.trim() || cfg.defaultBoothRoot;
+          const isShopUrl = /^https?:\/\/(?!www\.|booth\.pm\b)[a-z0-9-]+\.booth\.pm(?:\/|$|[?#])/i.test(rawInput)
+            && !/\/items\/\d+/i.test(rawInput);
+          useVaultStore.getState().openInspector('transfers');
+          setPage('gallery');
+          useUiStore.getState().setStatus(`已从剪贴板开始下载：${rawInput}`);
+          void runTask(
+            'download',
+            {
+              items: isShopUrl ? [] : [rawInput],
+              shop: isShopUrl ? rawInput : null,
+              out: out || null,
+              limit: null,
+              dryRun: false,
+              cookie: cfg.cookie || null,
+            },
+            { sourceTag: '剪贴板' },
+          ).catch((e) => {
+            useUiStore.getState().setStatus(String(e));
+          });
+        }),
+        listen('tray://open-transfers', () => {
+          useVaultStore.getState().openInspector('transfers');
+          setPage('gallery');
+        }),
+        listen<{ trayEnabled?: boolean; closeToTray?: boolean; clipboardEnabled?: boolean }>(
+          'desktop-prefs://changed',
+          (evt) => {
+            if (!evt.payload) return;
+            const trayEnabled = evt.payload.trayEnabled === true;
+            usePreferences.setState({
+              trayEnabled,
+              closeToTray: trayEnabled && evt.payload.closeToTray === true,
+              clipboardEnabled: evt.payload.clipboardEnabled === true,
+            });
+          },
+        ),
+      ]);
+      if (disposed) {
+        for (const un of unlisteners) un();
+      } else {
+        cleanups.push(...unlisteners);
+      }
+    };
+    void register();
+
+    const onVaultImported = () => {
+      void useListStore.getState().loadLists();
+      const cfg = useAppConfigStore.getState();
+      const root = cfg.boothRoot.trim() || cfg.defaultBoothRoot;
+      if (root) {
+        void useVaultStore.getState().loadItems(root, { silent: true });
+      }
+    };
+    window.addEventListener('bvt:vault-imported', onVaultImported);
+
+    return () => {
+      disposed = true;
+      window.removeEventListener('bvt:vault-imported', onVaultImported);
+      for (const un of cleanups) un();
+    };
+  }, []);
+
   const onDragStart = useCallback((event: DragStartEvent) => {
     setDragItemId(String(event.active.id));
     document.body.dataset.dragging = 'true';
@@ -257,6 +353,7 @@ function App() {
   }, []);
   const onDragEnd = useCallback((event: DragEndEvent) => {
     const category = event.over?.data.current?.category;
+    const listId = event.over?.data.current?.listId;
     const item = event.active.data.current?.item;
     if (typeof category === 'string' && item) {
       const selected = useVaultStore.getState().selectedIds;
@@ -264,6 +361,10 @@ function App() {
         ? useVaultStore.getState().items.filter((candidate) => selected.includes(candidate.meta.item_id))
         : [item];
       void changeCategory(items, category);
+    } else if (typeof listId === 'string' && item) {
+      const selected = useVaultStore.getState().selectedIds;
+      const itemIds = selected.includes(item.meta.item_id) ? selected : [item.meta.item_id];
+      void useListStore.getState().addItemsToManualList(listId, itemIds);
     }
     clearDrag();
   }, [clearDrag]);
@@ -283,6 +384,12 @@ function App() {
                   <VaultGalleryPage
                     onOpenIntake={handleOpenIntake}
                     onOpenSettings={handleOpenSettings}
+                  />
+                )}
+                {page === 'updates' && (
+                  <UpdatesPage
+                    onNavigate={setPage}
+                    onSelectInGallery={() => setPage('gallery')}
                   />
                 )}
                 {(page === 'links' || page === 'drag' || page === 'search') && <IntakePage tab={page} />}

@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import styled from 'styled-components';
-import { open } from '@tauri-apps/plugin-dialog';
+import { open, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import {
   AccentButton, Badge, SecondaryButton, Input, PanelLabel, SegSlider, PageShell,
@@ -302,7 +302,60 @@ const PrefList = styled.div`
   gap: var(--bvt-s2);
 `;
 
-const PrefRow = styled.div`
+type VaultStats = {
+  item_count: number;
+  override_count: number;
+  list_count: number;
+  unindexed_count: number;
+  db_bytes: number;
+};
+
+type VaultCheckResult = {
+  ok: boolean;
+  detail: string;
+};
+
+type VaultImportResult = {
+  overrides: number;
+  lists: number;
+};
+
+type VaultBannerState = {
+  kind: 'ok' | 'warn' | 'err';
+  badge: string;
+  detail: string;
+};
+
+const VaultStatsGrid = styled.div`
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--bvt-s2);
+  @media (max-width: 820px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+`;
+
+const VaultStatCard = styled.div`
+  padding: var(--bvt-s2) var(--bvt-s3);
+  background: var(--bvt-surface2);
+  border: 1px solid var(--bvt-border2);
+  border-radius: var(--bvt-radius);
+  font-variant-numeric: tabular-nums;
+  .label {
+    color: var(--bvt-text3);
+    font-size: var(--bvt-fz-xs);
+    line-height: 1.4;
+  }
+  .value {
+    margin-top: 2px;
+    color: var(--bvt-text);
+    font-size: var(--bvt-fz-lg);
+    font-weight: 600;
+    line-height: 1.3;
+  }
+`;
+
+const PrefRow = styled.div<{ $disabled?: boolean }>`
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -312,6 +365,7 @@ const PrefRow = styled.div`
   background: var(--bvt-surface2);
   border: 1px solid var(--bvt-border2);
   border-radius: var(--bvt-radius-card);
+  opacity: ${({ $disabled }) => ($disabled ? 0.6 : 1)};
 `;
 
 const PrefInfo = styled.div`
@@ -348,10 +402,14 @@ export function SettingsPage() {
   const { checking, info, check } = useUpdateStore();
   const doubleClick = usePreferences((s) => s.doubleClick);
   const collapseMode = usePreferences((s) => s.collapseMode);
+  const trayEnabled = usePreferences((s) => s.trayEnabled);
+  const closeToTray = usePreferences((s) => s.closeToTray);
+  const clipboardEnabled = usePreferences((s) => s.clipboardEnabled);
   const lastHandoffAt = usePreferences((s) => s.lastHandoffAt);
   const extensionConnection = usePreferences((s) => s.extensionConnection);
   const setDoubleClick = usePreferences((s) => s.setDoubleClick);
   const setCollapseMode = usePreferences((s) => s.setCollapseMode);
+  const setDesktopPrefs = usePreferences((s) => s.setDesktopPrefs);
   const rerun = usePreferences((s) => s.rerunOnboarding);
   const [ck, setCk] = useState<CookieCheck | null>(null);
   const [ckBusy, setCkBusy] = useState(false);
@@ -361,6 +419,10 @@ export function SettingsPage() {
   const [daemon, setDaemon] = useState<VaultDaemonStatus | null>(null);
   const [daemonState, setDaemonState] = useState<'loading' | 'ready' | 'stopped' | 'unavailable'>('loading');
   const [daemonBusy, setDaemonBusy] = useState(false);
+  const [vaultStats, setVaultStats] = useState<VaultStats | null>(null);
+  const [vaultStatsState, setVaultStatsState] = useState<'loading' | 'ready' | 'unavailable'>('loading');
+  const [vaultBusy, setVaultBusy] = useState<null | 'stats' | 'export' | 'import' | 'check' | 'compact'>(null);
+  const [vaultBanner, setVaultBanner] = useState<VaultBannerState | null>(null);
   const effectiveRoot = boothRoot.trim() || defaultBoothRoot;
   const configKey = JSON.stringify({
     boothRoot,
@@ -481,6 +543,143 @@ export function SettingsPage() {
   useEffect(() => {
     void refreshDaemonStatus();
   }, [refreshDaemonStatus]);
+
+  const refreshVaultStats = useCallback(async (trackBusy = false) => {
+    if (trackBusy) setVaultBusy('stats');
+    try {
+      const stats = await invoke<VaultStats>('vault_stats');
+      setVaultStats(stats);
+      setVaultStatsState('ready');
+    } catch {
+      setVaultStats(null);
+      setVaultStatsState('unavailable');
+    } finally {
+      if (trackBusy) setVaultBusy(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshVaultStats();
+  }, [refreshVaultStats]);
+
+  async function handleExportBackup() {
+    let destPath: string | null = null;
+    try {
+      destPath = await saveDialog({
+        title: '导出元数据备份',
+        defaultPath: 'booth-vault-backup.json',
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+    } catch (e) {
+      await error('无法打开保存对话框', String(e));
+      return;
+    }
+    if (!destPath) return;
+    setVaultBusy('export');
+    try {
+      await invoke('vault_export_backup', { destPath });
+      setVaultBanner({
+        kind: 'ok',
+        badge: '已导出',
+        detail: `备份已保存至 ${destPath}`,
+      });
+      await information('导出成功', `元数据备份已写入：\n${destPath}`);
+    } catch (e) {
+      setVaultBanner({
+        kind: 'err',
+        badge: '导出失败',
+        detail: String(e),
+      });
+      await error('导出备份失败', String(e));
+    } finally {
+      setVaultBusy(null);
+    }
+  }
+
+  async function handleImportBackup() {
+    let selected: string | string[] | null = null;
+    try {
+      selected = await open({
+        multiple: false,
+        directory: false,
+        title: '选择元数据备份 JSON',
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+    } catch (e) {
+      await error('无法打开文件对话框', String(e));
+      return;
+    }
+    const srcPath = typeof selected === 'string' ? selected : selected?.[0] ?? null;
+    if (!srcPath) return;
+    const ok = await confirmation(
+      '导入元数据备份',
+      '将导入备份中的自定义覆写与清单数据，不会移动或删除本地归档文件。\n\n是否继续导入？',
+    );
+    if (!ok) return;
+    setVaultBusy('import');
+    try {
+      const res = await invoke<VaultImportResult>('vault_import_backup', { srcPath });
+      await refreshVaultStats();
+      window.dispatchEvent(new CustomEvent('bvt:vault-imported', { detail: res }));
+      const summary = `已导入 ${res.overrides} 条覆写记录与 ${res.lists} 个清单。`;
+      setVaultBanner({
+        kind: 'ok',
+        badge: '已导入',
+        detail: summary,
+      });
+      await information('导入成功', summary);
+    } catch (e) {
+      setVaultBanner({
+        kind: 'err',
+        badge: '导入失败',
+        detail: String(e),
+      });
+      await error('导入备份失败', String(e));
+    } finally {
+      setVaultBusy(null);
+    }
+  }
+
+  async function handleVaultCheck() {
+    setVaultBusy('check');
+    try {
+      const res = await invoke<VaultCheckResult>('vault_check');
+      setVaultBanner({
+        kind: res.ok ? 'ok' : 'err',
+        badge: res.ok ? '完整' : '异常',
+        detail: res.detail || (res.ok ? '索引库完整性校验通过。' : '索引库完整性校验未通过。'),
+      });
+    } catch (e) {
+      setVaultBanner({
+        kind: 'err',
+        badge: '校验失败',
+        detail: String(e),
+      });
+    } finally {
+      setVaultBusy(null);
+    }
+  }
+
+  async function handleVaultCompact() {
+    setVaultBusy('compact');
+    try {
+      const compacted = await invoke<boolean>('vault_compact');
+      await refreshVaultStats();
+      setVaultBanner({
+        kind: compacted ? 'ok' : 'warn',
+        badge: compacted ? '已压缩' : '未压缩',
+        detail: compacted ? '索引库已完成压缩与空间回收。' : '索引库当前无需压缩或暂未执行。',
+      });
+    } catch (e) {
+      setVaultBanner({
+        kind: 'err',
+        badge: '压缩失败',
+        detail: String(e),
+      });
+    } finally {
+      setVaultBusy(null);
+    }
+  }
 
   async function toggleOfficialTakeover(next: boolean) {
     if (next) {
@@ -884,6 +1083,49 @@ export function SettingsPage() {
       </Section>
 
       <Section>
+        <PanelLabel>托盘常驻与剪贴板识别</PanelLabel>
+        <PrefList>
+          <PrefRow>
+            <PrefInfo>
+              <strong>启用系统托盘常驻</strong>
+              <span>在系统通知区域显示托盘图标，提供快捷打开与暂停识别菜单（默认关闭）</span>
+            </PrefInfo>
+            <ToggleSwitch
+              checked={trayEnabled}
+              aria-label="启用系统托盘常驻"
+              onChange={(e) => setDesktopPrefs({ trayEnabled: e.target.checked })}
+            />
+          </PrefRow>
+          <PrefRow $disabled={!trayEnabled}>
+            <PrefInfo>
+              <strong>关闭窗口时最小化到托盘</strong>
+              <span>点击主窗口关闭按钮时隐藏至托盘而非退出；仅在启用托盘常驻后可用</span>
+            </PrefInfo>
+            <ToggleSwitch
+              checked={closeToTray}
+              disabled={!trayEnabled}
+              aria-label="关闭窗口时最小化到托盘"
+              onChange={(e) => setDesktopPrefs({ closeToTray: e.target.checked })}
+            />
+          </PrefRow>
+          <PrefRow>
+            <PrefInfo>
+              <strong>监听剪贴板中的 BOOTH 链接</strong>
+              <span>复制 BOOTH 商品、店铺或深链 URL 时在右下角弹出无焦点提示条（默认关闭）</span>
+            </PrefInfo>
+            <ToggleSwitch
+              checked={clipboardEnabled}
+              aria-label="监听剪贴板中的 BOOTH 链接"
+              onChange={(e) => setDesktopPrefs({ clipboardEnabled: e.target.checked })}
+            />
+          </PrefRow>
+        </PrefList>
+        <StatusHint $tone="info">
+          隐私说明：剪贴板识别默认关闭，启用后仅在本地内存中解析链接，不会上传、落盘或记录剪贴板内容；非 BOOTH 链接会立即丢弃，应用自身复制的链接也会自动忽略，且绝不自动触发下载。
+        </StatusHint>
+      </Section>
+
+      <Section>
         <PanelLabel>Vault 守护进程</PanelLabel>
         <DaemonRow>
           <DaemonMeta>
@@ -935,6 +1177,90 @@ export function SettingsPage() {
             {daemonBusy ? '刷新中…' : '刷新'}
           </SecondaryButton>
         </DaemonRow>
+      </Section>
+
+      <Section>
+        <PanelLabel
+          extra={
+            <SecondaryButton
+              type="button"
+              disabled={vaultBusy !== null}
+              onClick={() => void refreshVaultStats(true)}
+            >
+              {vaultBusy === 'stats' ? '刷新中…' : '刷新统计'}
+            </SecondaryButton>
+          }
+        >
+          元数据备份与索引维护
+        </PanelLabel>
+        {vaultStatsState === 'ready' && vaultStats ? (
+          <VaultStatsGrid>
+            <VaultStatCard>
+              <div className="label">已索引商品</div>
+              <div className="value">{vaultStats.item_count}</div>
+            </VaultStatCard>
+            <VaultStatCard>
+              <div className="label">自定义覆写</div>
+              <div className="value">{vaultStats.override_count}</div>
+            </VaultStatCard>
+            <VaultStatCard>
+              <div className="label">清单数量</div>
+              <div className="value">{vaultStats.list_count}</div>
+            </VaultStatCard>
+            <VaultStatCard>
+              <div className="label">未索引条目</div>
+              <div className="value">{vaultStats.unindexed_count}</div>
+            </VaultStatCard>
+            <VaultStatCard>
+              <div className="label">索引库大小</div>
+              <div className="value">{formatBytes(vaultStats.db_bytes)}</div>
+            </VaultStatCard>
+          </VaultStatsGrid>
+        ) : (
+          <Muted>
+            {vaultStatsState === 'loading'
+              ? '正在读取索引统计…'
+              : '暂未读取到索引统计，请确认 Vault 守护进程可用。'}
+          </Muted>
+        )}
+        <Row>
+          <SecondaryButton
+            type="button"
+            disabled={vaultBusy !== null}
+            onClick={() => void handleExportBackup()}
+          >
+            {vaultBusy === 'export' ? '导出中…' : '导出备份 JSON'}
+          </SecondaryButton>
+          <SecondaryButton
+            type="button"
+            disabled={vaultBusy !== null}
+            onClick={() => void handleImportBackup()}
+          >
+            {vaultBusy === 'import' ? '导入中…' : '导入备份 JSON'}
+          </SecondaryButton>
+          <SecondaryButton
+            type="button"
+            disabled={vaultBusy !== null}
+            onClick={() => void handleVaultCheck()}
+          >
+            {vaultBusy === 'check' ? '检查中…' : '检查完整性'}
+          </SecondaryButton>
+          <SecondaryButton
+            type="button"
+            disabled={vaultBusy !== null}
+            onClick={() => void handleVaultCompact()}
+          >
+            {vaultBusy === 'compact' ? '压缩中…' : '压缩索引库'}
+          </SecondaryButton>
+        </Row>
+        {vaultBanner && (
+          <DaemonRow>
+            <DaemonMeta>
+              <Badge kind={vaultBanner.kind}>{vaultBanner.badge}</Badge>
+              <span>{vaultBanner.detail}</span>
+            </DaemonMeta>
+          </DaemonRow>
+        )}
       </Section>
 
       <Section>

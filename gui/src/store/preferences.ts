@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { invoke } from '@tauri-apps/api/core';
 import { useVaultStore } from './vaultStore';
 
 export const ONBOARDING_VERSION = 1;
@@ -90,9 +91,18 @@ interface ExtensionContactInput {
   at?: number;
 }
 
+export interface DesktopPrefsPatch {
+  trayEnabled?: boolean;
+  closeToTray?: boolean;
+  clipboardEnabled?: boolean;
+}
+
 interface PreferencesState {
   doubleClick: DoubleClickAction;
   collapseMode: SidebarCollapseMode;
+  trayEnabled: boolean;
+  closeToTray: boolean;
+  clipboardEnabled: boolean;
   onboardingVersion: number;
   onboardingSetupVersion: number;
   onboardingFeaturesVersion: number;
@@ -104,6 +114,7 @@ interface PreferencesState {
   hydrate: () => Promise<void>;
   setDoubleClick: (value: DoubleClickAction) => void;
   setCollapseMode: (value: SidebarCollapseMode) => void;
+  setDesktopPrefs: (patch: DesktopPrefsPatch) => void;
   setOnboardingVersion: (value: number) => Promise<void>;
   setOnboardingSetupVersion: (value: number) => Promise<void>;
   setOnboardingFeaturesVersion: (value: number) => Promise<void>;
@@ -125,6 +136,9 @@ async function openStore() {
 export const usePreferences = create<PreferencesState>((set, get) => ({
   doubleClick: 'preview',
   collapseMode: 'rail',
+  trayEnabled: false,
+  closeToTray: false,
+  clipboardEnabled: false,
   onboardingVersion: 0,
   onboardingSetupVersion: 0,
   onboardingFeaturesVersion: 0,
@@ -142,6 +156,9 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
         const [
           doubleClick,
           collapseMode,
+          trayEnabledRaw,
+          closeToTrayRaw,
+          clipboardEnabledRaw,
           onboardingVersion,
           onboardingSetupVersion,
           onboardingFeaturesVersion,
@@ -151,6 +168,9 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
         ] = await Promise.all([
           store.get<unknown>('doubleClick'),
           store.get<unknown>('collapseMode'),
+          store.get<unknown>('trayEnabled'),
+          store.get<unknown>('closeToTray'),
+          store.get<unknown>('clipboardEnabled'),
           store.get<unknown>('onboardingVersion'),
           store.get<unknown>('onboardingSetupVersion'),
           store.get<unknown>('onboardingFeaturesVersion'),
@@ -158,6 +178,9 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
           store.get<unknown>('extensionConnection'),
           store.get<unknown>('hideAdult'),
         ]);
+        const trayEnabled = trayEnabledRaw === true;
+        const closeToTray = trayEnabled && closeToTrayRaw === true;
+        const clipboardEnabled = clipboardEnabledRaw === true;
         const validLastHandoff =
           typeof lastHandoffAt === 'number' && Number.isFinite(lastHandoffAt) && lastHandoffAt > 0
             ? lastHandoffAt
@@ -177,6 +200,9 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
         set({
           doubleClick: doubleClick === 'folder' ? 'folder' : 'preview',
           collapseMode: collapseMode === 'hidden' ? 'hidden' : 'rail',
+          trayEnabled,
+          closeToTray,
+          clipboardEnabled,
           onboardingVersion: parsedLegacy,
           onboardingSetupVersion: parsedSetup,
           onboardingFeaturesVersion: parsedFeatures,
@@ -185,6 +211,11 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
           hydrated: true,
         });
         useVaultStore.getState().setHideAdult(hideAdult === true);
+        void invoke('set_desktop_prefs', {
+          trayEnabled,
+          closeToTray,
+          clipboardEnabled,
+        }).catch(() => undefined);
       } catch {
         set({ hydrated: true });
       }
@@ -210,6 +241,27 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
         await store.save();
       })
       .catch(() => undefined);
+  },
+
+  setDesktopPrefs: (patch) => {
+    const cur = get();
+    const trayEnabled = patch.trayEnabled ?? cur.trayEnabled;
+    const closeToTray = trayEnabled ? (patch.closeToTray ?? cur.closeToTray) : false;
+    const clipboardEnabled = patch.clipboardEnabled ?? cur.clipboardEnabled;
+    set({ trayEnabled, closeToTray, clipboardEnabled });
+    void openStore()
+      .then(async (store) => {
+        await store.set('trayEnabled', trayEnabled);
+        await store.set('closeToTray', closeToTray);
+        await store.set('clipboardEnabled', clipboardEnabled);
+        await store.save();
+      })
+      .catch(() => undefined);
+    void invoke('set_desktop_prefs', {
+      trayEnabled,
+      closeToTray,
+      clipboardEnabled,
+    }).catch(() => undefined);
   },
 
   setOnboardingVersion: (onboardingVersion) => get().setOnboardingSetupVersion(onboardingVersion),
