@@ -13,6 +13,7 @@ import {
 import { useAppConfigStore } from '../store/appConfigStore';
 import { useUiStore } from '../store/uiStore';
 import { useVaultStore } from '../store/vaultStore';
+import { formatExtensionClient } from '../store/preferences';
 import { failedItems, useLatestTask } from '../store/taskStore';
 import { runTask } from '../lib/task';
 
@@ -237,6 +238,12 @@ export function DeeplinkDialog() {
         <MetaList>
           <dt>协议来源</dt>
           <dd>{kindLabel(summary.kind)}</dd>
+          {summary.client && (
+            <>
+              <dt>触发来源</dt>
+              <dd>{formatExtensionClient(summary.client)}</dd>
+            </>
+          )}
           <dt>脱敏标识</dt>
           <dd>{summary.label}</dd>
           {summary.itemId && (

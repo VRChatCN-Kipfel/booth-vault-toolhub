@@ -12,20 +12,31 @@ import {
   LAUNCH_DEBOUNCE_MS,
   HANDOFF_PREFIX,
   MAX_HANDOFF_URL_LENGTH,
+  MAX_PING_URL_LENGTH,
   MAX_SCHEME_URL_LENGTH,
   MESSAGES,
+  PING_BANNER_ATTR,
+  PING_PARAM,
+  PING_PREFIX,
   REQUIRED_CLIENT,
   SCHEME,
   SCHEME_PREFIX,
   SPLIT_PILL_ATTR,
+  appendClientIdentityToHandoff,
+  buildPingUrl,
   buildSchemeUrl,
   buildToolHandoffFromLocation,
   createActionBar,
   decodeHtmlEntities,
+  detectBrowserHandler,
   execCommandCopy,
+  extractPingNonce,
   extractValidDeeplinks,
+  formatClientIdentity,
   getMessages,
+  handlePingPage,
   injectForContainer,
+  normalizeClientIdentity,
   normalizeLocale,
   parseDropdownItems,
   parseSchemeUrl,
@@ -1149,5 +1160,196 @@ test('bg.js captures 302 onHeadersReceived Location and rewrites to booth-vault-
   assert.equal(swResp.ok, true);
   assert.equal(swResp.result.status, 'handoff');
   assert.ok(swResp.result.handoffUrl.startsWith(HANDOFF_PREFIX));
+});
+
+test('detectBrowserHandler detects Edge via userAgentData.brands and UA strings before Chrome', () => {
+  const chromeUa =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  assert.equal(
+    detectBrowserHandler(chromeUa, {
+      brands: [
+        { brand: 'Chromium', version: '131' },
+        { brand: 'Microsoft Edge', version: '131' },
+      ],
+    }),
+    'Edge'
+  );
+  assert.equal(detectBrowserHandler(chromeUa + ' Edg/131.0.0.0'), 'Edge');
+  assert.equal(detectBrowserHandler(chromeUa + ' EdgA/131.0.0.0'), 'Edge');
+  assert.equal(detectBrowserHandler('Mozilla/5.0 (iPhone) Mobile/15E148 EdgiOS/131.0.0.0'), 'Edge');
+  assert.equal(detectBrowserHandler(chromeUa + ' OPR/114.0.0.0'), 'Opera');
+  assert.equal(detectBrowserHandler(chromeUa + ' Vivaldi/7.0'), 'Vivaldi');
+  assert.equal(detectBrowserHandler('Mozilla/5.0 Firefox/140.0'), 'Firefox');
+  assert.equal(detectBrowserHandler(chromeUa), 'Chrome');
+  assert.equal(detectBrowserHandler(''), null);
+  assert.equal(detectBrowserHandler('CustomAgent/1.0'), null);
+});
+
+test('ping helpers normalize identity, extract nonce, build ping URL, and append identity to handoff', () => {
+  assert.equal(PING_PREFIX, 'booth-vault-toolhub://ping?');
+  assert.equal(PING_PARAM, 'bvt_ping');
+  assert.equal(MAX_PING_URL_LENGTH, 512);
+
+  assert.deepEqual(
+    normalizeClientIdentity({ kind: 'CHROMIUM', version: '0.1.0', handler: 'Edge' }),
+    { kind: 'chromium', version: '0.1.0', handler: 'Edge' }
+  );
+  assert.deepEqual(
+    normalizeClientIdentity({ kind: 'userscript', version: '1.0.0-beta', handler: 'Bad<tag>' }),
+    { kind: 'userscript', version: null, handler: null }
+  );
+  assert.deepEqual(
+    normalizeClientIdentity({ kind: 'firefox', version: '1.70000.0', handler: 'a'.repeat(33) }),
+    { kind: 'firefox', version: null, handler: null }
+  );
+  assert.equal(normalizeClientIdentity({ kind: 'safari', version: '1.0.0' }), null);
+  assert.equal(normalizeClientIdentity(null), null);
+
+  const nonce = '0123456789abcdef0123456789abcdef';
+  assert.equal(extractPingNonce({ hash: `#bvt_ping=${nonce}`, search: '?bvt_ping=abcdef0123456789' }), nonce);
+  assert.equal(extractPingNonce({ hash: '', search: `?bvt_ping=${nonce}` }), nonce);
+  assert.equal(extractPingNonce({ hash: '#bvt_ping=SHORT', search: '' }), null);
+  assert.equal(extractPingNonce({ hash: '#bvt_ping=0123456789ABCDEF', search: '' }), null);
+  assert.equal(extractPingNonce({ hash: '', search: '' }), null);
+
+  const built = buildPingUrl(nonce, { kind: 'chromium', version: '0.1.0', handler: 'Edge' });
+  assert.equal(built.ok, true);
+  assert.equal(
+    built.pingUrl,
+    `booth-vault-toolhub://ping?nonce=${nonce}&client=chromium&ext_ver=0.1.0&handler=Edge`
+  );
+  assert.equal(buildPingUrl('bad', { kind: 'chromium' }).ok, false);
+  assert.equal(buildPingUrl(nonce, { kind: 'unknown' }).ok, false);
+
+  assert.equal(
+    formatClientIdentity({ kind: 'chromium', version: '0.1.0', handler: 'Edge' }, MESSAGES.zh),
+    'Chromium 扩展 · Edge · v0.1.0'
+  );
+
+  const baseHandoff =
+    'booth-vault-toolhub://handoff?dlurl=https%3A%2F%2Fs6.booth.pm%2Ff%2F1%2F1%2Fa.zip&item_id=7437723';
+  const withIdentity = appendClientIdentityToHandoff(baseHandoff, {
+    kind: 'userscript',
+    version: '1.5.0',
+    handler: 'Tampermonkey',
+  });
+  const parsed = new URL(withIdentity);
+  assert.equal(parsed.searchParams.get('bvt_client'), 'userscript');
+  assert.equal(parsed.searchParams.get('bvt_ver'), '1.5.0');
+  assert.equal(parsed.searchParams.get('bvt_handler'), 'Tampermonkey');
+
+  assert.equal(appendClientIdentityToHandoff(baseHandoff, null), baseHandoff);
+  assert.equal(
+    appendClientIdentityToHandoff('booth-vault-toolhub://deeplink?url=x', { kind: 'chromium' }),
+    'booth-vault-toolhub://deeplink?url=x'
+  );
+  const nearLimit = baseHandoff + '&pad=' + 'a'.repeat(MAX_HANDOFF_URL_LENGTH - baseHandoff.length - 10);
+  assert.equal(
+    appendClientIdentityToHandoff(nearLimit, { kind: 'chromium', version: '0.1.0', handler: 'Edge' }),
+    nearLimit
+  );
+});
+
+test('handlePingPage auto-launches, renders native link, stacks dual clients, and cleans URL after delay', () => {
+  const nonce = 'fedcba9876543210fedcba9876543210';
+  const doc = createStubDocument();
+  doc.querySelector = (selector) => {
+    if (selector === `[${PING_BANNER_ATTR}="1"]`) {
+      return doc.body.findAll((el) => el.getAttribute(PING_BANNER_ATTR) === '1')[0] || null;
+    }
+    return null;
+  };
+
+  assert.deepEqual(
+    handlePingPage(doc, {
+      location: { pathname: '/ja/items/123', hash: '', search: '' },
+      clientInfo: { kind: 'chromium', version: '0.1.0', handler: 'Edge' },
+    }),
+    { triggered: false }
+  );
+
+  const navigated = [];
+  const replaced = [];
+  const timers = [];
+  const loc = { pathname: '/ja/items/123', hash: `#bvt_ping=${nonce}`, search: '' };
+  const history = {
+    replaceState(_state, _title, url) {
+      replaced.push(url);
+    },
+  };
+
+  const res1 = handlePingPage(doc, {
+    locale: 'zh',
+    location: loc,
+    history,
+    clientInfo: { kind: 'chromium', version: '0.1.0', handler: 'Edge' },
+    navigate: (url) => navigated.push(url),
+    setTimeout: (fn, ms) => {
+      timers.push({ fn, ms });
+      return timers.length;
+    },
+  });
+  assert.equal(res1.triggered, true);
+  assert.equal(navigated.length, 1);
+  assert.equal(
+    navigated[0],
+    `booth-vault-toolhub://ping?nonce=${nonce}&client=chromium&ext_ver=0.1.0&handler=Edge`
+  );
+
+  const banners = doc.body.findAll((el) => el.getAttribute(PING_BANNER_ATTR) === '1');
+  assert.equal(banners.length, 1);
+  const links1 = banners[0].findAll((el) => el.tagName === 'A' && el.classList.contains('bvt-ping-btn'));
+  assert.equal(links1.length, 1);
+  assert.equal(links1[0].getAttribute('href'), navigated[0]);
+
+  const res2 = handlePingPage(doc, {
+    locale: 'zh',
+    location: loc,
+    history,
+    clientInfo: { kind: 'userscript', version: '1.5.0', handler: 'Tampermonkey' },
+    navigate: (url) => navigated.push(url),
+    setTimeout: (fn, ms) => {
+      timers.push({ fn, ms });
+      return timers.length;
+    },
+  });
+  assert.equal(res2.triggered, true);
+  assert.equal(navigated.length, 2);
+  assert.equal(doc.body.findAll((el) => el.getAttribute(PING_BANNER_ATTR) === '1').length, 1);
+  const rows = banners[0].findAll((el) => el.classList.contains('bvt-ping-row'));
+  assert.equal(rows.length, 2);
+
+  assert.equal(replaced.length, 0);
+  timers[0].fn();
+  assert.deepEqual(replaced, ['/ja/items/123']);
+
+  const closeBtn = banners[0].findAll((el) => el.classList.contains('bvt-ping-close'))[0];
+  closeBtn.dispatchClick();
+  assert.equal(doc.body.findAll((el) => el.getAttribute(PING_BANNER_ATTR) === '1').length, 0);
+});
+
+test('exchangeAndLaunch appends clientInfo identity to handoff URL when provided', async () => {
+  const doc = createStubDocument();
+  const entry = buildSchemeUrl(
+    'https://booth.pm/downloadables/7626680/deeplink?client=booth-library-manager&variation_id=12451400'
+  );
+  const handoffUrl =
+    'booth-vault-toolhub://handoff?dlurl=https%3A%2F%2Fs6.booth.pm%2Ff%2F1%2F1%2Fa.zip&item_id=7437723';
+  const nav = [];
+  const bar = createActionBar(doc, entry, {
+    locale: 'zh',
+    clientInfo: { kind: 'chromium', version: '0.2.0', handler: 'Edge' },
+    setTimeout: () => 1,
+    navigate: (url) => nav.push(url),
+    exchangeAndLaunch: () => Promise.resolve({ status: 'handoff', handoffUrl }),
+  });
+  bar.children[0].dispatchClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(nav.length, 1);
+  const parsed = new URL(nav[0]);
+  assert.equal(parsed.searchParams.get('bvt_client'), 'chromium');
+  assert.equal(parsed.searchParams.get('bvt_ver'), '0.2.0');
+  assert.equal(parsed.searchParams.get('bvt_handler'), 'Edge');
 });
 

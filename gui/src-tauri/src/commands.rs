@@ -1818,6 +1818,37 @@ pub fn repair_icons(
     }))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartExtensionPingResponse {
+    pub nonce: String,
+    pub url: String,
+    pub expires_in_ms: u64,
+}
+
+#[tauri::command]
+pub fn start_extension_ping(
+    app: AppHandle,
+    pending_pings: State<'_, crate::deeplink::PendingPings>,
+    item_id: Option<String>,
+) -> Result<StartExtensionPingResponse, String> {
+    let safe_id = item_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 12 && s.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or("0");
+    let nonce = pending_pings.issue_nonce();
+    let url = format!("https://booth.pm/ja/items/{safe_id}#bvt_ping={nonce}");
+    tauri_plugin_opener::OpenerExt::opener(&app)
+        .open_url(&url, None::<&str>)
+        .map_err(|e| format!("无法打开浏览器：{e}"))?;
+    Ok(StartExtensionPingResponse {
+        nonce,
+        url,
+        expires_in_ms: 60_000,
+    })
+}
+
 #[tauri::command]
 pub fn dismiss_deeplink(
     pending: State<'_, crate::deeplink::PendingDeeplinks>,

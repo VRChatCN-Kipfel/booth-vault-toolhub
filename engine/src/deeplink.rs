@@ -8,15 +8,18 @@
 //!     （#118 E1-4 实测），模型 B 最多自动重取 1 次，无 Cookie handoff 不重取；
 //!   - 付费/已购路径在 #118 E1-6 核验前保持 fail-closed（`order_id` 非空、元数据不可得或非确定免费即拒）。
 
+use std::collections::hash_map::RandomState;
 use std::fmt;
+use std::hash::{BuildHasher, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::Url;
 use reqwest::blocking::{Client, Response};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::clean::sanitize_filename;
 use crate::config::AppConfig;
@@ -37,9 +40,12 @@ pub const TOOL_SCHEME: &str = "booth-vault-toolhub";
 pub const OFFICIAL_HANDOFF_SCHEME: &str = "booth-library-manager";
 pub const MAX_DEEPLINK_URL_LEN: usize = 2048;
 pub const MAX_HANDOFF_URL_LEN: usize = 4096;
+pub const MAX_PING_URL_LEN: usize = 512;
 pub const DEFAULT_TTL_SECS: u64 = 180;
 pub const TTL_SAFETY_MARGIN_SECS: u64 = 10;
 pub const MAX_EXCHANGE_RETRIES_ON_EXPIRED: usize = 1;
+
+static PING_NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const MAX_DIAG_BODY_BYTES: usize = 8192;
 
@@ -90,6 +96,47 @@ pub struct HttpsDeeplink {
     pub display_label: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionClientKind {
+    Chromium,
+    Firefox,
+    Userscript,
+}
+
+impl ExtensionClientKind {
+    pub fn parse_client_kind(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "chromium" => Some(Self::Chromium),
+            "firefox" => Some(Self::Firefox),
+            "userscript" => Some(Self::Userscript),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Chromium => "chromium",
+            Self::Firefox => "firefox",
+            Self::Userscript => "userscript",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionClientInfo {
+    pub kind: ExtensionClientKind,
+    pub version: Option<String>,
+    pub handler: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PingPayload {
+    pub nonce: String,
+    pub client: ExtensionClientInfo,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandoffPayload {
     pub dlurl: SecretUrl,
@@ -97,6 +144,7 @@ pub struct HandoffPayload {
     pub item_id: Option<String>,
     pub variation_id: Option<String>,
     pub downloadable_id: Option<String>,
+    pub client: Option<ExtensionClientInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -464,11 +512,167 @@ fn format_handoff_label(prefix: &str, payload: &HandoffPayload) -> String {
     }
 }
 
+fn sanitize_client_version(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 32 {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    for part in parts {
+        if !is_ascii_digits(part) || part.parse::<u16>().is_err() {
+            return None;
+        }
+    }
+    Some(trimmed.to_string())
+}
+
+fn sanitize_client_handler(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 32 {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'.' | b'_' | b'-'))
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+pub fn is_valid_ping_nonce(raw: &str) -> bool {
+    (16..=64).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub fn generate_ping_nonce() -> String {
+    let mut hasher = Sha256::new();
+    for _ in 0..4 {
+        hasher.update(RandomState::new().build_hasher().finish().to_le_bytes());
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    hasher.update(nanos.to_le_bytes());
+    hasher.update(PING_NONCE_SEQ.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    let digest = hasher.finalize();
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(32);
+    for b in &digest[..16] {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
+pub fn is_tool_ping_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case(TOOL_SCHEME) || rest.is_empty() {
+        return false;
+    }
+    Url::parse(trimmed).ok().is_some_and(|url| {
+        url.host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("ping"))
+    })
+}
+
+pub fn parse_tool_ping(raw: &str) -> Result<PingPayload, DeeplinkError> {
+    if raw.is_empty() || raw.len() > MAX_PING_URL_LEN || has_control_or_whitespace(raw) {
+        return Err(DeeplinkError::InvalidUrl(
+            "ping 链接为空、超过 512 字符上限或包含非法字符",
+        ));
+    }
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        return Err(DeeplinkError::InvalidUrl(
+            "ping 链接必须使用 booth-vault-toolhub://ping?nonce=...&client=... 形式",
+        ));
+    };
+    if !scheme.eq_ignore_ascii_case(TOOL_SCHEME) || rest.is_empty() {
+        return Err(DeeplinkError::InvalidUrl("非 booth-vault-toolhub 协议"));
+    }
+    let url = Url::parse(raw).map_err(|_| DeeplinkError::InvalidUrl("ping 链接格式无效"))?;
+    if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+        return Err(DeeplinkError::InvalidUrl("ping 链接不允许认证信息或端口"));
+    }
+    if !url
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("ping"))
+    {
+        return Err(DeeplinkError::InvalidUrl("ping 链接主机必须为 ping"));
+    }
+    if !url.path().is_empty() && url.path() != "/" {
+        return Err(DeeplinkError::InvalidUrl("ping 链接不允许子路径"));
+    }
+
+    let mut nonce: Option<String> = None;
+    let mut kind: Option<ExtensionClientKind> = None;
+    let mut version: Option<String> = None;
+    let mut handler: Option<String> = None;
+
+    for (k, v) in url.query_pairs() {
+        match k.as_ref() {
+            "nonce" => {
+                if !is_valid_ping_nonce(&v) {
+                    return Err(DeeplinkError::InvalidUrl("ping nonce 格式无效"));
+                }
+                if nonce.is_some() {
+                    return Err(DeeplinkError::InvalidUrl("ping 链接重复包含 nonce 参数"));
+                }
+                nonce = Some(v.into_owned());
+            }
+            "client" => {
+                let Some(parsed_kind) = ExtensionClientKind::parse_client_kind(&v) else {
+                    return Err(DeeplinkError::InvalidUrl("ping client 类型无效"));
+                };
+                if kind.is_some() {
+                    return Err(DeeplinkError::InvalidUrl("ping 链接重复包含 client 参数"));
+                }
+                kind = Some(parsed_kind);
+            }
+            "ext_ver" => {
+                version = sanitize_client_version(&v);
+            }
+            "handler" => {
+                handler = sanitize_client_handler(&v);
+            }
+            _ => {}
+        }
+    }
+
+    let Some(nonce) = nonce else {
+        return Err(DeeplinkError::InvalidUrl("ping 链接缺少 nonce 参数"));
+    };
+    let Some(kind) = kind else {
+        return Err(DeeplinkError::InvalidUrl("ping 链接缺少 client 参数"));
+    };
+
+    Ok(PingPayload {
+        nonce,
+        client: ExtensionClientInfo {
+            kind,
+            version,
+            handler,
+        },
+    })
+}
+
 fn parse_handoff_query(url: &Url) -> Result<HandoffPayload, DeeplinkError> {
     let mut dlurl: Option<SecretUrl> = None;
     let mut downloadable_filename: Option<String> = None;
     let mut item_id: Option<String> = None;
     let mut variation_id: Option<String> = None;
+    let mut bvt_client: Option<ExtensionClientKind> = None;
+    let mut bvt_ver: Option<String> = None;
+    let mut bvt_handler: Option<String> = None;
 
     for (k, v) in url.query_pairs() {
         match k.as_ref() {
@@ -507,6 +711,15 @@ fn parse_handoff_query(url: &Url) -> Result<HandoffPayload, DeeplinkError> {
                     variation_id = Some(val.to_string());
                 }
             }
+            "bvt_client" => {
+                bvt_client = ExtensionClientKind::parse_client_kind(&v);
+            }
+            "bvt_ver" => {
+                bvt_ver = sanitize_client_version(&v);
+            }
+            "bvt_handler" => {
+                bvt_handler = sanitize_client_handler(&v);
+            }
             _ => {}
         }
     }
@@ -515,12 +728,18 @@ fn parse_handoff_query(url: &Url) -> Result<HandoffPayload, DeeplinkError> {
         return Err(DeeplinkError::InvalidUrl("handoff 缺少 dlurl 参数"));
     };
     let downloadable_id = extract_downloadable_id_from_dlurl(dlurl.expose());
+    let client = bvt_client.map(|kind| ExtensionClientInfo {
+        kind,
+        version: bvt_ver,
+        handler: bvt_handler,
+    });
     Ok(HandoffPayload {
         dlurl,
         downloadable_filename,
         item_id,
         variation_id,
         downloadable_id,
+        client,
     })
 }
 
@@ -1185,6 +1404,7 @@ fn resolve_from_exchange(link: &HttpsDeeplink, outcome: ExchangeOutcome) -> Hand
             item_id: None,
             variation_id: link.variation_id.clone(),
             downloadable_id: Some(link.downloadable_id.clone()),
+            client: None,
         },
     }
 }
@@ -1853,6 +2073,7 @@ mod tests {
                     item_id: Some("7437723".to_string()),
                     variation_id: Some("7654321".to_string()),
                     downloadable_id: Some("12345678".to_string()),
+                    client: None,
                 }))
             },
             |_, dest, can_retry| {
@@ -1928,6 +2149,7 @@ mod tests {
                     item_id: Some("7437723".to_string()),
                     variation_id: Some("7654321".to_string()),
                     downloadable_id: Some("12345678".to_string()),
+                    client: None,
                 }))
             },
             |_, _, _| panic!("已存在有效文件时应幂等跳过，不得重新下载"),
@@ -1980,6 +2202,7 @@ mod tests {
                     item_id: Some("7437723".to_string()),
                     variation_id: Some("7654321".to_string()),
                     downloadable_id: Some("12345678".to_string()),
+                    client: None,
                 }))
             },
             |_, dest, can_retry| {
@@ -2427,5 +2650,137 @@ mod tests {
         assert!(!dest.exists());
         assert!(!part_path(&dest).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generate_ping_nonce_is_lowercase_hex_and_unique() {
+        let a = generate_ping_nonce();
+        let b = generate_ping_nonce();
+        assert_eq!(a.len(), 32);
+        assert_eq!(b.len(), 32);
+        assert!(is_valid_ping_nonce(&a));
+        assert!(is_valid_ping_nonce(&b));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn parse_tool_ping_accepts_all_client_kinds_and_sanitizes_optionals() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        for (raw_kind, expected_kind, ver, handler) in [
+            ("chromium", ExtensionClientKind::Chromium, "0.1.0", "Edge"),
+            ("firefox", ExtensionClientKind::Firefox, "1.2.3", "Firefox"),
+            (
+                "userscript",
+                ExtensionClientKind::Userscript,
+                "1.5.0.0",
+                "Tampermonkey",
+            ),
+        ] {
+            let url = format!(
+                "booth-vault-toolhub://ping?nonce={nonce}&client={raw_kind}&ext_ver={ver}&handler={handler}"
+            );
+            assert!(is_tool_ping_url(&url));
+            let parsed = parse_tool_ping(&url).unwrap();
+            assert_eq!(parsed.nonce, nonce);
+            assert_eq!(parsed.client.kind, expected_kind);
+            assert_eq!(parsed.client.kind.as_str(), raw_kind);
+            assert_eq!(parsed.client.version.as_deref(), Some(ver));
+            assert_eq!(parsed.client.handler.as_deref(), Some(handler));
+        }
+
+        let upper = format!("BOOTH-VAULT-TOOLHUB://PING/?nonce={nonce}&client=CHROMIUM");
+        assert!(is_tool_ping_url(&upper));
+        let parsed_upper = parse_tool_ping(&upper).unwrap();
+        assert_eq!(parsed_upper.client.kind, ExtensionClientKind::Chromium);
+        assert_eq!(parsed_upper.client.version, None);
+        assert_eq!(parsed_upper.client.handler, None);
+
+        let bad_opt = format!(
+            "booth-vault-toolhub://ping?nonce={nonce}&client=userscript&ext_ver=1.0.0-beta&handler=Bad%3Cscript%3E"
+        );
+        let degraded = parse_tool_ping(&bad_opt).unwrap();
+        assert_eq!(degraded.client.kind, ExtensionClientKind::Userscript);
+        assert_eq!(degraded.client.version, None);
+        assert_eq!(degraded.client.handler, None);
+
+        let seg_overflow = format!(
+            "booth-vault-toolhub://ping?nonce={nonce}&client=chromium&ext_ver=1.70000.0&handler={}",
+            "x".repeat(33)
+        );
+        let degraded2 = parse_tool_ping(&seg_overflow).unwrap();
+        assert_eq!(degraded2.client.version, None);
+        assert_eq!(degraded2.client.handler, None);
+    }
+
+    #[test]
+    fn parse_tool_ping_rejects_malformed_inputs() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let oversized = format!(
+            "booth-vault-toolhub://ping?nonce={nonce}&client=chromium&pad={}",
+            "a".repeat(MAX_PING_URL_LEN)
+        );
+        assert!(!is_tool_ping_url("booth-vault-toolhub://handoff?dlurl=x"));
+        assert!(!is_tool_ping_url("https://booth.pm/ping"));
+
+        for bad in [
+            "".to_string(),
+            "booth-vault-toolhub://ping?nonce=short&client=chromium".to_string(),
+            "booth-vault-toolhub://ping?nonce=0123456789ABCDEF&client=chromium".to_string(),
+            format!("booth-vault-toolhub://ping?nonce={nonce}&client=safari"),
+            "booth-vault-toolhub://ping?client=chromium".to_string(),
+            format!("booth-vault-toolhub://ping?nonce={nonce}"),
+            format!("booth-vault-toolhub://pong?nonce={nonce}&client=chromium"),
+            format!("booth-vault-toolhub://ping/extra?nonce={nonce}&client=chromium"),
+            format!("booth-vault-toolhub://user@ping?nonce={nonce}&client=chromium"),
+            format!("booth-vault-toolhub://ping:8080?nonce={nonce}&client=chromium"),
+            format!("booth-vault-toolhub://ping?nonce={nonce}&client=chromium\n"),
+            format!("booth-vault-toolhub://ping?nonce={nonce}&client=chromium&nonce={nonce}"),
+            format!("booth-vault-toolhub://ping?nonce={nonce}&client=chromium&client=firefox"),
+            oversized,
+        ] {
+            assert!(parse_tool_ping(&bad).is_err(), "expected rejection: {bad}");
+        }
+    }
+
+    #[test]
+    fn handoff_extracts_client_identity_and_ignores_malformed_identity() {
+        let dl = "https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Fsample.zip%3FX-Amz-Date%3D20261225T120000Z%26X-Amz-Expires%3D180%26X-Amz-Signature%3DSECRETSIG";
+        let with_id = format!(
+            "booth-vault-toolhub://handoff?dlurl={dl}&item_id=7437723&bvt_client=chromium&bvt_ver=0.1.0&bvt_handler=Edge"
+        );
+        let DeeplinkTarget::Handoff(p1) = parse_tool_scheme(&with_id).unwrap().target else {
+            panic!("expected handoff");
+        };
+        assert_eq!(
+            p1.client,
+            Some(ExtensionClientInfo {
+                kind: ExtensionClientKind::Chromium,
+                version: Some("0.1.0".to_string()),
+                handler: Some("Edge".to_string()),
+            })
+        );
+
+        let bad_ver = format!(
+            "booth-vault-toolhub://handoff?dlurl={dl}&item_id=7437723&bvt_client=userscript&bvt_ver=bad&bvt_handler=Tamper%21"
+        );
+        let DeeplinkTarget::Handoff(p2) = parse_tool_scheme(&bad_ver).unwrap().target else {
+            panic!("expected handoff");
+        };
+        assert_eq!(
+            p2.client,
+            Some(ExtensionClientInfo {
+                kind: ExtensionClientKind::Userscript,
+                version: None,
+                handler: None,
+            })
+        );
+
+        let bad_client = format!(
+            "booth-vault-toolhub://handoff?dlurl={dl}&item_id=7437723&bvt_client=invalid&bvt_ver=1.0.0"
+        );
+        let DeeplinkTarget::Handoff(p3) = parse_tool_scheme(&bad_client).unwrap().target else {
+            panic!("expected handoff");
+        };
+        assert_eq!(p3.client, None);
     }
 }

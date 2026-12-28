@@ -14,6 +14,47 @@
 
   const OBSERVER_COALESCE_MS = 60;
   let scheduledTimer = null;
+  let pingHandled = false;
+
+  function resolveClientInfo() {
+    const extApi =
+      typeof browser !== 'undefined' && browser && browser.runtime
+        ? browser
+        : typeof chrome !== 'undefined' && chrome && chrome.runtime
+        ? chrome
+        : null;
+    let manifest = null;
+    try {
+      if (extApi && typeof extApi.runtime.getManifest === 'function') {
+        manifest = extApi.runtime.getManifest();
+      }
+    } catch (_) {
+      manifest = null;
+    }
+    const isFirefox = Boolean(
+      (manifest &&
+        manifest.browser_specific_settings &&
+        manifest.browser_specific_settings.gecko) ||
+        (typeof browser !== 'undefined' &&
+          browser &&
+          browser.runtime &&
+          typeof browser.runtime.getBrowserInfo === 'function')
+    );
+    const kind = isFirefox ? 'firefox' : 'chromium';
+    const version = manifest && typeof manifest.version === 'string' ? manifest.version : null;
+    const handler =
+      kind === 'firefox'
+        ? 'Firefox'
+        : typeof core.detectBrowserHandler === 'function'
+        ? core.detectBrowserHandler(
+            typeof navigator !== 'undefined' ? navigator.userAgent : '',
+            typeof navigator !== 'undefined' ? navigator.userAgentData : undefined
+          )
+        : null;
+    return { kind: kind, version: version, handler: handler };
+  }
+
+  const clientInfo = resolveClientInfo();
 
   function sendRuntimeMessage(payload) {
     const extApi =
@@ -92,7 +133,10 @@
       });
   }
 
-  const INJECT_OPTIONS = { exchangeAndLaunch: exchangeAndLaunch };
+  const INJECT_OPTIONS = {
+    exchangeAndLaunch: exchangeAndLaunch,
+    clientInfo: clientInfo,
+  };
 
   function isOwnNode(node) {
     return Boolean(
@@ -100,7 +144,8 @@
         node.nodeType === 1 &&
         typeof node.getAttribute === 'function' &&
         (node.getAttribute(core.ACTION_BAR_ATTR) === '1' ||
-          node.getAttribute(core.SPLIT_PILL_ATTR) === '1')
+          node.getAttribute(core.SPLIT_PILL_ATTR) === '1' ||
+          node.getAttribute(core.PING_BANNER_ATTR) === '1')
     );
   }
 
@@ -137,6 +182,10 @@
   }
 
   function init() {
+    if (!pingHandled && typeof core.handlePingPage === 'function') {
+      pingHandled = true;
+      core.handlePingPage(document, { clientInfo: clientInfo });
+    }
     core.scanAndInject(document, INJECT_OPTIONS);
 
     if (typeof MutationObserver !== 'function') {

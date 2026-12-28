@@ -21,16 +21,23 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use engine::config::{allow_official_protocol_takeover, load_config};
 use engine::deeplink::{
-    DeeplinkInput, DeeplinkKind, DeeplinkTarget, OFFICIAL_HANDOFF_SCHEME, TOOL_SCHEME,
-    parse_official_handoff, parse_tool_scheme,
+    DeeplinkInput, DeeplinkKind, DeeplinkTarget, ExtensionClientInfo, OFFICIAL_HANDOFF_SCHEME,
+    PingPayload, TOOL_SCHEME, generate_ping_nonce, is_tool_ping_url, parse_official_handoff,
+    parse_tool_ping, parse_tool_scheme,
 };
 
 pub const DEEPLINK_NOTICE_EVENT: &str = "deeplink://notice";
+pub const EXTENSION_PING_EVENT: &str = "extension://ping-ok";
 
 const DEDUP_WINDOW: Duration = Duration::from_secs(3);
 const TOKEN_TTL: Duration = Duration::from_secs(300);
 const MAX_PENDING_TOKENS: usize = 32;
 const MAX_PENDING_NOTICES: usize = 32;
+
+const PING_NONCE_TTL: Duration = Duration::from_secs(60);
+const PING_POST_HIT_GRACE: Duration = Duration::from_secs(3);
+const MAX_ACTIVE_PINGS: usize = 16;
+const MAX_CLIENTS_PER_PING: usize = 8;
 
 static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -46,6 +53,7 @@ pub struct DeeplinkSummary {
     pub filename: Option<String>,
     pub requires_cookie: bool,
     pub source: Option<String>,
+    pub client: Option<Box<ExtensionClientInfo>>,
 }
 
 impl DeeplinkSummary {
@@ -61,6 +69,7 @@ impl DeeplinkSummary {
                 filename: None,
                 requires_cookie: true,
                 source: Some("deeplink".to_string()),
+                client: None,
             },
             DeeplinkTarget::Handoff(payload) => Self {
                 token,
@@ -72,8 +81,124 @@ impl DeeplinkSummary {
                 filename: payload.downloadable_filename.clone(),
                 requires_cookie: false,
                 source,
+                client: payload.client.clone().map(Box::new),
             },
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionPingResult {
+    pub nonce: String,
+    pub client: ExtensionClientInfo,
+    pub elapsed_ms: u64,
+    pub received_at: u64,
+}
+
+struct PendingPingEntry {
+    issued_at: Instant,
+    first_hit_at: Option<Instant>,
+    seen_clients: Vec<ExtensionClientInfo>,
+}
+
+#[derive(Default)]
+struct PendingPingsInner {
+    entries: HashMap<String, PendingPingEntry>,
+    order: VecDeque<String>,
+}
+
+#[derive(Default)]
+pub struct PendingPings(Mutex<PendingPingsInner>);
+
+impl PendingPings {
+    fn lock(&self) -> MutexGuard<'_, PendingPingsInner> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn issue_nonce(&self) -> String {
+        self.issue_nonce_at(Instant::now())
+    }
+
+    pub fn issue_nonce_at(&self, now: Instant) -> String {
+        let mut inner = self.lock();
+        prune_pings(&mut inner, now);
+        while inner.entries.len() >= MAX_ACTIVE_PINGS {
+            if let Some(oldest) = inner.order.pop_front() {
+                inner.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        let mut nonce = generate_ping_nonce();
+        while inner.entries.contains_key(&nonce) {
+            nonce = generate_ping_nonce();
+        }
+        inner.entries.insert(
+            nonce.clone(),
+            PendingPingEntry {
+                issued_at: now,
+                first_hit_at: None,
+                seen_clients: Vec::new(),
+            },
+        );
+        inner.order.push_back(nonce.clone());
+        nonce
+    }
+
+    pub fn verify_ping(&self, payload: PingPayload) -> Option<ExtensionPingResult> {
+        self.verify_ping_at(payload, Instant::now())
+    }
+
+    pub fn verify_ping_at(
+        &self,
+        payload: PingPayload,
+        now: Instant,
+    ) -> Option<ExtensionPingResult> {
+        let mut inner = self.lock();
+        prune_pings(&mut inner, now);
+        let entry = inner.entries.get_mut(&payload.nonce)?;
+        if entry.seen_clients.contains(&payload.client) {
+            return None;
+        }
+        if entry.seen_clients.len() >= MAX_CLIENTS_PER_PING {
+            return None;
+        }
+        if entry.first_hit_at.is_none() {
+            entry.first_hit_at = Some(now);
+        }
+        entry.seen_clients.push(payload.client.clone());
+        let elapsed_ms = now.saturating_duration_since(entry.issued_at).as_millis() as u64;
+        let received_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        Some(ExtensionPingResult {
+            nonce: payload.nonce,
+            client: payload.client,
+            elapsed_ms,
+            received_at,
+        })
+    }
+}
+
+fn prune_pings(inner: &mut PendingPingsInner, now: Instant) {
+    let expired: Vec<String> = inner
+        .entries
+        .iter()
+        .filter(|(_, entry)| {
+            now.saturating_duration_since(entry.issued_at) >= PING_NONCE_TTL
+                || entry
+                    .first_hit_at
+                    .is_some_and(|t| now.saturating_duration_since(t) >= PING_POST_HIT_GRACE)
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+    if !expired.is_empty() {
+        for key in &expired {
+            inner.entries.remove(key);
+        }
+        inner.order.retain(|k| inner.entries.contains_key(k));
     }
 }
 
@@ -423,9 +548,20 @@ pub fn handle_incoming_urls<R: Runtime, S: AsRef<str>, I: IntoIterator<Item = S>
 ) {
     let allow_official = allow_official_protocol_takeover(&load_config());
     let pending = app.state::<PendingDeeplinks>();
+    let pending_pings = app.state::<PendingPings>();
     let mut should_focus = false;
     for raw in urls {
-        match pending.ingest(raw.as_ref(), allow_official) {
+        let raw_str = raw.as_ref();
+        if is_tool_ping_url(raw_str) {
+            if let Ok(payload) = parse_tool_ping(raw_str)
+                && let Some(result) = pending_pings.verify_ping(payload)
+            {
+                should_focus = true;
+                let _ = app.emit(EXTENSION_PING_EVENT, &result);
+            }
+            continue;
+        }
+        match pending.ingest(raw_str, allow_official) {
             IngestOutcome::Ignored | IngestOutcome::Duplicate => {}
             IngestOutcome::Queued => {
                 should_focus = true;
@@ -744,5 +880,128 @@ mod tests {
         assert_eq!(summary.downloadable_id.as_deref(), Some("12345678"));
         assert_eq!(summary.variation_id.as_deref(), Some("9988"));
         assert_eq!(summary.filename.as_deref(), Some("avatar_v1.zip"));
+    }
+
+    #[test]
+    fn pending_pings_round_trip_grace_window_dedup_and_expiry() {
+        let pings = PendingPings::default();
+        let t0 = Instant::now();
+        let nonce = pings.issue_nonce_at(t0);
+
+        let chromium = ExtensionClientInfo {
+            kind: engine::deeplink::ExtensionClientKind::Chromium,
+            version: Some("0.1.0".to_string()),
+            handler: Some("Edge".to_string()),
+        };
+        let userscript = ExtensionClientInfo {
+            kind: engine::deeplink::ExtensionClientKind::Userscript,
+            version: Some("1.5.0".to_string()),
+            handler: Some("Tampermonkey".to_string()),
+        };
+
+        let first = pings
+            .verify_ping_at(
+                PingPayload {
+                    nonce: nonce.clone(),
+                    client: chromium.clone(),
+                },
+                t0 + Duration::from_millis(250),
+            )
+            .expect("first valid ping should succeed");
+        assert_eq!(first.nonce, nonce);
+        assert_eq!(first.client, chromium);
+        assert_eq!(first.elapsed_ms, 250);
+
+        assert!(
+            pings
+                .verify_ping_at(
+                    PingPayload {
+                        nonce: nonce.clone(),
+                        client: chromium.clone(),
+                    },
+                    t0 + Duration::from_millis(500),
+                )
+                .is_none(),
+            "duplicate client for same nonce must be ignored"
+        );
+
+        let second = pings
+            .verify_ping_at(
+                PingPayload {
+                    nonce: nonce.clone(),
+                    client: userscript.clone(),
+                },
+                t0 + Duration::from_millis(800),
+            )
+            .expect("second distinct client within grace window should succeed");
+        assert_eq!(second.client, userscript);
+        assert_eq!(second.elapsed_ms, 800);
+
+        let firefox = ExtensionClientInfo {
+            kind: engine::deeplink::ExtensionClientKind::Firefox,
+            version: Some("0.1.0".to_string()),
+            handler: Some("Firefox".to_string()),
+        };
+        assert!(
+            pings
+                .verify_ping_at(
+                    PingPayload {
+                        nonce: nonce.clone(),
+                        client: firefox,
+                    },
+                    t0 + Duration::from_millis(250) + PING_POST_HIT_GRACE,
+                )
+                .is_none(),
+            "client after grace window must be rejected"
+        );
+
+        let expired_nonce = pings.issue_nonce_at(t0);
+        assert!(
+            pings
+                .verify_ping_at(
+                    PingPayload {
+                        nonce: expired_nonce,
+                        client: chromium.clone(),
+                    },
+                    t0 + PING_NONCE_TTL,
+                )
+                .is_none()
+        );
+        assert!(
+            pings
+                .verify_ping_at(
+                    PingPayload {
+                        nonce: "deadbeefdeadbeefdeadbeefdeadbeef".to_string(),
+                        client: chromium,
+                    },
+                    t0,
+                )
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn deeplink_summary_preserves_client_identity_for_handoff() {
+        let dl = "https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Favatar_v1.zip%3FX-Amz-Date%3D20261225T120000Z%26X-Amz-Expires%3D180%26X-Amz-Signature%3DSENSITIVE_SIG_VALUE";
+        let raw = format!(
+            "booth-vault-toolhub://handoff?dlurl={dl}&item_id=7437723&bvt_client=chromium&bvt_ver=0.1.0&bvt_handler=Edge"
+        );
+        let store = PendingDeeplinks::default();
+        let t0 = Instant::now();
+        let _ = store.take_pending_notices_at(t0);
+
+        let IngestOutcome::Emit(DeeplinkNotice::Pending { summary }) =
+            store.ingest_at(&raw, false, t0)
+        else {
+            panic!("expected pending notice");
+        };
+        assert_eq!(
+            summary.client.as_deref(),
+            Some(&ExtensionClientInfo {
+                kind: engine::deeplink::ExtensionClientKind::Chromium,
+                version: Some("0.1.0".to_string()),
+                handler: Some("Edge".to_string()),
+            })
+        );
     }
 }

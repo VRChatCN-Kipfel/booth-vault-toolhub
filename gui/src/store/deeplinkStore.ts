@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { usePreferences } from './preferences';
+import { usePreferences, type ExtensionClientInfo } from './preferences';
 
 export type DeeplinkKind = 'https_deeplink' | 'official_handoff' | 'tool_scheme';
 
@@ -13,6 +13,7 @@ export interface DeeplinkSummary {
   filename?: string | null;
   requiresCookie: boolean;
   source?: 'handoff' | 'deeplink' | null;
+  client?: ExtensionClientInfo | null;
 }
 
 export type DeeplinkNotice =
@@ -33,8 +34,14 @@ export const useDeeplinkStore = create<DeeplinkState>((set) => ({
   queue: [],
   enqueue: (items) => {
     if (items.length === 0) return;
-    if (items.some(isExtensionHandoff)) {
-      usePreferences.getState().recordHandoff();
+    const firstHandoff = items.find(
+      (item): item is { type: 'pending'; summary: DeeplinkSummary } => isExtensionHandoff(item),
+    );
+    if (firstHandoff) {
+      usePreferences.getState().recordExtensionContact({
+        client: firstHandoff.summary.client ?? null,
+        via: 'handoff',
+      });
     }
     set((s) => ({ queue: [...s.queue, ...items] }));
   },

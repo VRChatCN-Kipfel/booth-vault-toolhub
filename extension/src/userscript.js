@@ -141,6 +141,7 @@
 
   const core = root && root.__BVT_CORE__;
   const cssText = root && typeof root.__BVT_CSS__ === 'string' ? root.__BVT_CSS__ : '';
+  const injectedClient = root && root.__BVT_CLIENT__ ? root.__BVT_CLIENT__ : null;
   if (!core || typeof document === 'undefined') {
     return;
   }
@@ -148,6 +149,7 @@
   try {
     delete root.__BVT_CORE__;
     delete root.__BVT_CSS__;
+    delete root.__BVT_CLIENT__;
   } catch (_) {
     // Cleanup is best-effort.
   }
@@ -185,11 +187,51 @@
     return null;
   }
 
+  function resolveUserscriptClientInfo() {
+    let handler = null;
+    let gmVersion = null;
+    try {
+      if (typeof GM_info !== 'undefined' && GM_info) {
+        if (typeof GM_info.scriptHandler === 'string') {
+          handler = GM_info.scriptHandler;
+        }
+        if (GM_info.script && typeof GM_info.script.version === 'string') {
+          gmVersion = GM_info.script.version;
+        }
+      }
+    } catch (_) {
+      // Defensive read: no extra @grant needed.
+    }
+    if (!handler || !gmVersion) {
+      try {
+        if (typeof GM !== 'undefined' && GM && GM.info) {
+          if (!handler && typeof GM.info.scriptHandler === 'string') {
+            handler = GM.info.scriptHandler;
+          }
+          if (!gmVersion && GM.info.script && typeof GM.info.script.version === 'string') {
+            gmVersion = GM.info.script.version;
+          }
+        }
+      } catch (_) {
+        // Defensive read: no extra @grant needed.
+      }
+    }
+    return {
+      kind: 'userscript',
+      version: (injectedClient && injectedClient.version) || gmVersion || null,
+      handler: handler,
+    };
+  }
+
+  const clientInfo = resolveUserscriptClientInfo();
+
   const INJECT_OPTIONS = {
     exchangeAndLaunch: createGmExchange(core, resolveGmRequest()),
+    clientInfo: clientInfo,
   };
 
   let scheduledTimer = null;
+  let pingHandled = false;
 
   function isOwnNode(node) {
     return Boolean(
@@ -198,6 +240,7 @@
         typeof node.getAttribute === 'function' &&
         (node.getAttribute(core.ACTION_BAR_ATTR) === '1' ||
           node.getAttribute(core.SPLIT_PILL_ATTR) === '1' ||
+          node.getAttribute(core.PING_BANNER_ATTR) === '1' ||
           node.getAttribute(STYLE_ATTR) === '1')
     );
   }
@@ -236,6 +279,10 @@
 
   function init() {
     injectStyle(cssText);
+    if (!pingHandled && typeof core.handlePingPage === 'function') {
+      pingHandled = true;
+      core.handlePingPage(document, { clientInfo: clientInfo });
+    }
     core.scanAndInject(document, INJECT_OPTIONS);
 
     if (typeof MutationObserver !== 'function') {
