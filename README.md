@@ -30,8 +30,11 @@ BOOTH 素材统一管理工具 —— VRChat / XR 创作者的 BOOTH 资产全�
 - **整理**：本地压缩包文件名含 7 位 ID → 按 ID 取元数据归档（无登录）
 - **按名搜索**：文件名无 ID 时，清洗生成搜索候选 → 评分选优 → 归档（UnityPackage 资源名二次验真）
 - **巡检**：文件夹图标三件套（cover.jpg + .folder_icon.ico + desktop.ini）完整性扫描 + 自动修复 + 版本巡检 + 错位纠正
+- **本地索引与结构化检索（BVT 2.0）**：侧车元数据索引 `vault.redb` 与 HTTP 缓存 `http-cache.redb` 由常驻 `booth vault-daemon` 独占（用户配置目录，绝不写入 BOOTH 库目录）；支持 `name:/shop:/cat:/sub:/tag:/desc:/age:/id:/ext:/status:` 布尔查询与多维排序（`booth query` / MCP `query` / 画廊顶栏）
+- **资产预览灯箱**：按 `Space` 或双击卡片浏览 `.unitypackage` / `.zip` 可折叠目录树与预览图（懒解压并缓存至用户配置目录）
 - **自更新检查**：GitHub `releases.atom` feed 取最新版本（成熟库 feed-rs 解析，无 API 配额限流；HTML 重定向/API 作兜底 + 403/429 退避 + 代理直连重试 + 显式超时），CLI/MCP/GUI（设置页「软件更新」入口）三端一致
-- **三主题六配色 GUI**：朱印（印泥/宣纸）/ 鎏金（金缮/漆）/ 古纹（青铜/青瓷）× 亮 / 暗，形制与色板分开，SVG 母题纹样与素材图。macOS 面板通透走系统 `NSGlassEffectView`（旧系统回落 `NSVisualEffectView`），其它平台 CSS `backdrop-filter`
+- **四主题八配色 GUI**：素墨/霜白（默认）/ 朱印（印泥/宣纸）/ 鎏金（金缮/漆）/ 古纹（青铜/青瓷）× 亮 / 暗，形制与色板分开，SVG 母题纹样与素材图。macOS 面板通透走系统 `NSGlassEffectView`（旧系统回落 `NSVisualEffectView`）并显式关闭 CSS `backdrop-filter`，其它平台 CSS `backdrop-filter` 渐进增强
+- **扩展引导与可选桌面增强**：打包内嵌 `extension/` 资源（CRX/XPI/解压目录/油猴脚本），设置页提供本地回环引导页与实时连通性检测；内置两阶段新手引导（`driver.js`）。系统托盘、关闭到托盘与本地剪贴板链接识别默认全关（opt-in，零落盘零联网，不静默下载）
 
 ## 架构
 
@@ -127,9 +130,22 @@ booth organize <本地包...> [--id ID] [--out DIR]           # 按 ID 整理归
 booth search   <本地文件...> [--id ID] [--base-dir DIR]    # 按名搜索整理
 booth audit    [--base DIR] [--dry-run]                    # 图标三件套巡检
 booth version-audit [--base DIR] [--fix]                   # 版本巡检；--fix 补免费文件
-booth library  [--base DIR]                                # 列出库存
+booth library  [--base DIR] [--refresh]                    # 列出库存（经 vault-daemon）
+booth query    "<表达式>" [--base DIR] [--sort 方式] [--limit N]  # 本地库结构化检索
+booth vault    <status|migrate|compact|check|export>       # vault.redb 运维与备份
+booth vault    daemon <status|stop>                        # 查看或停止常驻 vault-daemon
+booth preview  <本地包...> [--limit N]                      # 预览 zip/unitypackage 条目
+booth cookie-check [--cookie ...]                          # 检测 Cookie 可用性
+booth cache    <stats|clear>                               # HTTP 缓存统计/清空（经 daemon）
+booth watch    <add|remove|list|check> [ID...] [--limit N] # 关注清单（collections.json）
+booth own      <add|remove|list|check> [ID...] [--limit N] # 已购清单（collections.json）
+booth inspect  <ID> [--term 词]... [--excerpt-chars N]     # 商品资料可核验视图
 booth update-check [--proxy]                               # 工具自更新检查
 ```
+
+共 **19 个可见子命令**（含 `booth mcp`），另含 1 个隐藏内部入口 `vault-daemon`（客户端自动按需拉起）。
+
+> **数据与备份提醒**：`vault-daemon` 常驻运行期间独占打开 `{config_dir}/booth-vault-toolhub/` 下的 `vault.redb` 与 `http-cache.redb`（不影响 BOOTH 库只读属性）。请勿直接拷贝或用同步盘同步运行中的 `.redb` 文件；备份用户覆写与合集请使用 `booth vault export --out backup.json`，或先执行 `booth vault daemon stop`。
 
 - 全局 `--json`：结构化输出（MCP 依赖）
 - 退出码：`0` 成功 / `1` 有失败项 / `2` 致命错误
@@ -148,7 +164,7 @@ npm run tauri build      # 打包
 ### MCP
 
 ```bash
-booth mcp                # stdio server，暴露 download/organize/search/intake/mismatch/audit/version_audit/library…
+booth mcp                # stdio server，暴露 14 个工具（含 download/organize/search/intake/mismatch/audit/version_audit/library/query/collections/preview/update_check/cookie_check/inspect）
 ```
 
 `booth-mcp` 是兼容转发壳，等价于 `booth mcp`；客户端配置示例见 `skills/booth/mcp.example.json`。

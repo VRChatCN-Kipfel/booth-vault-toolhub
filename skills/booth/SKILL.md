@@ -25,8 +25,8 @@ BOOTH（日本数字创作集市，VRChat 素材主产地）素材的**下载 / 
 
 | 入口 | 说明 | 适用 |
 |------|------|------|
-| **`booth` CLI** | 编译后的二进制，十七子命令（含 `booth mcp`） | 终端/agent 首选 |
-| **`booth mcp`** | MCP stdio server，暴露十三工具（无 shell） | opencode / Claude Code 等 MCP 客户端 |
+| **`booth` CLI** | 编译后的二进制，**19 个可见子命令**（含 `booth mcp`，另含 1 个隐藏内部入口 `vault-daemon`） | 终端/agent 首选 |
+| **`booth mcp`** | MCP stdio server，暴露 **14 个工具**（无 shell） | opencode / Claude Code 等 MCP 客户端 |
 | **booth-mcp** | 兼容转发壳：转发到同目录（或 PATH 中）的 `booth mcp` | 老 `.mcp.json` 免迁移 |
 | 原 `python scripts/booth.py` | 旧版 Python（仅参考，已废弃） | 不推荐 |
 
@@ -94,23 +94,38 @@ booth organize <本地包...> [--id ID] [--out DIR]           # 按 ID 整理归
 booth search   <本地文件...> [--id ID] [--base-dir DIR]    # 按名搜索整理
 booth audit    [--base DIR] [--dry-run]                    # 图标三件套巡检
 booth version-audit [--base DIR] [--fix]                   # 版本巡检；--fix 补免费文件
-booth library  [--base DIR] [--refresh]                    # 列出库存（走持久化索引）
+booth library  [--base DIR] [--refresh]                    # 列出库存（经 vault-daemon）
+booth query    "<表达式>" [--base DIR] [--sort 方式] [--limit N]  # 本地库结构化检索（经 vault-daemon）
+booth vault    status                                      # 查看 vault.redb 统计信息
+booth vault    migrate [--base DIR] [--limit N] [--force]  # 离线增量迁入 vault.redb
+booth vault    compact                                     # 压缩 vault.redb 回收空间
+booth vault    check                                       # 校验 vault.redb 底层完整性
+booth vault    export [--out FILE]                         # 导出用户覆写与合集备份 JSON
+booth vault    daemon <status|stop>                        # 查看或停止常驻 vault-daemon
 booth preview  <本地包...> [--limit N]                      # 列出包内条目（名称/大小）
 booth cookie-check [--cookie ...] [--json]                 # 检测 Cookie 是否可用（探针，不触发下载）
-booth cache stats|clear                                    # HTTP 内容缓存：条目数 / 清空
-booth watch    <add|remove|list|check> [ID...] [--limit N]  # 关注清单：等降价/补货
-booth own      <add|remove|list|check> [ID...] [--limit N]  # 已购清单：等作者更新
+booth cache stats|clear                                    # HTTP 内容缓存：条目数 / 清空（经 daemon）
+booth watch    <add|remove|list|check> [ID...] [--limit N]  # 关注清单：等降价/补货（collections.json）
+booth own      <add|remove|list|check> [ID...] [--limit N]  # 已购清单：等作者更新（collections.json）
 booth inspect  <ID> [--term 词]... [--excerpt-chars N]     # 商品资料可核验视图（指纹 + 连续原文摘录）
 booth update-check [--proxy]                               # 工具自更新检查
 ```
 
 全局 `--json` 输出结构化结果，退出码语义：`0` 成功 / `1` 有失败项 / `2` 致命错误。
 
+## `vault-daemon` 与数据安全规则（必读）
+
+- **自动拉起、单写者常驻**：调用 `library` / `query` / `vault` / `cache` 时，`booth` 会自动探测并按需拉起隐藏入口 `booth vault-daemon`，独占用户配置目录中的 `vault.redb`、`http-cache.redb` 与 `library-index.json`（退出 CLI / GUI 不会停止 daemon）。
+- **严禁手动杀进程或直改 `.redb`**：**不要**用 `taskkill` / `kill -9` 手动结束 `vault-daemon`，也**不要**直接打开、修改、删除或拷贝运行中的 `vault.redb` / `http-cache.redb`。查看或停止请用 `booth vault daemon status` / `booth vault daemon stop`。
+- **备份与校验工作流**：导出覆写与合集备份走 `booth vault export --out backup.json`（或先 `daemon stop` 再冷备文件）；怀疑库损坏先跑 `booth vault check`。
+- **结构化检索工作流**：查本地库存优先用 `booth query "<表达式>"`（或 MCP `query` 工具），支持 `name:` / `shop:` / `cat:` / `sub:` / `tag:` / `desc:` / `age:` / `id:` / `ext:` / `status:`、`OR`、`-排除`、引号短语与括号。语法错误会直接报错，不会静默降级为纯文本子串。
+- **数据边界**：`watch` / `own` 存在独立的 `collections.json` 中，与 `vault.redb` 里的藏品合集不是一回事，互不覆盖。
+
 ## MCP 接入（可选）
 
-以 stdio server 运行 `booth mcp`（兼容入口 `booth-mcp` 会转发到它），同十三工具
-（download / organize / search / intake / mismatch / audit / version_audit / library /
-preview / update_check / cookie_check / collections / inspect），详见下表。
+以 stdio server 运行 `booth mcp`（兼容入口 `booth-mcp` 会转发到它），共 **14 个工具**
+（`download` / `organize` / `search` / `intake` / `mismatch` / `audit` / `version_audit` /
+`library` / `query` / `preview` / `update_check` / `cookie_check` / `collections` / `inspect`）。
 
 **契约以代码为准**：`search` 的输出信封是 `engine::search::SearchOutput`（10 个字段：
 `command` `mode` `query` `url` `total` `shown` `page` `has_next` `sort_note` `items`），
@@ -212,6 +227,10 @@ booth --json download --items 7437723                                           
 │   └─► booth organize              （按 ID 取元数据整理）
 ├─ 是本地压缩包，无 ID，是 BOOTH 商品名（如 SimpleJoinAlert_v100.zip）
 │   └─► booth search                （按名字搜索 + UnityPackage 资源名验真）
+├─ 主上想在本地已入库藏品里按店铺/标签/分类/扩展名/状态检索
+│   └─► booth query "<表达式>"      （或 MCP `query`；经 vault-daemon，语法错误直接报错）
+├─ 主上想查看/迁移/校验/压缩/备份本地元数据索引或管理后台守护进程
+│   └─► booth vault <status|migrate|compact|check|export|daemon status|stop>
 ├─ 主上怀疑库里有商品放错类目
 │   └─► booth mismatch              （联网比对官方分类；--fix 强制重归档并留档旧内容）
 ├─ 主上想让整个库图标整齐 / 图标异常
@@ -228,7 +247,7 @@ booth --json download --items 7437723                                           
 
 ## 关键共享知识
 
-- **BOOTH 搜索端点**：`https://booth.pm/ja/items?q=词`（`?q=`，非 `?keyword=`）
+- **BOOTH 搜索端点**：`https://booth.pm/ja/search/<词>?page=N`（路径形式才能真实翻页；`?q=` 会丢弃 `page`）
 - **公开元数据 API**：`https://booth.pm/ja/items/id.json`（免登录）
 - **封面图 CDN**：`booth.pximg.net`（公开可达）
 - **分类汉化**：engine `CATEGORY_MAP`（3Dテクスチャ→3D贴图 等）；未知类目保留日文原名不臆造
