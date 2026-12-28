@@ -6,7 +6,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import styled from 'styled-components';
 import { open } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
 import {
   AccentButton, Badge, SecondaryButton, Input, PanelLabel, SegSlider, PageShell,
   Section, Row, Checkbox, ToggleSwitch, CheckLabel, Muted,
@@ -25,12 +24,9 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { confirmation, error, information } from '../components/Dialog';
 import { ExtensionInstallGuide } from '../components/ExtensionGuide';
 import {
-  formatExtensionClient,
   usePreferences,
-  type ExtensionClientInfo,
   type OnboardingMode,
 } from '../store/preferences';
-import { useVaultStore } from '../store/vaultStore';
 
 /** Cookie 获取说明：多行、可读性优先；代码字样等宽突出。 */
 const CookieHelp = styled.div`
@@ -207,33 +203,6 @@ type ProtocolStatus = {
   registryChanged?: boolean | null;
 };
 
-type StartExtensionPingResponse = {
-  nonce: string;
-  url: string;
-  expiresInMs: number;
-};
-
-type ExtensionPingResult = {
-  nonce: string;
-  client: ExtensionClientInfo;
-  elapsedMs: number;
-  receivedAt: number;
-};
-
-type PingState = 'idle' | 'waiting' | 'ok' | 'timeout' | 'error';
-
-const ClientPill = styled.span`
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--bvt-surface2);
-  border: 1px solid var(--bvt-border);
-  color: var(--bvt-text);
-  font-size: var(--bvt-fz-xs);
-  font-weight: 600;
-`;
-
 type VaultDaemonStatus = {
   running?: boolean;
   pid?: number;
@@ -375,7 +344,6 @@ export function SettingsPage() {
   const collapseMode = usePreferences((s) => s.collapseMode);
   const lastHandoffAt = usePreferences((s) => s.lastHandoffAt);
   const extensionConnection = usePreferences((s) => s.extensionConnection);
-  const recordExtensionContact = usePreferences((s) => s.recordExtensionContact);
   const setDoubleClick = usePreferences((s) => s.setDoubleClick);
   const setCollapseMode = usePreferences((s) => s.setCollapseMode);
   const rerun = usePreferences((s) => s.rerunOnboarding);
@@ -383,10 +351,6 @@ export function SettingsPage() {
   const [ckBusy, setCkBusy] = useState(false);
   const [proto, setProto] = useState<ProtocolStatus | null>(null);
   const [protoBusy, setProtoBusy] = useState(false);
-  const [pingState, setPingState] = useState<PingState>('idle');
-  const [pingError, setPingError] = useState<string | null>(null);
-  const activePingNonceRef = useRef<string | null>(null);
-  const pingTimeoutRef = useRef<number | null>(null);
   const [diskFreeBytes, setDiskFreeBytes] = useState<number | null>(null);
   const [daemon, setDaemon] = useState<VaultDaemonStatus | null>(null);
   const [daemonState, setDaemonState] = useState<'loading' | 'ready' | 'stopped' | 'unavailable'>('loading');
@@ -463,77 +427,6 @@ export function SettingsPage() {
         // 非 Tauri 环境跳过
       });
   }, []);
-
-  const clearPingTimer = useCallback(() => {
-    if (pingTimeoutRef.current !== null) {
-      window.clearTimeout(pingTimeoutRef.current);
-      pingTimeoutRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | null = null;
-    const setup = async () => {
-      try {
-        const fn = await listen<ExtensionPingResult>('extension://ping-ok', (evt) => {
-          if (cancelled || !evt.payload) return;
-          const payload = evt.payload;
-          recordExtensionContact({
-            client: payload.client,
-            via: 'ping',
-            elapsedMs: payload.elapsedMs,
-            nonce: payload.nonce,
-            at: payload.receivedAt,
-          });
-          if (activePingNonceRef.current === payload.nonce) {
-            clearPingTimer();
-            setPingState('ok');
-            setPingError(null);
-          }
-        });
-        if (cancelled) {
-          fn();
-          return;
-        }
-        unlisten = fn;
-      } catch {
-        // 非 Tauri 环境跳过
-      }
-    };
-    void setup();
-    return () => {
-      cancelled = true;
-      clearPingTimer();
-      if (unlisten) unlisten();
-    };
-  }, [clearPingTimer, recordExtensionContact]);
-
-  async function startExtensionPing() {
-    clearPingTimer();
-    setPingError(null);
-    setPingState('waiting');
-    try {
-      const itemId = useVaultStore.getState().items[0]?.meta.item_id ?? null;
-      const res = await invoke<StartExtensionPingResponse>('start_extension_ping', { itemId });
-      activePingNonceRef.current = res.nonce;
-      pingTimeoutRef.current = window.setTimeout(() => {
-        pingTimeoutRef.current = null;
-        setPingState((cur) => (cur === 'waiting' ? 'timeout' : cur));
-      }, 15_000);
-    } catch (e) {
-      activePingNonceRef.current = null;
-      setPingState('error');
-      setPingError(String(e));
-    }
-  }
-
-  function cancelExtensionPing() {
-    clearPingTimer();
-    activePingNonceRef.current = null;
-    setPingState('idle');
-    setPingError(null);
-  }
 
   useEffect(() => {
     if (!effectiveRoot) {
@@ -805,8 +698,6 @@ export function SettingsPage() {
 
       <Section data-tour="extension-deeplink">
         <PanelLabel>浏览器扩展与深链</PanelLabel>
-        <ExtensionInstallGuide />
-        <PanelLabel>协议关联与连通性</PanelLabel>
         {proto ? (
           <>
             <Muted>{proto.platformNote}</Muted>
@@ -850,84 +741,7 @@ export function SettingsPage() {
         ) : (
           <Muted>正在读取协议关联状态…</Muted>
         )}
-        <Row style={{ marginTop: 'var(--bvt-s2)', flexWrap: 'wrap', gap: 'var(--bvt-s2)' }}>
-          <SecondaryButton
-            type="button"
-            disabled={pingState === 'waiting'}
-            onClick={() => void startExtensionPing()}
-          >
-            {pingState === 'waiting' ? '等待浏览器回传…' : '检测扩展连通'}
-          </SecondaryButton>
-          {pingState === 'waiting' && (
-            <SecondaryButton type="button" onClick={cancelExtensionPing}>
-              取消等待
-            </SecondaryButton>
-          )}
-          {(() => {
-            const connectedAt = extensionConnection?.at ?? lastHandoffAt;
-            if (pingState === 'waiting') {
-              return (
-                <>
-                  <Badge kind="run">等待回传</Badge>
-                  <Muted>已打开 BOOTH 商品页，等待浏览器扩展或油猴脚本自动回传…</Muted>
-                </>
-              );
-            }
-            if (connectedAt) {
-              const clients = extensionConnection?.clients ?? [];
-              const viaLabel =
-                extensionConnection?.via === 'ping' ? '主动握手' : '商品页回传';
-              const elapsed = extensionConnection?.elapsedMs;
-              return (
-                <>
-                  <Badge kind="ok">扩展已连通</Badge>
-                  {clients.length > 0 ? (
-                    clients.map((c, idx) => (
-                      <ClientPill key={`${c.kind}:${c.handler ?? ''}:${c.version ?? ''}:${idx}`}>
-                        {formatExtensionClient(c)}
-                      </ClientPill>
-                    ))
-                  ) : (
-                    <Muted>已连通（旧版扩展未上报身份）</Muted>
-                  )}
-                  <Muted style={{ fontVariantNumeric: 'tabular-nums' }}>
-                    {viaLabel}
-                    {typeof elapsed === 'number' ? ` · ${elapsed}ms` : ''}
-                    {` · ${new Date(connectedAt).toLocaleString()}`}
-                  </Muted>
-                </>
-              );
-            }
-            return (
-              <>
-                <Badge kind="wait">等待扩展回传</Badge>
-                <Muted>
-                  可点击「检测扩展连通」发起零副作用握手，或在 BOOTH 商品页点一次扩展主按钮。
-                </Muted>
-              </>
-            );
-          })()}
-        </Row>
-        {pingState === 'timeout' && (
-          <Notice>
-            15 秒内未收到浏览器回传。请逐项检查：
-            ① 已安装并启用扩展或油猴脚本；
-            ② 允许在 <code>booth.pm</code> 运行；
-            ③ 若浏览器弹出外部协议确认框，请选择允许（或点击页面顶部悬浮提示中的按钮手动唤起）；
-            ④ 便携版请先在上方点击「注册便携版自建协议（HKCU）」。
-          </Notice>
-        )}
-        {pingState === 'error' && pingError && (
-          <CkResult $ok={false}>检测失败：{pingError}</CkResult>
-        )}
-        {extensionConnection && extensionConnection.clients.length > 1 && (
-          <Notice>
-            检测到同时启用了多个扩展或油猴脚本（
-            {extensionConnection.clients.map(formatExtensionClient).join(' / ')}
-            ），建议仅保留一个以免重复注入或多次唤起。
-          </Notice>
-        )}
-        <Muted>普通链接、需 Cookie 的降级深链和官方协议不会被误判为扩展连通。</Muted>
+        <ExtensionInstallGuide />
       </Section>
 
       <Section data-tour="optional-preferences">
@@ -958,7 +772,7 @@ export function SettingsPage() {
               checked={collapseMode === 'rail'}
               onChange={() => setCollapseMode('rail')}
             />
-            <span><strong>窄屏保留 56px 图标栏</strong>收起文字，保留主要入口。</span>
+            <span><strong>窄屏保留图标栏</strong>收起文字，保留主要入口。</span>
           </Choice>
           <Choice>
             <input

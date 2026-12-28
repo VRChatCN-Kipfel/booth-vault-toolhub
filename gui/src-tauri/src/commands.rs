@@ -1962,6 +1962,32 @@ pub fn set_portable_protocol_registration(
     crate::protocol_reg::set_portable_protocol_registration(register)
 }
 
+#[tauri::command]
+pub fn get_extension_policy_status() -> crate::extension_policy::ExtensionPolicyStatus {
+    crate::extension_policy::get_policy_status()
+}
+
+#[tauri::command]
+pub fn write_extension_allowlist(
+    browser: String,
+    extension_id: String,
+) -> Result<crate::extension_policy::AllowlistWriteResult, String> {
+    let target = crate::extension_policy::BrowserTarget::parse(&browser)?;
+    crate::extension_policy::write_extension_allowlist(target, &extension_id)
+}
+
+#[tauri::command]
+pub fn remove_extension_allowlist(browser: String) -> Result<bool, String> {
+    let target = crate::extension_policy::BrowserTarget::parse(&browser)?;
+    crate::extension_policy::remove_extension_allowlist(target)
+}
+
+#[tauri::command]
+pub fn open_browser_extensions_page(browser: String) -> Result<bool, String> {
+    let target = crate::extension_policy::BrowserTarget::parse(&browser)?;
+    crate::extension_policy::open_browser_extensions_page(target)
+}
+
 fn nearest_existing_dir(path: &std::path::Path) -> Option<std::path::PathBuf> {
     let mut cur = path;
     loop {

@@ -24,6 +24,9 @@ interface PhaseStepDef {
   title: string;
   description: string;
   side: Side;
+  align?: 'start' | 'center' | 'end';
+  popoverClass?: string;
+  scrollBlock?: ScrollLogicalPosition;
   skipScroll?: boolean;
   allowedSelector?: string;
   beforeEnter?: () => number;
@@ -36,17 +39,23 @@ const SETUP_STEPS: readonly PhaseStepDef[] = [
     title: '先选好你的资产老家（重要）',
     description:
       'VRChat 素材动辄占用数十 GB，若保留默认的 Documents\\BOOTH Vault 容易占满系统 C 盘，建议选择大容量非系统盘或已有老库。指向已有老库只会建立索引，绝不会移动或覆盖你的原有文件。修改后会自动保存。',
-    side: 'bottom',
+    side: 'left',
+    align: 'start',
+    popoverClass: 'bvt-onboarding-popover bvt-onboarding-popover--left',
+    scrollBlock: 'start',
     allowedSelector:
       '[data-tour="archive-root"], [data-tour="archive-root"] input, [data-tour="archive-root"] button',
   },
   {
     page: 'settings',
     element: '[data-tour="extension-deeplink"]',
-    title: '启用浏览器扩展并检测连通（推荐）',
+    title: '启用浏览器扩展（强烈推荐 · 免 Cookie 一键入库）',
     description:
-      '从下方四种方式中选择一种离线安装浏览器扩展或油猴脚本，然后点击「检测扩展连通」。收到回传后即可免 Cookie 下载常规单文件免费商品。',
-    side: 'top',
+      '这是最省心的核心入口：装好后，逛 BOOTH 商品页时点击按钮即可借浏览器登录态直接下载并自动分类归档，全程无需手动提取或维护易过期的 Cookie。在右侧任选一种方式安装即可；若暂不安装，下一步可改填 Cookie 替代。',
+    side: 'left',
+    align: 'start',
+    popoverClass: 'bvt-onboarding-popover bvt-onboarding-popover--left',
+    scrollBlock: 'start',
     allowedSelector:
       '[data-tour="extension-deeplink"], [data-tour="extension-deeplink"] button, [data-tour="extension-deeplink"] input, [data-tour="extension-deeplink"] a',
   },
@@ -56,7 +65,10 @@ const SETUP_STEPS: readonly PhaseStepDef[] = [
     title: 'Cookie（备选）、代理与交互偏好',
     description:
       '可在此配置网络代理、双击与窄屏侧栏偏好，以及备选的 BOOTH Cookie。所有设置均可随时在设置页调整。',
-    side: 'top',
+    side: 'left',
+    align: 'start',
+    popoverClass: 'bvt-onboarding-popover bvt-onboarding-popover--left',
+    scrollBlock: 'start',
     allowedSelector:
       '[data-tour="optional-preferences"], [data-tour="optional-preferences"] input, [data-tour="optional-preferences"] textarea, [data-tour="optional-preferences"] button, [data-tour="optional-preferences"] select',
   },
@@ -94,7 +106,9 @@ const FEATURE_STEPS: readonly PhaseStepDef[] = [
     title: '画廊浏览与 Space 资产灯箱',
     description:
       '单击选中卡片，双击打开或预览（可在设置中切换）。按 Space 预览压缩包文件树与贴图缩放；当前若为空库，先入库几件藏品即可体验。',
-    side: 'bottom',
+    side: 'left',
+    align: 'start',
+    popoverClass: 'bvt-onboarding-popover bvt-onboarding-popover--left',
     skipScroll: true,
   },
   {
@@ -115,7 +129,9 @@ const FEATURE_STEPS: readonly PhaseStepDef[] = [
     title: '批量整理与目录巡检',
     description:
       '画廊支持多选、拖拽卡片到左侧分类并附带 4 秒撤销。在「目录巡检」可一键修复封面/图标三件套、纠正错位并检测远程版本更新。',
-    side: 'bottom',
+    side: 'left',
+    align: 'start',
+    popoverClass: 'bvt-onboarding-popover bvt-onboarding-popover--left',
     skipScroll: true,
   },
 ];
@@ -129,8 +145,8 @@ const DriverStyle = createGlobalStyle`
     border: 1px solid var(--bvt-border);
     border-radius: var(--bvt-radius-overlay);
     box-shadow: var(--bvt-shadow-2);
-    width: min(400px, calc(100vw - 24px));
-    max-width: min(400px, calc(100vw - 24px));
+    width: min(360px, calc(100vw - 24px));
+    max-width: min(360px, calc(100vw - 24px));
     padding: var(--bvt-s5);
     font-family: inherit;
   }
@@ -305,6 +321,11 @@ const DriverStyle = createGlobalStyle`
     box-shadow: inset 0 0 18px 0 color-mix(in srgb, var(--bvt-accent) 28%, transparent);
   }
 
+  .driver-active [data-bvt-modal='true'],
+  .driver-active [data-bvt-modal='true'] * {
+    pointer-events: auto !important;
+  }
+
   .bvt-onboarding-popover .driver-popover-arrow-side-left,
   .bvt-onboarding-popover .driver-popover-arrow-side-right,
   .bvt-onboarding-popover .driver-popover-arrow-side-top,
@@ -342,6 +363,66 @@ const DriverStyle = createGlobalStyle`
     .bvt-onboarding-popover .driver-popover-progress-text {
       width: 100%;
       margin-bottom: var(--bvt-s1);
+    }
+  }
+
+  .bvt-onboarding-popover--left.driver-popover {
+    width: 208px;
+    min-width: 200px;
+    max-width: 208px;
+    padding: var(--bvt-s4);
+  }
+
+  .bvt-onboarding-popover--left .driver-popover-title {
+    font-size: var(--bvt-fz-md);
+  }
+
+  .bvt-onboarding-popover--left .driver-popover-description {
+    font-size: var(--bvt-fz-sm);
+    line-height: 1.65;
+  }
+
+  .bvt-onboarding-popover--left .driver-popover-footer {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--bvt-s2);
+  }
+
+  .bvt-onboarding-popover--left .driver-popover-progress-text {
+    margin-right: 0;
+  }
+
+  .bvt-onboarding-popover--left .driver-popover-navigation-btns {
+    display: flex;
+    flex-direction: column-reverse;
+    gap: var(--bvt-s2);
+  }
+
+  .bvt-onboarding-popover--left .driver-popover-navigation-btns button + button {
+    margin-inline-start: 0;
+  }
+
+  .bvt-onboarding-popover--left .driver-popover-footer-btn {
+    width: 100%;
+    text-align: center;
+    white-space: normal;
+  }
+
+  .bvt-onboarding-popover--left .bvt-onboarding-extras {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--bvt-s2);
+  }
+
+  .bvt-onboarding-popover--left .bvt-onboarding-secondary {
+    width: 100%;
+    text-align: center;
+  }
+
+  @media (max-width: 860px) {
+    .bvt-onboarding-popover--left.driver-popover {
+      width: min(340px, calc(100vw - 24px));
+      max-width: min(340px, calc(100vw - 24px));
     }
   }
 `;
@@ -422,7 +503,7 @@ async function navigateAndScroll(
         if (!step.skipScroll) {
           element.scrollIntoView({
             behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-            block: 'center',
+            block: step.scrollBlock ?? 'center',
             inline: 'nearest',
           });
           window.setTimeout(resolve, prefersReducedMotion() ? 0 : 220);
@@ -461,6 +542,8 @@ function buildSteps(defs: readonly PhaseStepDef[]): DriveStep[] {
       title: def.title,
       description: def.description,
       side: def.side,
+      ...(def.align ? { align: def.align } : {}),
+      popoverClass: def.popoverClass ?? 'bvt-onboarding-popover',
     },
     ...(def.allowedSelector
       ? {
@@ -600,7 +683,7 @@ export function Onboarding({ ready }: { ready: boolean }) {
         }`;
         statusEl.textContent = ext.connected
           ? ext.summary
-          : '尚未检测到扩展回传，可点击页面内「检测扩展连通」进行测试。';
+          : '尚未检测到扩展回传。';
         extrasEl.hidden = true;
         extrasEl.replaceChildren();
         activePopover.nextButton.textContent = ext.connected
