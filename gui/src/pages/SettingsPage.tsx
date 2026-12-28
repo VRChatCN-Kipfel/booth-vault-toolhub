@@ -2,7 +2,7 @@
  * 设置页：主题四选 + 明暗 + 归档根目录 + 代理 + Cookie + 守护进程 + 保存。
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import styled from 'styled-components';
 import { open } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
@@ -22,6 +22,9 @@ import { APP_ICON_NAMES, APP_ICON_ORDER, APP_ICON_SRC, FONTS, motifSidebarSrc, T
 import { formatBytes } from '../lib/format';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { confirmation, error, information } from '../components/Dialog';
+import { ExtensionInstallGuide } from '../components/ExtensionGuide';
+import { usePreferences } from '../store/preferences';
+import { useUiStore } from '../store/uiStore';
 
 /** Cookie 获取说明：多行、可读性优先；代码字样等宽突出。 */
 const CookieHelp = styled.div`
@@ -257,6 +260,63 @@ const DaemonMeta = styled.div`
   color: var(--bvt-text2);
 `;
 
+const PathValue = styled.code`
+  display: block;
+  padding: var(--bvt-s2) var(--bvt-s3);
+  color: var(--bvt-text);
+  background: var(--bvt-surface2);
+  border: 1px solid var(--bvt-border2);
+  border-radius: var(--bvt-radius);
+  font-family: var(--bvt-mono);
+  font-size: var(--bvt-fz-sm);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  user-select: text;
+`;
+
+const Notice = styled.div`
+  color: var(--bvt-text2);
+  background: var(--bvt-warn-l);
+  border-left: 3px solid var(--bvt-warn);
+  border-radius: var(--bvt-radius-sm);
+  padding: var(--bvt-s2) var(--bvt-s3);
+  font-size: var(--bvt-fz-sm);
+  line-height: 1.7;
+`;
+
+const ChoiceGrid = styled.div`
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--bvt-s3);
+
+  @media (max-width: 700px) {
+    grid-template-columns: 1fr;
+  }
+`;
+
+const Choice = styled.label`
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--bvt-s2);
+  color: var(--bvt-text2);
+  font-size: var(--bvt-fz-sm);
+  line-height: 1.7;
+  cursor: pointer;
+
+  input {
+    margin-top: 3px;
+    accent-color: var(--bvt-accent);
+    flex: none;
+  }
+
+  strong {
+    display: block;
+    color: var(--bvt-text);
+    font-weight: 600;
+  }
+`;
+
 export function SettingsPage() {
   const { theme, mode, systemTheme, appIcon, setTheme, setMode, setAppIcon } = useThemeStore();
   const {
@@ -268,6 +328,12 @@ export function SettingsPage() {
     descMaxWords, setDescMaxWords,
   } = useAppConfigStore();
   const { checking, info, check } = useUpdateStore();
+  const doubleClick = usePreferences((s) => s.doubleClick);
+  const collapseMode = usePreferences((s) => s.collapseMode);
+  const lastHandoffAt = usePreferences((s) => s.lastHandoffAt);
+  const setDoubleClick = usePreferences((s) => s.setDoubleClick);
+  const setCollapseMode = usePreferences((s) => s.setCollapseMode);
+  const rerun = usePreferences((s) => s.rerunOnboarding);
   const [ck, setCk] = useState<CookieCheck | null>(null);
   const [ckBusy, setCkBusy] = useState(false);
   const [proto, setProto] = useState<ProtocolStatus | null>(null);
@@ -276,8 +342,70 @@ export function SettingsPage() {
   const [daemon, setDaemon] = useState<VaultDaemonStatus | null>(null);
   const [daemonState, setDaemonState] = useState<'loading' | 'ready' | 'stopped' | 'unavailable'>('loading');
   const [daemonBusy, setDaemonBusy] = useState(false);
-
   const effectiveRoot = boothRoot.trim() || defaultBoothRoot;
+  const configKey = JSON.stringify({
+    boothRoot,
+    proxy,
+    proxyUrl,
+    cookie,
+    keepFailedDownloads,
+    descWordBonus,
+    descMaxWords,
+  });
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const mountedRef = useRef(false);
+  const lastConfigKeyRef = useRef(configKey);
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const pendingAutoSaveRef = useRef(false);
+  const savingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (autoSaveTimerRef.current !== null) window.clearTimeout(autoSaveTimerRef.current);
+      if (pendingAutoSaveRef.current || savingRef.current) void useAppConfigStore.getState().save().catch(() => undefined);
+    };
+  }, []);
+
+  const persistConfig = useCallback(async (notify: boolean) => {
+    savingRef.current = true;
+    pendingAutoSaveRef.current = false;
+    setSaveState('saving');
+    try {
+      await save();
+      if (!mountedRef.current) return;
+      setSaveState('saved');
+      if (notify) await information('已保存', '设置已写入本地配置。');
+    } catch (e) {
+      if (!mountedRef.current) return;
+      setSaveState('error');
+      if (notify) await error('保存失败', String(e));
+    } finally {
+      savingRef.current = false;
+    }
+  }, [save]);
+
+  useEffect(() => {
+    if (lastConfigKeyRef.current === configKey) return;
+    lastConfigKeyRef.current = configKey;
+    pendingAutoSaveRef.current = true;
+    if (autoSaveTimerRef.current !== null) window.clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      void persistConfig(false);
+    }, 450);
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
+  }, [configKey, persistConfig]);
+
+  useEffect(() => () => {
+    if (pendingAutoSaveRef.current || savingRef.current) void useAppConfigStore.getState().save().catch(() => undefined);
+  }, [configKey]);
 
   useEffect(() => {
     void invoke<ProtocolStatus>('get_protocol_status')
@@ -397,8 +525,25 @@ export function SettingsPage() {
   const pal = THEMES[theme][resolved];
 
   async function pickRoot() {
-    const dir = await open({ directory: true, title: '选择 BOOTH 归档根目录' });
-    if (dir) setBoothRoot(String(dir));
+    try {
+      const dir = await open({
+        directory: true,
+        title: '选择 BOOTH 归档根目录',
+        defaultPath: effectiveRoot || undefined,
+      });
+      if (dir) setBoothRoot(String(dir));
+    } catch (e) {
+      await error('无法选择目录', String(e));
+    }
+  }
+
+  async function rerunOnboarding() {
+    try {
+      rerun();
+      useUiStore.getState().goTo('gallery');
+    } catch (e) {
+      await error('无法重新运行引导', String(e));
+    }
   }
 
   // 检测当前输入框的值（未保存也能测）；为空则让后端读已保存的配置。
@@ -428,7 +573,15 @@ export function SettingsPage() {
 
   return (
     <PageShell>
-      <PageTitle title="设置" desc="主题先定调，路径和代理再填。" />
+      <PageTitle
+        title="设置"
+        desc="目录、连接和交互修改后自动保存。"
+        actions={
+          <SecondaryButton type="button" onClick={() => void rerunOnboarding()}>
+            重新运行配置引导
+          </SecondaryButton>
+        }
+      />
 
       <Section>
         <PanelLabel>主题</PanelLabel>
@@ -505,28 +658,74 @@ export function SettingsPage() {
         <SpeedSlider />
       </Section>
 
-      <Section>
-        <PanelLabel>归档根目录</PanelLabel>
+      <Section data-tour="archive-root">
+        <PanelLabel>归档目录</PanelLabel>
+        <Notice>
+          请确认素材实际保存位置。VRChat 素材可能占用大量空间，建议选择已有老库或大容量非系统盘；保留默认目录也可以。
+        </Notice>
         <Row>
           <Input
             value={boothRoot}
             onChange={(e) => setBoothRoot(e.target.value)}
+            aria-label="归档目录"
             style={{ flex: 1, minWidth: 200 }}
             placeholder={defaultBoothRoot || 'BOOTH 归档根目录'}
           />
           <SecondaryButton onClick={() => void pickRoot()}>浏览</SecondaryButton>
         </Row>
-        {!boothRoot && defaultBoothRoot && (
-          <Muted>留空时自动使用默认目录：{defaultBoothRoot}</Muted>
-        )}
-        {diskFreeBytes !== null && (
-          <Muted style={{ fontVariantNumeric: 'tabular-nums' }}>
-            当前存储目录所在磁盘剩余空间：{formatBytes(diskFreeBytes)}
-          </Muted>
-        )}
+        <div>
+          <Muted>当前生效目录{boothRoot ? '' : '（默认）'}</Muted>
+          <PathValue>{effectiveRoot || '尚未读取到归档目录'}</PathValue>
+        </div>
+        <Muted style={{ fontVariantNumeric: 'tabular-nums' }}>
+          当前存储目录所在磁盘剩余空间：
+          {diskFreeBytes !== null ? formatBytes(diskFreeBytes) : '暂不可用，请确认目录或磁盘可访问'}
+        </Muted>
       </Section>
 
-      <Section>
+      <Section data-tour="optional-preferences">
+        <PanelLabel>Cookie、代理与交互偏好（可选）</PanelLabel>
+        <Notice>
+          扩展成功回传时，单文件免费下载免填应用 Cookie；整店爬取、油猴降级和版本或元数据补齐仍可能需要 Cookie。
+        </Notice>
+        <ChoiceGrid>
+          <Choice>
+            <input
+              type="radio"
+              name="doubleClick"
+              checked={doubleClick === 'preview'}
+              onChange={() => setDoubleClick('preview')}
+            />
+            <span><strong>双击打开预览灯箱</strong>Enter 始终打开所在文件夹。</span>
+          </Choice>
+          <Choice>
+            <input
+              type="radio"
+              name="doubleClick"
+              checked={doubleClick === 'folder'}
+              onChange={() => setDoubleClick('folder')}
+            />
+            <span><strong>双击打开所在文件夹</strong>空格始终打开预览灯箱。</span>
+          </Choice>
+          <Choice>
+            <input
+              type="radio"
+              name="collapseMode"
+              checked={collapseMode === 'rail'}
+              onChange={() => setCollapseMode('rail')}
+            />
+            <span><strong>窄屏保留 56px 图标栏</strong>收起文字，保留主要入口。</span>
+          </Choice>
+          <Choice>
+            <input
+              type="radio"
+              name="collapseMode"
+              checked={collapseMode === 'hidden'}
+              onChange={() => setCollapseMode('hidden')}
+            />
+            <span><strong>窄屏完全收起侧栏</strong>把空间优先留给封面画廊。</span>
+          </Choice>
+        </ChoiceGrid>
         <PanelLabel extra={
           <CheckLabel>
             <Checkbox checked={proxy} onChange={(e) => setProxy(e.target.checked)} />
@@ -535,33 +734,23 @@ export function SettingsPage() {
         }>
           网络代理
         </PanelLabel>
-        <Muted>访问 BOOTH 多数情况需要代理。留空则按系统代理走。</Muted>
+        <Muted>留空则按系统代理走。修改后会自动保存，Cookie 检测也使用当前输入。</Muted>
         <Input
           value={proxyUrl}
           onChange={(e) => setProxyUrl(e.target.value)}
           disabled={!proxy}
           placeholder="http://127.0.0.1:7890"
+          aria-label="代理地址"
         />
-      </Section>
-
-      <Section>
         <PanelLabel>Booth Cookie</PanelLabel>
         <CookieHelp>
-          免费文件下载也需要登录 Cookie，只存本地。
+          没有使用扩展回传时，免费文件下载也需要登录 Cookie，只存本地。可跳过此步。
           <br />
-          <b>获取方式</b>：在 BOOTH 任意页面按 <b>F12</b> → 顶部选 <b>Application</b> →
-          左侧 <b>Storage → Cookies → https://booth.pm</b> → 在表格里<b>全选复制</b>，
-          整块粘到这里即可（不用刷新页面，也不用挑请求）。
+          <b>获取方式</b>：在 BOOTH 任意页面按 <b>F12</b> → <b>Application</b> →
+          <b> Storage → Cookies → https://booth.pm</b>，全选复制表格并粘贴到这里。
+          也支持 Network 请求中的 <code>Cookie</code> 行或 <b>Copy as cURL</b> 整段。
           <br />
-          也支持这两种：<b>Network</b> → 刷新 → 点任一 <code>.json</code> →
-          <b> Headers → Request Headers → Cookie</b> 那一行的值；或右键请求 →
-          <b> Copy as cURL</b> 整段粘贴。
-          <br />
-          以上格式会自动识别，统计类内容自动剔除，不必手动挑。
-          登录态依赖的是 <code>_plaza_session_nktz7u</code> 这一条——
-          粘贴内容里若没有它，「检测」会直接告诉您。
-          <br />
-          Cookie 会过期，下载报错时先点一下「检测」。
+          登录态依赖 <code>_plaza_session_nktz7u</code>。Cookie 会过期，下载报错时可重新检测。
         </CookieHelp>
         <Input
           type="password"
@@ -570,7 +759,8 @@ export function SettingsPage() {
             setCookie(e.target.value);
             setCk(null);
           }}
-          placeholder="从浏览器复制 BOOTH 登录 Cookie"
+          placeholder="可选：从浏览器复制 BOOTH 登录 Cookie"
+          aria-label="BOOTH Cookie"
         />
         <Row style={{ marginTop: 'var(--bvt-s2)' }}>
           <SecondaryButton onClick={() => void doCheckCookie()} disabled={ckBusy}>
@@ -585,49 +775,10 @@ export function SettingsPage() {
         </Row>
       </Section>
 
-      <Section>
-        <PanelLabel extra={
-          <CheckLabel>
-            <ToggleSwitch
-              checked={keepFailedDownloads}
-              onChange={(e) => setKeepFailedDownloads(e.target.checked)}
-            />
-            保留
-          </CheckLabel>
-        }>
-          失败临时文件
-        </PanelLabel>
-        <Muted>下载失败时保留 .part 供取证，只存本地。</Muted>
-      </Section>
-
-      <Section>
-        <PanelLabel>说明文加权</PanelLabel>
-        <Row>
-          <Input
-            type="number"
-            min={0}
-            value={descWordBonus}
-            onChange={(e) => setDescWordBonus(Number(e.target.value) || 0)}
-            style={{ maxWidth: 120 }}
-            placeholder="每命中词加分"
-          />
-          <Input
-            type="number"
-            min={0}
-            max={100}
-            value={descMaxWords}
-            onChange={(e) => setDescMaxWords(Number(e.target.value) || 0)}
-            style={{ maxWidth: 120 }}
-            placeholder="最多计词数"
-          />
-        </Row>
-        <Muted>
-          均为 0 = 不参与评分（默认）。开启后说明文中命中的检索词参与选优；加分 × 词数不得超过 100。
-        </Muted>
-      </Section>
-
-      <Section>
-        <PanelLabel>协议关联与深链</PanelLabel>
+      <Section data-tour="extension-deeplink">
+        <PanelLabel>浏览器扩展与深链</PanelLabel>
+        <ExtensionInstallGuide />
+        <PanelLabel>协议关联与连通性</PanelLabel>
         {proto ? (
           <>
             <Muted>{proto.platformNote}</Muted>
@@ -671,6 +822,58 @@ export function SettingsPage() {
         ) : (
           <Muted>正在读取协议关联状态…</Muted>
         )}
+        <Row>
+          <Badge kind={lastHandoffAt ? 'ok' : 'wait'}>
+            {lastHandoffAt ? '扩展已连通' : '等待扩展回传'}
+          </Badge>
+          <Muted>
+            {lastHandoffAt
+              ? `最近一次成功 handoff：${new Date(lastHandoffAt).toLocaleString()}`
+              : '安装后在 BOOTH 商品页点一次扩展主按钮；只有收到 handoff 才会判定连通。'}
+          </Muted>
+        </Row>
+        <Muted>普通链接、需 Cookie 的降级深链和官方协议不会被误判为扩展连通。</Muted>
+      </Section>
+
+      <Section>
+        <PanelLabel extra={
+          <CheckLabel>
+            <ToggleSwitch
+              checked={keepFailedDownloads}
+              onChange={(e) => setKeepFailedDownloads(e.target.checked)}
+            />
+            保留
+          </CheckLabel>
+        }>
+          失败临时文件
+        </PanelLabel>
+        <Muted>下载失败时保留 .part 供取证，只存本地。</Muted>
+      </Section>
+
+      <Section>
+        <PanelLabel>说明文加权</PanelLabel>
+        <Row>
+          <Input
+            type="number"
+            min={0}
+            value={descWordBonus}
+            onChange={(e) => setDescWordBonus(Number(e.target.value) || 0)}
+            style={{ maxWidth: 120 }}
+            placeholder="每命中词加分"
+          />
+          <Input
+            type="number"
+            min={0}
+            max={100}
+            value={descMaxWords}
+            onChange={(e) => setDescMaxWords(Number(e.target.value) || 0)}
+            style={{ maxWidth: 120 }}
+            placeholder="最多计词数"
+          />
+        </Row>
+        <Muted>
+          均为 0 = 不参与评分（默认）。开启后说明文中命中的检索词参与选优；加分 × 词数不得超过 100。
+        </Muted>
       </Section>
 
       <Section>
@@ -756,15 +959,18 @@ export function SettingsPage() {
       </Section>
 
       <Section>
+        <Muted>
+          {saveState === 'saving' && '正在自动保存…'}
+          {saveState === 'saved' && '更改已自动保存到本地配置。'}
+          {saveState === 'error' && '自动保存失败，请检查目录权限后使用下方按钮重试。'}
+          {saveState === 'idle' && '修改目录、代理或 Cookie 后会自动保存。'}
+        </Muted>
         <AccentButton
           style={{ alignSelf: 'flex-start' }}
-          onClick={() => {
-            void save()
-              .then(() => information('已保存', '设置已写入本地配置。'))
-              .catch((e) => error('保存失败', String(e)));
-          }}
+          disabled={saveState === 'saving'}
+          onClick={() => void persistConfig(true)}
         >
-          保存设置
+          {saveState === 'saving' ? '保存中…' : '立即保存设置'}
         </AccentButton>
       </Section>
 

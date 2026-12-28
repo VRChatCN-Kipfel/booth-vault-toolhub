@@ -4,14 +4,12 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import styled from 'styled-components';
-import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import {
   AccentButton, SecondaryButton, TextArea, ObsPanel, ProgressBar, Badge, PanelLabel, PageShell,
   Section, FlexSection, Row, ListRow, EmptyState, Muted, Counter,
 } from '../components/ui';
 import { QueueActions } from '../components/QueueActions';
-import { PageTitle } from '../components/PageTitle';
 import { useAppConfigStore } from '../store/appConfigStore';
 import { useUiStore } from '../store/uiStore';
 import { failedItems, useLatestTask } from '../store/taskStore';
@@ -69,30 +67,6 @@ export function SearchPage() {
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [starting, setStarting] = useState(false);
   const [status, setStatus] = useState('');
-
-  // 输入框支持文件/文件夹拖放：拖入即把本地绝对路径按行追加（对齐拖拽分类页既有模式）。
-  useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    const setup = async () => {
-      unlisten = await getCurrentWebview().onDragDropEvent((event) => {
-        const t = event.payload.type;
-        if (t !== 'drop') return;
-        const paths = event.payload.paths ?? [];
-        if (paths.length === 0) return;
-        setText((cur) => {
-          const lines = [
-            ...(cur ? cur.split(/\r?\n/) : []),
-            ...paths,
-          ].map((s) => s.trim()).filter(Boolean);
-          return [...new Set(lines)].join('\n');
-        });
-      });
-    };
-    void setup();
-    return () => {
-      if (unlisten) unlisten();
-    };
-  }, []);
 
   const previewTask = preview?.task;
   const archiveTask = archive?.task;
@@ -225,11 +199,6 @@ export function SearchPage() {
 
   return (
     <PageShell>
-      <PageTitle
-        title="实验检索"
-        desc={<>没有 ID 的文件，按名字去 BOOTH 上碰运气。歧义（同名不同价 / 分差&lt;30）必须人工选。</>}
-      />
-
       <Section>
         <PanelLabel>待检索</PanelLabel>
         <TextArea

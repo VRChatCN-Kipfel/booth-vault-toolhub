@@ -1,4 +1,5 @@
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
+import { useDroppable } from '@dnd-kit/core';
 import styled, { css } from 'styled-components';
 import {
   Bell,
@@ -19,6 +20,7 @@ import {
 import { APP_ICON_SRC, FONTS, motifSidebarSrc, THEME_NAMES, THEMES } from '../theme/themes';
 import { brandMark } from '../theme/chrome';
 import { ModeToggle } from './ModeToggle';
+import { usePreferences } from '../store/preferences';
 
 const RAIL = 860;
 const WIDE_W = 220;
@@ -26,8 +28,8 @@ const RAIL_W = 56;
 const NAV_H = 34;
 const RECENT_WINDOW_SECS = 30 * 24 * 3600;
 
-const Wrap = styled.aside<{ $collapsed: boolean }>`
-  width: ${({ $collapsed }) => ($collapsed ? `${RAIL_W}px` : `${WIDE_W}px`)};
+const Wrap = styled.aside<{ $collapsed: boolean; $hidden: boolean }>`
+  width: ${({ $collapsed, $hidden }) => ($hidden ? '0px' : $collapsed ? `${RAIL_W}px` : `${WIDE_W}px`)};
   flex: none;
   position: relative;
   display: flex;
@@ -308,6 +310,18 @@ const NavItem = styled.button<{ $active: boolean; $collapsed: boolean }>`
   }
 `;
 
+const CategoryDrop = styled.div<{ $over: boolean }>`
+  border-radius: var(--bvt-radius);
+  outline: ${({ $over }) => ($over ? '2px solid var(--bvt-accent)' : 'none')};
+  outline-offset: -2px;
+  background: ${({ $over }) => ($over ? 'var(--bvt-sel-bg)' : 'transparent')};
+`;
+
+function CategoryDropTarget({ category, children }: { category: string; children: ReactNode }) {
+  const { setNodeRef, isOver } = useDroppable({ id: `category:${category}`, data: { category } });
+  return <CategoryDrop ref={setNodeRef} data-drop-category={category} $over={isOver}>{children}</CategoryDrop>;
+}
+
 const CategoryItem = styled.button<{ $active: boolean }>`
   display: flex;
   align-items: center;
@@ -459,6 +473,9 @@ export function Sidebar({
   const setQuickFilter = useVaultStore((s) => s.setQuickFilter);
   const setSortOrder = useVaultStore((s) => s.setSortOrder);
   const toggleSidebar = useVaultStore((s) => s.toggleSidebar);
+  const collapseMode = usePreferences((s) => s.collapseMode);
+  const setCollapseMode = usePreferences((s) => s.setCollapseMode);
+  const hidden = collapseMode === 'hidden' && sidebarCollapsed;
 
   const resolved = resolveMode(mode, systemTheme);
   const pal = THEMES[theme][resolved];
@@ -505,7 +522,7 @@ export function Sidebar({
     (quickFilter === 'missing' || quickFilter === 'outdated');
 
   return (
-    <Wrap $collapsed={sidebarCollapsed}>
+    <Wrap $collapsed={sidebarCollapsed} $hidden={hidden} aria-hidden={hidden}>
       <Motif $src={motifImage ?? motifSidebarSrc(theme, resolved)} />
       <Inner>
         <BrandRow $collapsed={sidebarCollapsed}>
@@ -518,7 +535,10 @@ export function Sidebar({
           </BrandLeft>
           <CollapseBtn
             type="button"
-            onClick={toggleSidebar}
+            onClick={() => {
+              if (sidebarCollapsed && collapseMode === 'hidden') setCollapseMode('rail');
+              toggleSidebar();
+            }}
             title={sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
             aria-label={sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
           >
@@ -610,9 +630,8 @@ export function Sidebar({
             ) : (
               categories.map(([cat, count]) => {
                 const catActive = active === 'gallery' && categoryFilter === cat;
-                return (
+                return <CategoryDropTarget key={cat} category={cat}>
                   <CategoryItem
-                    key={cat}
                     type="button"
                     $active={catActive}
                     title={`${cat}（${count}）`}
@@ -630,7 +649,7 @@ export function Sidebar({
                     <span className="name">{cat}</span>
                     <span className="cnt">{count}</span>
                   </CategoryItem>
-                );
+                </CategoryDropTarget>;
               })
             )}
           </CategorySection>

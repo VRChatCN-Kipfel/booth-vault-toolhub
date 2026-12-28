@@ -2,15 +2,15 @@
  * 批量链接页：粘贴含 BOOTH 链接的文本 → 解析 ID → 下载归档。
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import styled from 'styled-components';
 import {
   AccentButton, SecondaryButton, TextArea, Input, ObsPanel, ProgressBar, Badge, PanelLabel,
   PageShell, Section, FlexSection, Row, ListRow, EmptyState, Counter, Checkbox, CheckLabel, Muted,
 } from '../components/ui';
 import { QueueActions } from '../components/QueueActions';
-import { PageTitle } from '../components/PageTitle';
 import { useAppConfigStore } from '../store/appConfigStore';
+import { useUiStore } from '../store/uiStore';
 import { failedItems, useLatestTask } from '../store/taskStore';
 import { cancelTask, retryFailed, runTask } from '../lib/task';
 import { badgeKind, badgeLabel } from '../lib/booth';
@@ -30,6 +30,22 @@ export function LinksPage() {
   const [limit, setLimit] = useState('');
   const [starting, setStarting] = useState(false);
   const [hint, setHint] = useState('');
+  const consumeDownloadInput = useUiStore((s) => s.consumeDownloadInput);
+  const pendingDownloadInput = useUiStore((s) => s.pendingDownloadInput);
+
+  useEffect(() => {
+    const pending = pendingDownloadInput;
+    if (!pending) return;
+    consumeDownloadInput();
+    setText((current) => {
+      if (!pending.text) return current;
+      const existing = new Set(current.split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
+      const additions = pending.text.split(/\r?\n/).filter((line) => !existing.has(line.trim()));
+      return [...(current.trim() ? [current.trimEnd()] : []), ...additions].join('\n');
+    });
+    if (pending.shop) setShop(pending.shop);
+    setHint(pending.text || pending.shop ? '已识别粘贴内容，请确认后开始归档' : '');
+  }, [pendingDownloadInput, consumeDownloadInput]);
 
   const running = starting || task?.status === 'running';
   const queue = task?.items ?? [];
@@ -56,7 +72,7 @@ export function LinksPage() {
           dryRun,
           cookie: cookie || null,
         },
-        { sourceTag: shop.trim() ? '店铺批量' : '批量链接' },
+        { sourceTag: '批量链接' },
       );
     } catch (e) {
       setHint(String(e));
@@ -67,16 +83,11 @@ export function LinksPage() {
 
   return (
     <PageShell>
-      <PageTitle
-        title="批量链接"
-        desc="把聊天记录或散链贴进来，按商品 ID 下载免费文件。也可填店铺 URL 整店拉取。"
-      />
-
       <Section>
         <PanelLabel>来源</PanelLabel>
         <TextArea
           rows={6}
-          placeholder={'粘贴含 BOOTH 商品链接的文本（如聊天记录）…\n支持全 locale 链接：https://booth.pm/ja/items/1234567\n也支持裸 ID：1234567'}
+          placeholder={'粘贴含 BOOTH 商品链接的文本（如聊天记录）…\n非输入状态下也可直接 Ctrl+V 识别并带回这里\n支持全 locale 链接：https://booth.pm/ja/items/1234567\n也支持裸 ID：1234567'}
           value={text}
           onChange={(e) => setText(e.target.value)}
         />

@@ -9,11 +9,10 @@ import { useSystemTheme } from './hooks/useSystemTheme';
 import {
   Link2,
   Download,
-  MousePointerSquareDashed,
-  Search,
   ClipboardCheck,
   Settings2,
 } from 'lucide-react';
+import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
 import { applyAppIcon } from './theme/appIcon';
 import { THEMES } from './theme/themes';
 import { GlobalStyle, paletteToVars } from './theme/global';
@@ -25,18 +24,24 @@ import { confirmation, DialogHost, isDialogOpen } from './components/Dialog';
 import { DeeplinkDialog } from './components/DeeplinkDialog';
 import { isDownloadKind, useTaskStore } from './store/taskStore';
 import { cancelTask } from './lib/task';
+import { coverUrl } from './lib/coverUrl';
+import { changeCategory } from './lib/overrides';
 import { VaultGalleryPage } from './pages/VaultGalleryPage';
-import { LinksPage } from './pages/LinksPage';
+import { IntakePage } from './pages/IntakePage';
 import { DownloadsPage } from './pages/DownloadsPage';
-import { DragDropPage } from './pages/DragDropPage';
-import { SearchPage } from './pages/SearchPage';
 import { AuditPage } from './pages/AuditPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { GlobalIntake } from './components/GlobalIntake';
+import { Onboarding } from './components/Onboarding';
+import { QuickLook } from './components/QuickLook';
+import { UndoToast } from './components/UndoToast';
+import { BatchActionBar } from './components/BatchActionBar';
+import { usePreferences } from './store/preferences';
+import { useQuickLookStore } from './store/quickLookStore';
+import { useDeeplinkStore } from './store/deeplinkStore';
 
 const TOOL_NAV_ITEMS: NavItemDef[] = [
-  { key: 'links', label: '批量链接', icon: Link2 },
-  { key: 'drag', label: '拖拽分类', icon: MousePointerSquareDashed },
-  { key: 'search', label: '实验检索', icon: Search },
+  { key: 'links', label: '整理入库', icon: Link2 },
   { key: 'downloads', label: '下载管理', icon: Download },
   { key: 'audit', label: '目录巡检', icon: ClipboardCheck },
   { key: 'settings', label: '设置', icon: Settings2 },
@@ -97,7 +102,18 @@ function App() {
   const {
     theme, mode, systemTheme, animSpeed, motifOpacity, appIcon, setSystemTheme, hydrate: hydrateTheme,
   } = useThemeStore();
-  const { hydrate: hydrateConfig, proxy } = useAppConfigStore();
+  const { hydrate: hydrateConfig, proxy, hydrated: configHydrated } = useAppConfigStore();
+  const preferencesHydrated = usePreferences((s) => s.hydrated);
+  const onboardingRun = usePreferences((s) => s.onboardingRun);
+  const quickLook = useQuickLookStore((s) => s.item);
+  const closeQuickLook = useQuickLookStore((s) => s.close);
+  const boothRoot = useAppConfigStore((s) => s.boothRoot.trim() || s.defaultBoothRoot);
+  const [dragItemId, setDragItemId] = useState<string | null>(null);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { keyboardCodes: { start: ['KeyD'], cancel: ['Escape'], end: ['Enter'] } }),
+  );
+  const dragItem = useVaultStore((s) => s.items.find((item) => item.meta.item_id === dragItemId));
   const checkUpdate = useUpdateStore((s) => s.check);
   const pendingPage = useUiStore((s) => s.pendingPage);
   const consumePage = useUiStore((s) => s.consumePage);
@@ -124,6 +140,7 @@ function App() {
   useEffect(() => {
     void hydrateTheme();
     void hydrateConfig();
+    void usePreferences.getState().hydrate();
   }, [hydrateTheme, hydrateConfig]);
 
   useEffect(() => {
@@ -149,8 +166,9 @@ function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       if (e.target instanceof Element && e.target.closest('[role=dialog]')) return;
+      if (document.querySelector('[data-bvt-modal="true"], .driver-active') || document.body.dataset.dragging || useDeeplinkStore.getState().queue.length > 0) return;
 
       const isCtrlK = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k';
       const isSlash =
@@ -171,6 +189,11 @@ function App() {
         return;
       }
       if (e.key !== 'Escape' || isDialogOpen()) return;
+      if (pageRef.current === 'gallery' && useVaultStore.getState().selectedIds.length > 1) {
+        e.preventDefault();
+        useVaultStore.getState().setSelection([], null);
+        return;
+      }
       const running = Object.entries(useTaskStore.getState().tasks).filter(([, t]) => t.status === 'running');
       if (running.length === 0) return;
       e.preventDefault();
@@ -222,26 +245,48 @@ function App() {
     setPage('settings');
   }, []);
 
+  const onDragStart = useCallback((event: DragStartEvent) => {
+    setDragItemId(String(event.active.id));
+    document.body.dataset.dragging = 'true';
+  }, []);
+  const clearDrag = useCallback(() => {
+    requestAnimationFrame(() => {
+      delete document.body.dataset.dragging;
+      setDragItemId(null);
+    });
+  }, []);
+  const onDragEnd = useCallback((event: DragEndEvent) => {
+    const category = event.over?.data.current?.category;
+    const item = event.active.data.current?.item;
+    if (typeof category === 'string' && item) {
+      const selected = useVaultStore.getState().selectedIds;
+      const items = selected.includes(item.meta.item_id)
+        ? useVaultStore.getState().items.filter((candidate) => selected.includes(candidate.meta.item_id))
+        : [item];
+      void changeCategory(items, category);
+    }
+    clearDrag();
+  }, [clearDrag]);
+
   return (
     <ThemeProvider theme={{ theme, mode: resolved }}>
       <GlobalStyle />
+      <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={clearDrag}>
       <div style={ROOT_STYLE}>
         <Titlebar onOpenTransfers={handleOpenTransfers} />
         <div style={BODY_STYLE}>
           <Sidebar items={navItems} active={page} onNavigate={setPage} />
           <ContentWrap>
             <Content>
-              <PageWrap key={page}>
+              <PageWrap key={page === 'links' || page === 'drag' || page === 'search' ? 'intake' : page}>
                 {page === 'gallery' && (
                   <VaultGalleryPage
                     onOpenIntake={handleOpenIntake}
                     onOpenSettings={handleOpenSettings}
                   />
                 )}
-                {page === 'links' && <LinksPage />}
+                {(page === 'links' || page === 'drag' || page === 'search') && <IntakePage tab={page} />}
                 {page === 'downloads' && <DownloadsPage />}
-                {page === 'drag' && <DragDropPage />}
-                {page === 'search' && <SearchPage />}
                 {page === 'audit' && <AuditPage />}
                 {page === 'settings' && <SettingsPage />}
               </PageWrap>
@@ -252,6 +297,17 @@ function App() {
       </div>
       <DialogHost />
       <DeeplinkDialog />
+      <GlobalIntake />
+      {quickLook && boothRoot && <QuickLook item={quickLook} base={boothRoot} onClose={closeQuickLook} />}
+      <BatchActionBar />
+      <UndoToast />
+      <Onboarding key={onboardingRun} ready={configHydrated && preferencesHydrated} />
+      <DragOverlay>
+        {dragItem && <div style={{ width: 128, height: 128, borderRadius: 8, overflow: 'hidden', border: '1px solid var(--bvt-accent)', background: 'var(--bvt-surface)', opacity: 0.92 }}>
+          {dragItem.meta.has_cover && <img src={coverUrl(dragItem.meta.item_id, dragItem.meta.modified_at)} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
+        </div>}
+      </DragOverlay>
+      </DndContext>
     </ThemeProvider>
   );
 }
