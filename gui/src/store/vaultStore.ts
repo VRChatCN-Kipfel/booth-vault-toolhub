@@ -290,8 +290,10 @@ interface VaultState {
   setCardWidth: (width: number) => void;
   setCategoryFilter: (category: string | null) => void;
   toggleHideAdult: () => void;
+  setHideAdult: (hideAdult: boolean) => void;
   setQuickFilter: (filter: QuickFilter) => void;
   selectItem: (id: string | null, multi?: boolean) => void;
+  setSelection: (ids: string[], activeId?: string | null) => void;
   openInspector: (tab?: InspectorTab) => void;
   toggleInspector: () => void;
   setInspectorOpen: (open: boolean) => void;
@@ -438,6 +440,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   setCardWidth: (width) => set({ cardWidth: clampCardWidth(width) }),
   setCategoryFilter: (categoryFilter) => set({ categoryFilter }),
   toggleHideAdult: () => set((s) => ({ hideAdult: !s.hideAdult })),
+  setHideAdult: (hideAdult) => set({ hideAdult }),
   setQuickFilter: (quickFilter) => set({ quickFilter }),
 
   selectItem: (id, multi = false) =>
@@ -459,6 +462,17 @@ export const useVaultStore = create<VaultState>((set, get) => ({
         activeId: id,
         selectedIds: [...s.selectedIds, id],
       };
+    }),
+
+  setSelection: (ids, activeId) =>
+    set((s) => {
+      const visible = new Set(s.items.map((item) => item.meta.item_id));
+      const selectedIds = [...new Set(ids)].filter((id) => visible.has(id));
+      const nextActive =
+        activeId && selectedIds.includes(activeId)
+          ? activeId
+          : (selectedIds[selectedIds.length - 1] ?? null);
+      return { selectedIds, activeId: nextActive };
     }),
 
   openInspector: (tab) =>

@@ -27,6 +27,24 @@ import {
   type SortOrder,
 } from '../store/vaultStore';
 import { isDownloadKind, useTaskStore } from '../store/taskStore';
+import { useEscapeLayer } from '../hooks/useEscapeLayer';
+import { usePreferences } from '../store/preferences';
+
+import {
+  completionCanPin,
+  displayFromSource,
+  hasFieldToken,
+  isImeEvent,
+  pinFieldAt,
+  projectText,
+  reconcilePins,
+  removeFieldToken,
+  replaceCompletion,
+  replaceVisibleText,
+  sourceFromDisplay,
+  toggleFieldToken,
+  type QueryChip,
+} from '../lib/queryChips';
 
 export interface GalleryTopbarProps {
   base?: string | null;
@@ -80,21 +98,6 @@ const popoverIn = keyframes`
   }
 `;
 
-function replaceTokenAtCursor(
-  input: string,
-  cursor: number,
-  insertText: string,
-): { next: string; nextCursor: number } {
-  const safeCursor = Math.max(0, Math.min(cursor, input.length));
-  let start = safeCursor;
-  while (start > 0 && !/\s|\(|\)/.test(input[start - 1])) start -= 1;
-  let end = safeCursor;
-  while (end < input.length && !/\s|\(|\)/.test(input[end])) end += 1;
-  const suffix = insertText.endsWith(':') ? '' : ' ';
-  const next = `${input.slice(0, start)}${insertText}${suffix}${input.slice(end)}`;
-  return { next, nextCursor: start + insertText.length + suffix.length };
-}
-
 function utf8ByteOffset(str: string, charIndex: number): number {
   return new TextEncoder().encode(str.slice(0, charIndex)).length;
 }
@@ -106,24 +109,6 @@ function formatTagToken(tag: string): string {
     return `tag:"${tag.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
   }
   return `tag:${tag}`;
-}
-
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function hasQueryToken(query: string, token: string): boolean {
-  const re = new RegExp(`(?:^|\\s)${escapeRegExp(token)}(?=\\s|$)`, 'i');
-  return re.test(query);
-}
-
-function toggleQueryToken(query: string, token: string): string {
-  const re = new RegExp(`(?:^|\\s)${escapeRegExp(token)}(?=\\s|$)`, 'gi');
-  if (re.test(query)) {
-    return query.replace(re, ' ').replace(/\s+/g, ' ').trim();
-  }
-  const base = query.trim();
-  return base ? `${base} ${token}` : token;
 }
 
 function isEditableTarget(el: EventTarget | null): boolean {
@@ -340,6 +325,83 @@ const SearchInput = styled.input`
 
   &::placeholder {
     color: var(--bvt-text3);
+  }
+`;
+
+const QueryChipList = styled.div`
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 2px;
+`;
+
+const QueryChip = styled.div`
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(280px, 80vw);
+  height: 24px;
+  padding: 0 7px 0 9px;
+  border: 1px solid color-mix(in srgb, var(--bvt-accent) 50%, var(--bvt-border));
+  border-radius: var(--bvt-pill);
+  background: var(--bvt-accent-light);
+  color: var(--bvt-accent-deep);
+  font-size: var(--bvt-fz-xs);
+  cursor: pointer;
+
+  .label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .field {
+    opacity: 0.72;
+    font-family: var(--bvt-mono);
+  }
+
+  &:hover {
+    border-color: var(--bvt-accent);
+    background: color-mix(in srgb, var(--bvt-accent-light) 82%, var(--bvt-surface));
+  }
+`;
+
+const QueryChipRestore = styled.button`
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  cursor: pointer;
+
+  .label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+`;
+
+const QueryChipRemove = styled.button`
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--bvt-pill);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+
+  &:hover {
+    background: color-mix(in srgb, var(--bvt-accent) 16%, transparent);
   }
 `;
 
@@ -599,6 +661,9 @@ export function GalleryTopbar({
   const [completions, setCompletions] = useState<CompletionItem[]>([]);
   const [compIndex, setCompIndex] = useState(0);
   const [cursorPos, setCursorPos] = useState(0);
+  const [queryChips, setQueryChips] = useState<QueryChip[]>([]);
+  const composingRef = useRef(false);
+  const latestQueryRef = useRef({ query: '', chips: queryChips });
 
   const items = useVaultStore((s) => s.items);
   const query = useVaultStore((s) => s.query);
@@ -617,9 +682,50 @@ export function GalleryTopbar({
   const setViewMode = useVaultStore((s) => s.setViewMode);
   const setCardWidth = useVaultStore((s) => s.setCardWidth);
   const setCategoryFilter = useVaultStore((s) => s.setCategoryFilter);
-  const toggleHideAdult = useVaultStore((s) => s.toggleHideAdult);
+  const setHideAdult = usePreferences((s) => s.setHideAdult);
   const setQuickFilter = useVaultStore((s) => s.setQuickFilter);
   const toggleInspector = useVaultStore((s) => s.toggleInspector);
+  latestQueryRef.current = { query, chips: queryChips };
+  const visibleQuery = useMemo(() => projectText(query, queryChips), [query, queryChips]);
+  const closePopover = useCallback(() => {
+    setSyntaxOpen(false);
+    setCompletions([]);
+  }, []);
+  useEscapeLayer('popover', syntaxOpen || completions.length > 0, closePopover);
+
+  const focusInput = useCallback((sourcePos: number, source: string, pins: QueryChip[]) => {
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      const next = displayFromSource(sourcePos, source, pins);
+      el.focus();
+      el.setSelectionRange(next, next);
+      setCursorPos(sourcePos);
+    });
+  }, []);
+
+  const restoreChip = useCallback((chip: QueryChip) => {
+    const next = queryChips.filter((entry) => entry.id !== chip.id);
+    setQueryChips(next);
+    closePopover();
+    const previousSpace = /\s/.test(query[chip.start - 1] ?? '');
+    focusInput(chip.start + (previousSpace ? 0 : 1), query, next);
+  }, [queryChips, closePopover, focusInput, query]);
+
+  const removeChip = useCallback((chip: QueryChip) => {
+    setQuery(removeFieldToken(query, chip));
+    setQueryChips((current) => current.filter((entry) => entry.id !== chip.id));
+    closePopover();
+  }, [closePopover, query, setQuery]);
+
+  useEffect(() => {
+    setQueryChips((current) => {
+      const next = reconcilePins(query, current);
+      return next.length === current.length && next.every((pin, i) => pin.id === current[i]?.id)
+        ? current
+        : next;
+    });
+  }, [query]);
 
   const activeDownloads = useTaskStore((s) => {
     let n = 0;
@@ -631,19 +737,28 @@ export function GalleryTopbar({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.target instanceof Element && e.target.closest('[role=dialog]')) return;
+      if (
+        e.defaultPrevented || isImeEvent(e) ||
+        (document.body.dataset.dragging !== undefined && document.body.dataset.dragging !== 'false') ||
+        document.body.classList.contains('driver-active') ||
+        document.querySelector('[aria-modal="true"]')
+      ) return;
       const isCtrlK = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k';
       const isSlash = e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !isEditableTarget(e.target);
       if (isCtrlK || isSlash) {
         e.preventDefault();
-        inputRef.current?.focus();
-        inputRef.current?.select();
+        const input = inputRef.current;
+        if (!input) return;
+        input.focus();
+        if (visibleQuery) {
+          if (queryChips.length === 0) input.select();
+          else input.setSelectionRange(visibleQuery.length, visibleQuery.length);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [visibleQuery, queryChips.length]);
 
   useEffect(() => {
     const onPointerDown = (e: MouseEvent) => {
@@ -661,7 +776,7 @@ export function GalleryTopbar({
       setCompletions([]);
       return;
     }
-    const trimmed = query.trim();
+    const trimmed = visibleQuery.trim();
     if (!trimmed) {
       setCompletions([]);
       return;
@@ -669,6 +784,8 @@ export function GalleryTopbar({
     let cancelled = false;
     const tid = window.setTimeout(() => {
       const byteOffset = utf8ByteOffset(query, cursorPos);
+      const requestQuery = query;
+      const requestCursor = cursorPos;
       void invoke<CompletionItem[]>('vault_suggest_completions', {
         base: base ?? null,
         input: query,
@@ -676,8 +793,14 @@ export function GalleryTopbar({
         limit: 10,
       })
         .then((res) => {
-          if (cancelled) return;
-          setCompletions(res);
+          const latest = latestQueryRef.current;
+          const latestCursor = sourceFromDisplay(
+            inputRef.current?.selectionStart ?? 0,
+            latest.query,
+            latest.chips,
+          );
+          if (cancelled || latest.query !== requestQuery || latestCursor !== requestCursor) return;
+          setCompletions(res.filter((item) => !completionCanPin(item) || item.kind !== 'field'));
           setCompIndex(0);
         })
         .catch(() => {
@@ -688,41 +811,49 @@ export function GalleryTopbar({
       cancelled = true;
       window.clearTimeout(tid);
     };
-  }, [focused, syntaxOpen, query, cursorPos, base]);
+  }, [focused, syntaxOpen, visibleQuery, query, cursorPos, base]);
 
   const applyCompletion = useCallback(
     (item: CompletionItem) => {
       const pos = inputRef.current?.selectionStart ?? query.length;
-      const { next, nextCursor } = replaceTokenAtCursor(query, pos, item.insert_text);
-      setQuery(next);
+      const cursor = sourceFromDisplay(pos, query, queryChips);
+      const result = replaceCompletion(query, cursor, item);
+      const nextPins = result.chip
+        ? [...queryChips.filter((pin) => pin.end <= result.chip!.start || pin.start >= result.chip!.end), result.chip]
+            .sort((a, b) => a.start - b.start)
+        : reconcilePins(result.query, queryChips);
+      setQuery(result.query);
+      setQueryChips(nextPins);
       setCompletions([]);
-      requestAnimationFrame(() => {
-        const el = inputRef.current;
-        if (!el) return;
-        el.focus();
-        el.setSelectionRange(nextCursor, nextCursor);
-        setCursorPos(nextCursor);
-      });
+      focusInput(result.cursor, result.query, nextPins);
     },
-    [query, setQuery],
+    [query, queryChips, setQuery, focusInput],
   );
+
+  const pinAtCursor = useCallback(() => {
+    const el = inputRef.current;
+    if (!el) return false;
+    const cursor = sourceFromDisplay(el.selectionStart ?? visibleQuery.length, query, queryChips);
+    const next = pinFieldAt(query, queryChips, cursor);
+    if (!next) return false;
+    setQueryChips(next);
+    closePopover();
+    focusInput(cursor, query, next);
+    return true;
+  }, [visibleQuery, query, queryChips, closePopover, focusInput]);
 
   const insertSyntaxSnippet = useCallback(
     (snippet: string) => {
       const trimmed = query.trim();
       const next = trimmed ? `${trimmed} ${snippet}` : snippet;
+      const nextPins = reconcilePins(next, queryChips);
       setQuery(next);
+      setQueryChips(nextPins);
       setSyntaxOpen(false);
-      requestAnimationFrame(() => {
-        const el = inputRef.current;
-        if (!el) return;
-        el.focus();
-        const pos = snippet === '""' || snippet === '-()' ? next.length - 1 : next.length;
-        el.setSelectionRange(pos, pos);
-        setCursorPos(pos);
-      });
+      const pos = snippet === '""' || snippet === '-()' ? next.length - 1 : next.length;
+      focusInput(pos, next, nextPins);
     },
-    [query, setQuery],
+    [query, queryChips, setQuery, focusInput],
   );
 
   const { missingCount, unindexedCount, topTags } = useMemo(() => {
@@ -749,7 +880,7 @@ export function GalleryTopbar({
     };
   }, [items]);
 
-  const allAgeActive = hasQueryToken(query, 'age:all');
+  const allAgeActive = hasFieldToken(query, 'age:all');
   const hasAnyQuickFilter =
     allAgeActive || hideAdult || quickFilter !== 'all' || categoryFilter !== null;
 
@@ -762,22 +893,47 @@ export function GalleryTopbar({
             <SearchInput
               ref={inputRef}
               type="text"
-              value={query}
+              value={visibleQuery}
               onChange={(e) => {
-                setQuery(e.target.value);
-                setCursorPos(e.target.selectionStart ?? e.target.value.length);
+                const result = replaceVisibleText(
+                  query,
+                  queryChips,
+                  visibleQuery,
+                  e.target.value,
+                  e.target.selectionEnd ?? e.target.value.length,
+                );
+                setQuery(result.query);
+                setQueryChips(result.pins);
+                setCursorPos(result.cursor);
+                requestAnimationFrame(() => {
+                  const el = inputRef.current;
+                  if (!el) return;
+                  const next = displayFromSource(result.cursor, result.query, result.pins);
+                  el.setSelectionRange(next, next);
+                });
                 if (syntaxOpen) setSyntaxOpen(false);
+              }}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
               }}
               onSelect={(e) => {
                 const el = e.currentTarget;
-                setCursorPos(el.selectionStart ?? el.value.length);
+                setCursorPos(sourceFromDisplay(el.selectionStart ?? el.value.length, query, queryChips));
               }}
               onFocus={(e) => {
                 setFocused(true);
-                setCursorPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+                setCursorPos(sourceFromDisplay(
+                  e.currentTarget.selectionStart ?? e.currentTarget.value.length,
+                  query,
+                  queryChips,
+                ));
               }}
               onBlur={() => setFocused(false)}
               onKeyDown={(e) => {
+                if (composingRef.current || isImeEvent(e)) return;
                 if (completions.length > 0) {
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
@@ -796,16 +952,27 @@ export function GalleryTopbar({
                     return;
                   }
                 }
+                if (e.key === 'Tab' || (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey)) {
+                  if (pinAtCursor()) {
+                    e.preventDefault();
+                    return;
+                  }
+                }
+                if (e.key === 'Backspace' && e.currentTarget.selectionStart === 0 &&
+                  e.currentTarget.selectionEnd === 0 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                  const last = queryChips[queryChips.length - 1];
+                  if (last) {
+                    e.preventDefault();
+                    restoreChip(last);
+                    return;
+                  }
+                }
                 if (e.key === 'Escape') {
-                  if (syntaxOpen) {
-                    e.stopPropagation();
-                    setSyntaxOpen(false);
-                  } else if (completions.length > 0) {
-                    e.stopPropagation();
-                    setCompletions([]);
-                  } else if (query) {
+                  if (syntaxOpen || completions.length > 0) return;
+                  if (visibleQuery) {
                     e.stopPropagation();
                     setQuery('');
+                    setQueryChips([]);
                   } else {
                     e.currentTarget.blur();
                   }
@@ -815,11 +982,12 @@ export function GalleryTopbar({
               aria-label="搜索藏品"
               aria-invalid={Boolean(queryError)}
             />
-            {query ? (
+            {visibleQuery ? (
               <ClearBtn
                 type="button"
                 onClick={() => {
                   setQuery('');
+                  setQueryChips([]);
                   setCompletions([]);
                   inputRef.current?.focus();
                 }}
@@ -846,8 +1014,38 @@ export function GalleryTopbar({
             </HelpBtn>
           </SearchWrap>
 
+          {queryChips.length > 0 && (
+            <QueryChipList aria-label="已固化搜索筛选">
+              {queryChips.map((chip) => (
+                <QueryChip
+                  key={chip.id}
+                  title={`${chip.token} · 点击还原文字，Backspace 还原末尾胶囊`}
+                >
+                  <QueryChipRestore
+                    type="button"
+                    onClick={() => restoreChip(chip)}
+                    aria-label={`筛选 ${chip.token}，点击还原文字`}
+                  >
+                    <span className="label">
+                      <span className="field">{chip.negated ? `-${chip.field}` : chip.field}:</span>
+                      {chip.value}
+                    </span>
+                  </QueryChipRestore>
+                  <QueryChipRemove
+                    type="button"
+                    onClick={() => removeChip(chip)}
+                    aria-label={`移除筛选 ${chip.token}`}
+                    title="移除筛选"
+                  >
+                    <X size={11} aria-hidden />
+                  </QueryChipRemove>
+                </QueryChip>
+              ))}
+            </QueryChipList>
+          )}
+
           {syntaxOpen && (
-            <GlassPopover role="dialog" aria-label="搜索语法速查">
+            <GlassPopover role="dialog" data-bvt-popover="true" aria-label="搜索语法速查">
               <PopoverHead>
                 <span>结构化搜索语法（点击示例可直接填入）</span>
                 <span>Esc 关闭</span>
@@ -868,9 +1066,9 @@ export function GalleryTopbar({
           )}
 
           {!syntaxOpen && completions.length > 0 && (
-            <GlassPopover role="listbox" aria-label="搜索建议">
+            <GlassPopover role="listbox" data-bvt-popover="true" aria-label="搜索建议">
               <PopoverHead>
-                <span>候选补全（↑↓ 选择 · Tab / Enter 填入）</span>
+                <span>候选补全（↑↓ 选择 · Tab / Enter 固化）</span>
                 <span>{completions.length} 项</span>
               </PopoverHead>
               {completions.map((c, idx) => (
@@ -896,7 +1094,7 @@ export function GalleryTopbar({
         </SearchAnchor>
 
         <ControlsGroup>
-          <AccentButton type="button" onClick={onOpenIntake} disabled={!onOpenIntake}>
+          <AccentButton type="button" data-tour="intake" onClick={onOpenIntake} disabled={!onOpenIntake}>
             <Plus size={14} />
             入库
           </AccentButton>
@@ -994,13 +1192,13 @@ export function GalleryTopbar({
           <Pill
             type="button"
             $active={allAgeActive}
-            onClick={() => setQuery(toggleQueryToken(query, 'age:all'))}
+            onClick={() => setQuery(toggleFieldToken(query, 'age:all'))}
           >
             <ShieldCheck size={12} />
             全年龄
           </Pill>
 
-          <Pill type="button" $active={hideAdult} onClick={toggleHideAdult}>
+          <Pill type="button" $active={hideAdult} onClick={() => setHideAdult(!hideAdult)}>
             <EyeOff size={12} />
             隐藏 R-18
           </Pill>
@@ -1036,13 +1234,13 @@ export function GalleryTopbar({
               <StripDivider aria-hidden />
               {topTags.map(([tag, count]) => {
                 const token = formatTagToken(tag);
-                const active = hasQueryToken(query, token);
+                const active = hasFieldToken(query, token);
                 return (
                   <Pill
                     key={tag}
                     type="button"
                     $active={active}
-                    onClick={() => setQuery(toggleQueryToken(query, token))}
+                    onClick={() => setQuery(toggleFieldToken(query, token))}
                     title={`切换筛选 ${token}`}
                   >
                     #{tag}

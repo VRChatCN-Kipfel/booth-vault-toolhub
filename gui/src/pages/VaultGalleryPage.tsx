@@ -6,6 +6,9 @@ import { InspectorPane } from '../components/InspectorPane';
 import { useAppConfigStore } from '../store/appConfigStore';
 import { useUiStore } from '../store/uiStore';
 import { useTaskStore, type TaskKind } from '../store/taskStore';
+import { usePreferences } from '../store/preferences';
+import { openQuickLook } from '../store/quickLookStore';
+import { openItemFolder } from '../lib/itemActions';
 import {
   filterVaultItems,
   useVaultStore,
@@ -70,7 +73,6 @@ export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryP
   const loadItems = useVaultStore((s) => s.loadItems);
   const triggerIncrementalMigration = useVaultStore((s) => s.triggerIncrementalMigration);
   const selectItem = useVaultStore((s) => s.selectItem);
-  const openInspector = useVaultStore((s) => s.openInspector);
 
   const effectiveBase = boothRoot.trim() || null;
 
@@ -178,9 +180,10 @@ export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryP
   const handleItemDoubleClick = useCallback(
     (item: EffectiveItem) => {
       selectItem(item.meta.item_id, false);
-      openInspector('detail');
+      if (usePreferences.getState().doubleClick === 'folder') void openItemFolder(item);
+      else openQuickLook(item);
     },
-    [selectItem, openInspector],
+    [selectItem],
   );
 
   return (

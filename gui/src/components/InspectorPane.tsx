@@ -9,20 +9,26 @@ import {
   ExternalLink,
   FolderOpen,
   ImageOff,
+  Images,
+  Plus,
   RefreshCw,
   Settings2,
   Store,
   Trash2,
   X,
 } from 'lucide-react';
-import { Badge, EmptyState, GhostButton, SecondaryButton, TextButton } from './ui';
+import { Badge, EmptyState, GhostButton, Input, SecondaryButton, TextArea, TextButton } from './ui';
 import { glassSurface } from '../theme/global';
 import { coverUrl } from '../lib/coverUrl';
 import { boothItemUrl } from '../lib/booth';
 import { formatBytes, formatClock, formatSpeed } from '../lib/format';
 import { cancelTask, retryFailed } from '../lib/task';
+import { openItemFolder } from '../lib/itemActions';
+import { addTag, removeTag, saveOverrides } from '../lib/overrides';
 import { useAppConfigStore } from '../store/appConfigStore';
 import { useUiStore } from '../store/uiStore';
+import { useEscapeLayer } from '../hooks/useEscapeLayer';
+import { openQuickLook } from '../store/quickLookStore';
 import {
   failedItems,
   isDownloadKind,
@@ -34,7 +40,6 @@ import {
   effectiveIsAdult,
   effectiveSubCategory,
   effectiveTags,
-  itemAbsPath,
   useVaultStore,
   type EffectiveItem,
   type VaultJobStatus,
@@ -290,13 +295,124 @@ const TagChip = styled.span`
   display: inline-flex;
   align-items: center;
   height: 22px;
-  padding: 0 8px;
+  gap: 3px;
+  padding: 0 5px 0 8px;
   border-radius: var(--bvt-pill);
   border: 1px solid var(--bvt-border);
   background: var(--bvt-surface2);
   color: var(--bvt-text2);
   font-size: var(--bvt-fz-xs);
   user-select: text;
+
+  button {
+    width: 16px;
+    height: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--bvt-text3);
+    cursor: pointer;
+    &:hover {
+      background: var(--bvt-danger-l);
+      color: var(--bvt-danger);
+    }
+    &:disabled {
+      opacity: 0.4;
+      cursor: wait;
+    }
+  }
+`;
+
+const Editor = styled.section`
+  display: flex;
+  flex-direction: column;
+  gap: var(--bvt-s3);
+  padding: var(--bvt-s3);
+  border: 1px solid var(--bvt-border2);
+  border-radius: var(--bvt-radius);
+  background: var(--bvt-surface);
+`;
+
+const EditorHeading = styled.div`
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--bvt-s2);
+  color: var(--bvt-text);
+  font-size: var(--bvt-fz-sm);
+  font-weight: 600;
+
+  span {
+    color: var(--bvt-text3);
+    font-size: var(--bvt-fz-xs);
+    font-weight: 400;
+  }
+`;
+
+const Field = styled.label`
+  display: flex;
+  flex-direction: column;
+  gap: var(--bvt-s1);
+  color: var(--bvt-text2);
+  font-size: var(--bvt-fz-xs);
+
+  input, select {
+    min-width: 0;
+    height: 30px;
+    padding: 0 var(--bvt-s2);
+    border: 1px solid var(--bvt-border);
+    border-radius: var(--bvt-radius);
+    background: var(--bvt-input-bg);
+    color: var(--bvt-text);
+    font-size: var(--bvt-fz-sm);
+    &:disabled {
+      opacity: 0.5;
+      cursor: wait;
+    }
+  }
+`;
+
+const TagAddRow = styled.div`
+  display: flex;
+  gap: var(--bvt-s2);
+
+  input {
+    min-width: 0;
+    height: 30px;
+    font-size: var(--bvt-fz-sm);
+  }
+
+  button {
+    flex: none;
+    height: 30px;
+    padding: 0 var(--bvt-s2);
+    font-size: var(--bvt-fz-xs);
+  }
+`;
+
+const NoteInput = styled(TextArea)`
+  min-height: 76px;
+  max-height: 160px;
+  resize: vertical;
+  font-family: inherit;
+`;
+
+const NoteActions = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--bvt-s2);
+  color: var(--bvt-text3);
+  font-size: var(--bvt-fz-xs);
+
+  button {
+    height: 26px;
+    padding: 0 var(--bvt-s2);
+    font-size: var(--bvt-fz-xs);
+  }
 `;
 
 const Excerpt = styled.p`
@@ -554,6 +670,17 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
   const inspectorOpen = useVaultStore((s) => s.inspectorOpen);
   const inspectorTab = useVaultStore((s) => s.inspectorTab);
   const setInspectorOpen = useVaultStore((s) => s.setInspectorOpen);
+  const closeInspector = useCallback(() => setInspectorOpen(false), [setInspectorOpen]);
+  const [narrow, setNarrow] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 860px)').matches,
+  );
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 860px)');
+    const update = () => setNarrow(media.matches);
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+  useEscapeLayer('drawer', inspectorOpen && narrow, closeInspector);
   const setInspectorTab = useVaultStore((s) => s.setInspectorTab);
   const loadItems = useVaultStore((s) => s.loadItems);
   const locateItem = useVaultStore((s) => s.locateItem);
@@ -586,10 +713,70 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
     status: VaultJobStatus | null;
   } | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const activeItemId = activeItem?.meta.item_id;
+  const [categoryDraft, setCategoryDraft] = useState('');
+  const [subCategoryDraft, setSubCategoryDraft] = useState('');
+  const [tagDraft, setTagDraft] = useState('');
+  const [noteDraft, setNoteDraft] = useState('');
+  const [overrideBusy, setOverrideBusy] = useState(false);
+  const activeItemIdRef = useRef(activeItemId);
+  activeItemIdRef.current = activeItemId;
+  const [dirtyFields, setDirtyFields] = useState<Set<'category' | 'subCategory' | 'note'>>(
+    () => new Set(),
+  );
+
+  useEffect(() => {
+    setCategoryDraft(activeItem?.overrides?.category ?? '');
+    setSubCategoryDraft(activeItem?.overrides?.sub_category ?? '');
+    setNoteDraft(activeItem?.overrides?.note ?? '');
+    setTagDraft('');
+    setDirtyFields(new Set());
+    setOverrideBusy(false);
+  }, [activeItemId]);
 
   useEffect(() => {
     setCoverFailed(false);
   }, [activeItem?.meta.item_id]);
+
+  useEffect(() => {
+    if (!activeItem || dirtyFields.has('category')) return;
+    setCategoryDraft(activeItem.overrides?.category ?? '');
+  }, [activeItem, dirtyFields]);
+
+  useEffect(() => {
+    if (!activeItem || dirtyFields.has('subCategory')) return;
+    setSubCategoryDraft(activeItem.overrides?.sub_category ?? '');
+  }, [activeItem, dirtyFields]);
+
+  useEffect(() => {
+    if (!activeItem || dirtyFields.has('note')) return;
+    setNoteDraft(activeItem.overrides?.note ?? '');
+  }, [activeItem, dirtyFields]);
+
+  const markDirty = (field: 'category' | 'subCategory' | 'note') => {
+    setDirtyFields((previous) => new Set(previous).add(field));
+  };
+
+  const updateOverride = async (
+    item: EffectiveItem,
+    patch: Parameters<typeof saveOverrides>[1],
+    field: 'category' | 'subCategory' | 'note' | null = null,
+  ) => {
+    if (overrideBusy) return;
+    setOverrideBusy(true);
+    try {
+      const saved = await saveOverrides(item, patch, {
+        base: effectiveBase,
+      });
+      if (saved && field) {
+        if (field === 'category') setCategoryDraft(categoryDraft.trim());
+        if (field === 'subCategory') setSubCategoryDraft(subCategoryDraft.trim());
+        if (field === 'note') setNoteDraft(noteDraft.trim());
+      }
+    } finally {
+      setOverrideBusy(false);
+    }
+  };
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -626,15 +813,6 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
     },
     [setStatus],
   );
-
-  const handleOpenItemFolder = (item: EffectiveItem) => {
-    const abs = itemAbsPath(effectiveBase || '', item);
-    if (!abs) {
-      setStatus('未配置归档根目录，无法打开目录');
-      return;
-    }
-    openDirPath(abs);
-  };
 
   const handleCopyId = (id: string) => {
     void navigator.clipboard
@@ -722,7 +900,7 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
   return (
     <>
       <Scrim $open={inspectorOpen} onClick={() => setInspectorOpen(false)} aria-hidden />
-      <OuterShell $open={inspectorOpen} aria-label="检视与传输栏">
+      <OuterShell $open={inspectorOpen} aria-label="检视与传输栏" data-bvt-drawer={inspectorOpen && narrow ? 'true' : undefined}>
         <InnerPanel>
           <Header>
             <TabTrack role="tablist" aria-label="右侧面板模式">
@@ -805,13 +983,194 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                     )}
                   </ChipRow>
 
-                  {tags.length > 0 && (
-                    <ChipRow>
-                      {tags.map((tag) => (
-                        <TagChip key={tag}>#{tag}</TagChip>
-                      ))}
-                    </ChipRow>
-                  )}
+                  <Editor aria-label="个人元数据覆写">
+                    <EditorHeading>
+                      我的整理
+                      <span>只修改个人覆写，不覆盖官方元数据</span>
+                    </EditorHeading>
+                    <Field>
+                      分类覆写
+                      <input
+                        key={`category:${activeItem.meta.item_id}`}
+                        defaultValue={categoryDraft}
+                        disabled={overrideBusy}
+                        aria-label="分类覆写"
+                        placeholder={activeItem.meta.category_official || activeItem.meta.category_dir || '填写分类'}
+                        onChange={(event) => {
+                          setCategoryDraft(event.currentTarget.value);
+                          markDirty('category');
+                        }}
+                        onBlur={(event) => {
+                          if (categoryDraft !== (activeItem.overrides?.category ?? '')) {
+                            void updateOverride(activeItem, { category: event.target.value }, 'category');
+                          }
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                            event.preventDefault();
+                            event.currentTarget.blur();
+                          }
+                        }}
+                      />
+                    </Field>
+                    <Field>
+                      小类覆写
+                      <input
+                        key={`sub-category:${activeItem.meta.item_id}`}
+                        defaultValue={subCategoryDraft}
+                        disabled={overrideBusy}
+                        aria-label="小类覆写"
+                        placeholder={activeItem.meta.sub_category_official || '选填，留空沿用官方分类'}
+                        onChange={(event) => {
+                          setSubCategoryDraft(event.currentTarget.value);
+                          markDirty('subCategory');
+                        }}
+                        onBlur={(event) => {
+                          if (subCategoryDraft !== (activeItem.overrides?.sub_category ?? '')) {
+                            void updateOverride(activeItem, { subCategory: event.target.value }, 'subCategory');
+                          }
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                            event.preventDefault();
+                            event.currentTarget.blur();
+                          }
+                        }}
+                      />
+                    </Field>
+                    <Field>
+                      年龄分级覆写
+                      <select
+                        aria-label="年龄分级覆写"
+                        value={activeItem.overrides?.is_adult === true
+                          ? 'adult'
+                          : activeItem.overrides?.is_adult === false
+                            ? 'all'
+                            : 'official'}
+                        disabled={overrideBusy}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          void saveOverrides(activeItem, {
+                            isAdult: value === 'official' ? null : value === 'adult',
+                          }, { base: effectiveBase });
+                        }}
+                      >
+                        <option value="official">
+                          沿用官方（{activeItem.meta.is_adult === true
+                            ? 'R-18'
+                            : activeItem.meta.is_adult === false
+                              ? '全年龄'
+                              : '未知'}）
+                        </option>
+                        <option value="all">全年龄</option>
+                        <option value="adult">R-18</option>
+                      </select>
+                    </Field>
+                    <Field as="div">
+                      <span>标签</span>
+                      <ChipRow>
+                        {tags.length > 0 ? tags.map((tag) => (
+                          <TagChip key={tag}>
+                            #{tag}
+                            <button
+                              type="button"
+                              aria-label={`删除标签 ${tag}`}
+                              title={`删除标签 ${tag}`}
+                              disabled={overrideBusy}
+                              onClick={async () => {
+                                if (overrideBusy) return;
+                                setOverrideBusy(true);
+                                try {
+                                  await removeTag([activeItem], tag, { base: effectiveBase });
+                                } finally {
+                                  setOverrideBusy(false);
+                                }
+                              }}
+                            >
+                              <X size={11} aria-hidden />
+                            </button>
+                          </TagChip>
+                        )) : <span style={{ color: 'var(--bvt-text3)' }}>暂无标签</span>}
+                      </ChipRow>
+                      <TagAddRow>
+                        <Input
+                          value={tagDraft}
+                          disabled={overrideBusy}
+                          aria-label="新标签"
+                          placeholder="输入标签后按 Enter 添加"
+                          onChange={(event) => setTagDraft(event.target.value)}
+                          onKeyDown={async (event) => {
+                            if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                            event.preventDefault();
+                            if (overrideBusy || !tagDraft.trim()) return;
+                            const value = tagDraft.trim();
+                            setOverrideBusy(true);
+                            try {
+                              await addTag([activeItem], value, { base: effectiveBase });
+                              setTagDraft('');
+                            } finally {
+                              setOverrideBusy(false);
+                            }
+                          }}
+                        />
+                        <SecondaryButton
+                          type="button"
+                          aria-label="添加标签"
+                          disabled={overrideBusy || !tagDraft.trim()}
+                          onClick={async () => {
+                            const value = tagDraft.trim();
+                            if (!value || overrideBusy) return;
+                            setOverrideBusy(true);
+                            try {
+                              await addTag([activeItem], value, { base: effectiveBase });
+                              setTagDraft('');
+                            } finally {
+                              setOverrideBusy(false);
+                            }
+                          }}
+                        >
+                          <Plus size={13} aria-hidden />
+                          添加
+                        </SecondaryButton>
+                      </TagAddRow>
+                    </Field>
+                    <Field>
+                      备注
+                      <NoteInput
+                        value={noteDraft}
+                        disabled={overrideBusy}
+                        aria-label="个人备注"
+                        placeholder="记录用途、适配模型或整理备注"
+                        onChange={(event) => {
+                          setNoteDraft(event.target.value);
+                          markDirty('note');
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                            event.preventDefault();
+                            if (noteDraft !== (activeItem.overrides?.note ?? '')) {
+                              void updateOverride(activeItem, { note: noteDraft }, 'note');
+                            }
+                          }
+                        }}
+                        onBlur={() => {
+                          if (noteDraft !== (activeItem.overrides?.note ?? '')) {
+                            void updateOverride(activeItem, { note: noteDraft }, 'note');
+                          }
+                        }}
+                      />
+                    </Field>
+                    <NoteActions>
+                      <span>{noteDraft !== (activeItem.overrides?.note ?? '') ? '备注尚未保存' : '备注已同步'}</span>
+                      <SecondaryButton
+                        type="button"
+                        disabled={overrideBusy || noteDraft === (activeItem.overrides?.note ?? '')}
+                        onClick={() => void updateOverride(activeItem, { note: noteDraft }, 'note')}
+                      >
+                        {overrideBusy ? '保存中…' : '保存备注'}
+                      </SecondaryButton>
+                    </NoteActions>
+                  </Editor>
 
                   {activeItem.meta.description_excerpt && (
                     <Excerpt>{activeItem.meta.description_excerpt}</Excerpt>
@@ -869,10 +1228,18 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                   <ActionGrid>
                     <SecondaryButton
                       type="button"
-                      onClick={() => handleOpenItemFolder(activeItem)}
+                      onClick={() => void openItemFolder(activeItem)}
                     >
                       <FolderOpen size={14} />
                       打开目录
+                    </SecondaryButton>
+
+                    <SecondaryButton
+                      type="button"
+                      onClick={() => openQuickLook(activeItem)}
+                    >
+                      <Images size={14} />
+                      浏览资产
                     </SecondaryButton>
 
                     <SecondaryButton
