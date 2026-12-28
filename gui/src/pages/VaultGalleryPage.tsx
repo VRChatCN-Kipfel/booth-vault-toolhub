@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import styled from 'styled-components';
+import { List, Pencil, Sparkles, X } from 'lucide-react';
 import { GalleryTopbar } from '../components/GalleryTopbar';
 import { GalleryGrid } from '../components/GalleryGrid';
 import { InspectorPane } from '../components/InspectorPane';
+import { SecondaryButton } from '../components/ui';
 import { useAppConfigStore } from '../store/appConfigStore';
 import { useUiStore } from '../store/uiStore';
 import { useTaskStore, type TaskKind } from '../store/taskStore';
 import { usePreferences } from '../store/preferences';
+import { useListStore } from '../store/listStore';
 import { openQuickLook } from '../store/quickLookStore';
 import { openItemFolder } from '../lib/itemActions';
 import {
@@ -57,6 +60,60 @@ const TopbarFloat = styled.div`
   left: 0;
   right: 0;
   z-index: var(--bvt-z-topbar, 20);
+  display: flex;
+  flex-direction: column;
+`;
+
+const ActiveListStrip = styled.div.attrs({ className: 'bvt-glass' })`
+  display: flex;
+  align-items: center;
+  gap: var(--bvt-s3);
+  padding: 6px var(--bvt-s4);
+  border-top: none;
+  border-left: none;
+  border-right: none;
+  font-size: var(--bvt-fz-xs);
+  color: var(--bvt-text2);
+
+  .info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .name {
+    flex: none;
+    font-size: var(--bvt-fz-sm);
+    font-weight: 600;
+    color: var(--bvt-text);
+  }
+
+  .desc {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--bvt-text3);
+  }
+
+  .query {
+    font-family: var(--bvt-mono);
+    color: var(--bvt-accent-deep);
+  }
+
+  .cnt {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+    color: var(--bvt-text3);
+  }
+
+  button {
+    height: 24px;
+    padding: 0 8px;
+    font-size: var(--bvt-fz-xs);
+  }
 `;
 
 export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryPageProps) {
@@ -66,6 +123,7 @@ export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryP
 
   const items = useVaultStore((s) => s.items);
   const query = useVaultStore((s) => s.query);
+  const listQuery = useVaultStore((s) => s.listQuery);
   const sortOrder = useVaultStore((s) => s.sortOrder);
   const categoryFilter = useVaultStore((s) => s.categoryFilter);
   const hideAdult = useVaultStore((s) => s.hideAdult);
@@ -73,6 +131,16 @@ export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryP
   const loadItems = useVaultStore((s) => s.loadItems);
   const triggerIncrementalMigration = useVaultStore((s) => s.triggerIncrementalMigration);
   const selectItem = useVaultStore((s) => s.selectItem);
+
+  const lists = useListStore((s) => s.lists);
+  const activeListId = useListStore((s) => s.activeListId);
+  const setActiveList = useListStore((s) => s.setActiveList);
+  const openEditDialog = useListStore((s) => s.openEditDialog);
+
+  const activeList = useMemo(
+    () => (activeListId ? lists.find((l) => l.id === activeListId) ?? null : null),
+    [lists, activeListId],
+  );
 
   const effectiveBase = boothRoot.trim() || null;
 
@@ -108,7 +176,7 @@ export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryP
 
   useEffect(() => {
     const state = useVaultStore.getState();
-    lastLoadedKeyRef.current = `${effectiveBase ?? ''}\0${state.sortOrder}\0${state.query}`;
+    lastLoadedKeyRef.current = `${effectiveBase ?? ''}\0${state.sortOrder}\0${state.listQuery ?? ''}\0${state.query}`;
     prevQueryRef.current = state.query;
     void loadItems(effectiveBase).then(() => {
       const current = useVaultStore.getState().items;
@@ -118,7 +186,7 @@ export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryP
   }, [effectiveBase, loadItems, triggerIncrementalMigration]);
 
   useEffect(() => {
-    const key = `${effectiveBase ?? ''}\0${sortOrder}\0${query}`;
+    const key = `${effectiveBase ?? ''}\0${sortOrder}\0${listQuery ?? ''}\0${query}`;
     if (lastLoadedKeyRef.current === key) return;
 
     const queryChanged = prevQueryRef.current !== query;
@@ -134,7 +202,7 @@ export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryP
 
     lastLoadedKeyRef.current = key;
     void loadItems(effectiveBase, { silent: true });
-  }, [effectiveBase, query, sortOrder, loadItems]);
+  }, [effectiveBase, query, listQuery, sortOrder, loadItems]);
 
   useEffect(() => {
     const seen = seenFinishedRef.current;
@@ -153,10 +221,14 @@ export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryP
     }
   }, [tasks, effectiveBase, triggerIncrementalMigration]);
 
-  const filteredCount = useMemo(
-    () => filterVaultItems(items, { categoryFilter, hideAdult, quickFilter }).length,
-    [items, categoryFilter, hideAdult, quickFilter],
-  );
+  const filteredCount = useMemo(() => {
+    const baseFiltered = filterVaultItems(items, { categoryFilter, hideAdult, quickFilter });
+    if (activeList?.kind.type === 'manual') {
+      const idSet = new Set(activeList.kind.item_ids);
+      return baseFiltered.filter((item) => idSet.has(item.meta.item_id)).length;
+    }
+    return baseFiltered.length;
+  }, [items, categoryFilter, hideAdult, quickFilter, activeList]);
 
   const handleOpenIntake = useCallback(() => {
     if (onOpenIntake) onOpenIntake();
@@ -196,6 +268,40 @@ export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryP
             onRefresh={handleRefresh}
             filteredCount={filteredCount}
           />
+          {activeList && (
+            <ActiveListStrip>
+              <div className="info">
+                {activeList.kind.type === 'smart' ? (
+                  <Sparkles size={13} aria-hidden />
+                ) : (
+                  <List size={13} aria-hidden />
+                )}
+                <span className="name">{activeList.name}</span>
+                {activeList.description ? (
+                  <span className="desc" title={activeList.description}>
+                    {activeList.description}
+                  </span>
+                ) : activeList.kind.type === 'smart' ? (
+                  <span className="desc query" title={activeList.kind.query}>
+                    {activeList.kind.query}
+                  </span>
+                ) : null}
+                <span className="cnt">
+                  {activeList.kind.type === 'manual'
+                    ? `${filteredCount} / ${activeList.kind.item_ids.length} 件`
+                    : `${filteredCount} 件`}
+                </span>
+              </div>
+              <SecondaryButton type="button" onClick={() => openEditDialog(activeList)}>
+                <Pencil size={12} aria-hidden />
+                编辑合集
+              </SecondaryButton>
+              <SecondaryButton type="button" onClick={() => setActiveList(null)}>
+                <X size={12} aria-hidden />
+                退出合集
+              </SecondaryButton>
+            </ActiveListStrip>
+          )}
         </TopbarFloat>
         <GalleryGrid
           base={effectiveBase}

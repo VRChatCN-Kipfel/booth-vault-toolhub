@@ -134,6 +134,7 @@ export interface MigrationProgress {
 
 export interface LoadItemsOptions {
   query?: string;
+  listQuery?: string | null;
   sort?: SortOrder;
   silent?: boolean;
 }
@@ -264,6 +265,7 @@ interface VaultState {
   fallbackFromIndex: boolean;
   error: string | null;
   query: string;
+  listQuery: string | null;
   queryError: string | null;
   sortOrder: SortOrder;
   viewMode: VaultViewMode;
@@ -285,6 +287,7 @@ interface VaultState {
     opts?: { forceRescan?: boolean },
   ) => Promise<void>;
   setQuery: (query: string) => void;
+  setListQuery: (listQuery: string | null) => void;
   setSortOrder: (sortOrder: SortOrder) => void;
   setViewMode: (viewMode: VaultViewMode) => void;
   setCardWidth: (width: number) => void;
@@ -310,6 +313,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   fallbackFromIndex: false,
   error: null,
   query: '',
+  listQuery: null,
   queryError: null,
   sortOrder: 'added_desc',
   viewMode: 'grid',
@@ -332,10 +336,17 @@ export const useVaultStore = create<VaultState>((set, get) => ({
 
   loadItems: async (base, opts) => {
     const seq = ++loadSeq;
-    const query = opts?.query !== undefined ? opts.query : get().query;
+    const baseQuery = opts?.query !== undefined ? opts.query : get().query;
+    const listQuery = opts?.listQuery !== undefined ? opts.listQuery : get().listQuery;
     const sort = opts?.sort !== undefined ? opts.sort : get().sortOrder;
     const silent = opts?.silent ?? false;
-    const trimmedQuery = query.trim();
+    const trimmedBase = baseQuery.trim();
+    const trimmedList = listQuery?.trim() ?? '';
+    const trimmedQuery = trimmedList
+      ? trimmedBase
+        ? `(${trimmedList}) ${trimmedBase}`
+        : trimmedList
+      : trimmedBase;
 
     if (!silent || get().items.length === 0) {
       set({ loading: true });
@@ -432,7 +443,13 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   setQuery: (query) =>
     set((s) => ({
       query,
-      queryError: query.trim() === '' ? null : s.queryError,
+      queryError: query.trim() === '' && !s.listQuery ? null : s.queryError,
+    })),
+
+  setListQuery: (listQuery) =>
+    set((s) => ({
+      listQuery,
+      queryError: !listQuery && s.query.trim() === '' ? null : s.queryError,
     })),
 
   setSortOrder: (sortOrder) => set({ sortOrder }),

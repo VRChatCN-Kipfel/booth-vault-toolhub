@@ -26,6 +26,7 @@ import { cancelTask, retryFailed } from '../lib/task';
 import { openItemFolder } from '../lib/itemActions';
 import { addTag, removeTag, saveOverrides } from '../lib/overrides';
 import { useAppConfigStore } from '../store/appConfigStore';
+import { useListStore, type ManualVaultList } from '../store/listStore';
 import { useUiStore } from '../store/uiStore';
 import { useEscapeLayer } from '../hooks/useEscapeLayer';
 import { openQuickLook } from '../store/quickLookStore';
@@ -596,6 +597,26 @@ const MultiNote = styled.div`
   border-radius: var(--bvt-radius-sm);
 `;
 
+const ListTogglePill = styled.button<{ $active: boolean }>`
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--bvt-pill);
+  border: 1px solid ${({ $active }) => ($active ? 'var(--bvt-accent)' : 'var(--bvt-border)')};
+  background: ${({ $active }) => ($active ? 'var(--bvt-accent-light)' : 'var(--bvt-surface2)')};
+  color: ${({ $active }) => ($active ? 'var(--bvt-accent-deep)' : 'var(--bvt-text2)')};
+  font-size: var(--bvt-fz-xs);
+  cursor: pointer;
+  transition: background-color 0.14s var(--bvt-ease), border-color 0.14s var(--bvt-ease),
+    color 0.14s var(--bvt-ease);
+  &:hover {
+    border-color: var(--bvt-accent);
+    color: ${({ $active }) => ($active ? 'var(--bvt-accent-deep)' : 'var(--bvt-text)')};
+  }
+`;
+
 function formatAddedAt(sec: number): string {
   if (!sec || !Number.isFinite(sec)) return '未知';
   const d = new Date(sec * 1000);
@@ -684,6 +705,14 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
   const setInspectorTab = useVaultStore((s) => s.setInspectorTab);
   const loadItems = useVaultStore((s) => s.loadItems);
   const locateItem = useVaultStore((s) => s.locateItem);
+
+  const lists = useListStore((s) => s.lists);
+  const toggleItemInManualList = useListStore((s) => s.toggleItemInManualList);
+  const openCreateListDialog = useListStore((s) => s.openCreateDialog);
+  const manualLists = useMemo(
+    () => lists.filter((l): l is ManualVaultList => l.kind.type === 'manual'),
+    [lists],
+  );
 
   const tasks = useTaskStore((s) => s.tasks);
   const clearCompletedDownloads = useTaskStore((s) => s.clearCompletedDownloads);
@@ -1170,6 +1199,43 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                         {overrideBusy ? '保存中…' : '保存备注'}
                       </SecondaryButton>
                     </NoteActions>
+                  </Editor>
+
+                  <Editor aria-label="所属合集">
+                    <EditorHeading>
+                      所属合集
+                      <TextButton
+                        type="button"
+                        onClick={() => openCreateListDialog('manual')}
+                      >
+                        + 新建
+                      </TextButton>
+                    </EditorHeading>
+                    {manualLists.length === 0 ? (
+                      <span style={{ color: 'var(--bvt-text3)', fontSize: 'var(--bvt-fz-xs)' }}>
+                        暂无普通合集
+                      </span>
+                    ) : (
+                      <ChipRow>
+                        {manualLists.map((list) => {
+                          const included = list.kind.item_ids.includes(activeItem.meta.item_id);
+                          return (
+                            <ListTogglePill
+                              key={list.id}
+                              type="button"
+                              aria-pressed={included}
+                              $active={included}
+                              onClick={() =>
+                                void toggleItemInManualList(list.id, activeItem.meta.item_id)
+                              }
+                            >
+                              {included && <Check size={11} aria-hidden />}
+                              {list.name}
+                            </ListTogglePill>
+                          );
+                        })}
+                      </ChipRow>
+                    )}
                   </Editor>
 
                   {activeItem.meta.description_excerpt && (

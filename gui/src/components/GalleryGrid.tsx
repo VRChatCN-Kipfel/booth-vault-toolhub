@@ -26,6 +26,7 @@ import { coverUrl } from '../lib/coverUrl';
 import { boothItemUrl } from '../lib/booth';
 import { openItemFolder } from '../lib/itemActions';
 import { useAppConfigStore } from '../store/appConfigStore';
+import { useListStore } from '../store/listStore';
 import { openQuickLook } from '../store/quickLookStore';
 import { useUiStore } from '../store/uiStore';
 import {
@@ -675,12 +676,27 @@ export function GalleryGrid({
   const setCategoryFilter = useVaultStore((s) => s.setCategoryFilter);
   const setQuickFilter = useVaultStore((s) => s.setQuickFilter);
 
+  const lists = useListStore((s) => s.lists);
+  const activeListId = useListStore((s) => s.activeListId);
+
+  const activeList = useMemo(
+    () => (activeListId ? lists.find((l) => l.id === activeListId) ?? null : null),
+    [lists, activeListId],
+  );
+
+  const manualItemIdsKey =
+    activeList?.kind.type === 'manual' ? activeList.kind.item_ids.join(',') : null;
+
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
-  const filteredItems = useMemo(
-    () => filterVaultItems(items, { categoryFilter, hideAdult, quickFilter }),
-    [items, categoryFilter, hideAdult, quickFilter],
-  );
+  const filteredItems = useMemo(() => {
+    const baseFiltered = filterVaultItems(items, { categoryFilter, hideAdult, quickFilter });
+    if (manualItemIdsKey !== null) {
+      const idSet = new Set(manualItemIdsKey ? manualItemIdsKey.split(',') : []);
+      return baseFiltered.filter((item) => idSet.has(item.meta.item_id));
+    }
+    return baseFiltered;
+  }, [items, categoryFilter, hideAdult, quickFilter, manualItemIdsKey]);
 
   useEffect(() => {
     const visibleIds = new Set(filteredItems.map((item) => item.meta.item_id));
@@ -700,11 +716,22 @@ export function GalleryGrid({
   const selectFromList = useCallback(
     (id: string, modifiers: SelectionModifiers) => {
       const state = useVaultStore.getState();
-      const visible = filterVaultItems(state.items, {
+      const baseVisible = filterVaultItems(state.items, {
         categoryFilter: state.categoryFilter,
         hideAdult: state.hideAdult,
         quickFilter: state.quickFilter,
       });
+      const listState = useListStore.getState();
+      const currentList = listState.activeListId
+        ? listState.lists.find((l) => l.id === listState.activeListId)
+        : undefined;
+      const visible =
+        currentList?.kind.type === 'manual'
+          ? (() => {
+              const idSet = new Set(currentList.kind.item_ids);
+              return baseVisible.filter((item) => idSet.has(item.meta.item_id));
+            })()
+          : baseVisible;
       const index = visible.findIndex((item) => item.meta.item_id === id);
       if (index < 0) return;
       const anchor = selectionAnchorRef.current;
@@ -868,8 +895,8 @@ export function GalleryGrid({
       .slice(0, 64)
       .map((it) => it.meta.item_id)
       .join(',');
-    return `${viewMode}|${cols}|${sortOrder}|${query}|${categoryFilter ?? ''}|${hideAdult}|${quickFilter}|${filteredItems.length}|${sample}`;
-  }, [viewMode, cols, sortOrder, query, categoryFilter, hideAdult, quickFilter, filteredItems]);
+    return `${viewMode}|${cols}|${sortOrder}|${query}|${categoryFilter ?? ''}|${hideAdult}|${quickFilter}|${activeListId ?? ''}|${manualItemIdsKey ?? ''}|${filteredItems.length}|${sample}`;
+  }, [viewMode, cols, sortOrder, query, categoryFilter, hideAdult, quickFilter, activeListId, manualItemIdsKey, filteredItems]);
 
   const snapshotVisiblePositions = useCallback(() => {
     const scroller = scrollRef.current;
@@ -1234,6 +1261,7 @@ export function GalleryGrid({
     setQuery('');
     setCategoryFilter(null);
     setQuickFilter('all');
+    useListStore.getState().setActiveList(null);
   };
 
   const virtualRows = rowVirtualizer.getVirtualItems();

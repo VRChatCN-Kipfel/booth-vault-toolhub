@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react';
+import { useEffect, useMemo, type ReactNode } from 'react';
 import { useDroppable } from '@dnd-kit/core';
 import styled, { css } from 'styled-components';
 import {
@@ -6,8 +6,13 @@ import {
   Clock,
   Folder,
   LayoutGrid,
+  List,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
+  Plus,
+  Sparkles,
+  Trash2,
   type LucideIcon,
 } from 'lucide-react';
 import { useThemeStore, resolveMode } from '../store/themeStore';
@@ -17,6 +22,9 @@ import {
   isItemOutdated,
   useVaultStore,
 } from '../store/vaultStore';
+import { useListStore, type VaultList } from '../store/listStore';
+import { confirmation } from './Dialog';
+import { ListDialog } from './ListDialog';
 import { APP_ICON_SRC, FONTS, motifSidebarSrc, THEME_NAMES, THEMES } from '../theme/themes';
 import { brandMark } from '../theme/chrome';
 import { ModeToggle } from './ModeToggle';
@@ -374,6 +382,76 @@ const EmptyCategoryHint = styled.div`
   color: var(--bvt-text3);
 `;
 
+const SectionAddBtn = styled.button`
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--bvt-radius-sm);
+  background: transparent;
+  color: var(--bvt-text3);
+  cursor: pointer;
+  &:hover {
+    background: var(--bvt-hover);
+    color: var(--bvt-text);
+  }
+`;
+
+const ListActions = styled.span`
+  flex: none;
+  display: none;
+  align-items: center;
+  gap: 2px;
+`;
+
+const ListRowWrap = styled.div<{ $over?: boolean }>`
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--bvt-radius);
+  outline: ${({ $over }) => ($over ? '2px solid var(--bvt-accent)' : 'none')};
+  outline-offset: -2px;
+  background: ${({ $over }) => ($over ? 'var(--bvt-sel-bg)' : 'transparent')};
+  &:hover ${ListActions}, &:focus-within ${ListActions} {
+    display: inline-flex;
+  }
+  &:hover .list-cnt, &:focus-within .list-cnt {
+    display: none;
+  }
+`;
+
+const ListActionBtn = styled.button`
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--bvt-radius-sm);
+  background: transparent;
+  color: var(--bvt-text3);
+  cursor: pointer;
+  &:hover {
+    background: var(--bvt-hover);
+    color: var(--bvt-text);
+  }
+  &.danger:hover {
+    background: var(--bvt-danger-l);
+    color: var(--bvt-danger);
+  }
+`;
+
+function ListDropTarget({ listId, children }: { listId: string; children: ReactNode }) {
+  const { setNodeRef, isOver } = useDroppable({ id: `list:${listId}`, data: { listId } });
+  return (
+    <ListRowWrap ref={setNodeRef} data-drop-list={listId} $over={isOver}>
+      {children}
+    </ListRowWrap>
+  );
+}
+
 const Footer = styled.div<{ $collapsed: boolean }>`
   flex: none;
   display: flex;
@@ -473,20 +551,29 @@ export function Sidebar({
   const setQuickFilter = useVaultStore((s) => s.setQuickFilter);
   const setSortOrder = useVaultStore((s) => s.setSortOrder);
   const toggleSidebar = useVaultStore((s) => s.toggleSidebar);
+  const lists = useListStore((s) => s.lists);
+  const activeListId = useListStore((s) => s.activeListId);
+  const loadLists = useListStore((s) => s.loadLists);
+  const setActiveList = useListStore((s) => s.setActiveList);
+  const openCreateDialog = useListStore((s) => s.openCreateDialog);
+  const openEditDialog = useListStore((s) => s.openEditDialog);
+  const deleteList = useListStore((s) => s.deleteList);
   const collapseMode = usePreferences((s) => s.collapseMode);
   const setCollapseMode = usePreferences((s) => s.setCollapseMode);
   const hidden = collapseMode === 'hidden' && sidebarCollapsed;
+
+  useEffect(() => {
+    void loadLists();
+  }, [loadLists]);
 
   const resolved = resolveMode(mode, systemTheme);
   const pal = THEMES[theme][resolved];
   const mod = detectPlatform() === 'mac' ? '⌘' : 'Ctrl ';
 
-  const { categories, recentCount, missingCount, outdatedCount, alertCount } = useMemo(() => {
+  const { categories, recentCount, alertCount } = useMemo(() => {
     const cutoff = Math.floor(Date.now() / 1000) - RECENT_WINDOW_SECS;
     const catMap = new Map<string, number>();
     let recent = 0;
-    let missing = 0;
-    let outdated = 0;
     let alert = 0;
 
     for (const item of vaultItems) {
@@ -495,8 +582,6 @@ export function Sidebar({
       if (item.meta.added_at >= cutoff) recent += 1;
       const isMissing = item.meta.missing_three_piece.length > 0;
       const isOut = isItemOutdated(item);
-      if (isMissing) missing += 1;
-      if (isOut) outdated += 1;
       if (isMissing || isOut) alert += 1;
     }
 
@@ -507,19 +592,28 @@ export function Sidebar({
     return {
       categories: sortedCats,
       recentCount: recent,
-      missingCount: missing,
-      outdatedCount: outdated,
       alertCount: alert,
     };
   }, [vaultItems]);
 
-  const isAllActive = active === 'gallery' && categoryFilter === null && quickFilter === 'all';
+  const isAllActive =
+    active === 'gallery' && activeListId === null && categoryFilter === null && quickFilter === 'all';
   const isRecentActive =
-    active === 'gallery' && categoryFilter === null && quickFilter === 'recent';
-  const isAlertActive =
     active === 'gallery' &&
+    activeListId === null &&
     categoryFilter === null &&
-    (quickFilter === 'missing' || quickFilter === 'outdated');
+    quickFilter === 'recent';
+  const isAlertActive = active === 'updates';
+
+  const handleDeleteList = async (list: VaultList) => {
+    const ok = await confirmation('删除合集', `确定删除合集「${list.name}」吗？\n删除后可通过撤销提示恢复。`);
+    if (!ok) return;
+    try {
+      await deleteList(list.id);
+    } catch {
+      return;
+    }
+  };
 
   return (
     <Wrap $collapsed={sidebarCollapsed} $hidden={hidden} aria-hidden={hidden}>
@@ -557,6 +651,7 @@ export function Sidebar({
               aria-current={isAllActive ? 'page' : undefined}
               title={`全部藏品（${vaultItems.length}）`}
               onClick={() => {
+                setActiveList(null);
                 setCategoryFilter(null);
                 setQuickFilter('all');
                 onNavigate('gallery');
@@ -580,6 +675,7 @@ export function Sidebar({
               aria-current={isRecentActive ? 'page' : undefined}
               title="最近入库"
               onClick={() => {
+                setActiveList(null);
                 setCategoryFilter(null);
                 setQuickFilter('recent');
                 setSortOrder('added_desc');
@@ -602,9 +698,7 @@ export function Sidebar({
               aria-current={isAlertActive ? 'page' : undefined}
               title={alertCount > 0 ? `更新提醒（${alertCount}）` : '更新提醒'}
               onClick={() => {
-                setCategoryFilter(null);
-                setQuickFilter(missingCount > 0 || outdatedCount === 0 ? 'missing' : 'outdated');
-                onNavigate('gallery');
+                onNavigate('updates');
               }}
             >
               <NavIconWrap>
@@ -629,14 +723,15 @@ export function Sidebar({
               <EmptyCategoryHint>暂无分类</EmptyCategoryHint>
             ) : (
               categories.map(([cat, count]) => {
-                const catActive = active === 'gallery' && categoryFilter === cat;
+                const catActive = active === 'gallery' && activeListId === null && categoryFilter === cat;
                 return <CategoryDropTarget key={cat} category={cat}>
                   <CategoryItem
                     type="button"
                     $active={catActive}
                     title={`${cat}（${count}）`}
                     onClick={() => {
-                      if (categoryFilter === cat) {
+                      setActiveList(null);
+                      if (categoryFilter === cat && activeListId === null) {
                         setCategoryFilter(null);
                       } else {
                         setCategoryFilter(cat);
@@ -650,6 +745,78 @@ export function Sidebar({
                     <span className="cnt">{count}</span>
                   </CategoryItem>
                 </CategoryDropTarget>;
+              })
+            )}
+          </CategorySection>
+
+          <CategorySection $collapsed={sidebarCollapsed}>
+            <SectionLabel $collapsed={sidebarCollapsed}>
+              <span>合集</span>
+              <SectionAddBtn
+                type="button"
+                aria-label="新建合集"
+                title="新建合集"
+                onClick={() => openCreateDialog('manual')}
+              >
+                <Plus size={12} aria-hidden />
+              </SectionAddBtn>
+            </SectionLabel>
+            {lists.length === 0 ? (
+              <EmptyCategoryHint>暂无合集</EmptyCategoryHint>
+            ) : (
+              lists.map((list) => {
+                const listActive = active === 'gallery' && activeListId === list.id;
+                const isSmart = list.kind.type === 'smart';
+                const rowContent = (
+                  <CategoryItem
+                    type="button"
+                    $active={listActive}
+                    title={
+                      isSmart && list.kind.type === 'smart'
+                        ? `${list.name} · ${list.kind.query}`
+                        : `${list.name}（${list.kind.type === 'manual' ? list.kind.item_ids.length : 0}）`
+                    }
+                    onClick={() => {
+                      setCategoryFilter(null);
+                      setQuickFilter('all');
+                      setActiveList(list.id);
+                      onNavigate('gallery');
+                    }}
+                  >
+                    {isSmart ? <Sparkles aria-hidden /> : <List aria-hidden />}
+                    <span className="name">{list.name}</span>
+                    {!isSmart && list.kind.type === 'manual' && (
+                      <span className="cnt list-cnt">{list.kind.item_ids.length}</span>
+                    )}
+                    <ListActions onClick={(e) => e.stopPropagation()}>
+                      <ListActionBtn
+                        type="button"
+                        aria-label={`编辑合集 ${list.name}`}
+                        title="编辑合集"
+                        onClick={() => openEditDialog(list)}
+                      >
+                        <Pencil size={11} aria-hidden />
+                      </ListActionBtn>
+                      <ListActionBtn
+                        type="button"
+                        className="danger"
+                        aria-label={`删除合集 ${list.name}`}
+                        title="删除合集"
+                        onClick={() => void handleDeleteList(list)}
+                      >
+                        <Trash2 size={11} aria-hidden />
+                      </ListActionBtn>
+                    </ListActions>
+                  </CategoryItem>
+                );
+
+                return isSmart ? (
+                  <ListRowWrap key={list.id}>{rowContent}</ListRowWrap>
+                ) : (
+                  <ListDropTarget key={list.id} listId={list.id}>
+                    {rowContent}
+                  </ListDropTarget>
+                );
               })
             )}
           </CategorySection>
@@ -705,6 +872,7 @@ export function Sidebar({
           </ModeSlot>
         </Footer>
       </Inner>
+      <ListDialog />
     </Wrap>
   );
 }

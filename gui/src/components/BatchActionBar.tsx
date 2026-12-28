@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import styled from 'styled-components';
 import { createPortal } from 'react-dom';
 import { useDndContext, useDndMonitor } from '@dnd-kit/core';
-import { Tag, Wrench, X } from 'lucide-react';
+import { FolderPlus, Plus, Tag, Wrench, X } from 'lucide-react';
 import { filterVaultItems, useVaultStore } from '../store/vaultStore';
+import { useListStore, type ManualVaultList } from '../store/listStore';
 import { addTag } from '../lib/overrides';
 import { repairItems } from '../lib/repair';
 import { SecondaryButton, Input } from './ui';
@@ -30,34 +31,171 @@ const Bar = styled.div.attrs({ className: 'bvt-glass' })`
   .hint { color: var(--bvt-text3); font-size: var(--bvt-fz-xs); white-space: nowrap; }
 `;
 
+const PickerWrap = styled.div`
+  position: relative;
+  display: inline-flex;
+`;
+
+const PickerMenu = styled.div.attrs({ className: 'bvt-glass' })`
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  min-width: 180px;
+  max-width: 240px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: var(--bvt-radius);
+  box-shadow: var(--bvt-shadow-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+`;
+
+const PickerItem = styled.button`
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: none;
+  border-radius: var(--bvt-radius-sm);
+  background: transparent;
+  color: var(--bvt-text);
+  font-size: var(--bvt-fz-xs);
+  text-align: left;
+  cursor: pointer;
+  &:hover {
+    background: var(--bvt-hover);
+  }
+  .label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cnt {
+    flex: none;
+    color: var(--bvt-text3);
+    font-variant-numeric: tabular-nums;
+  }
+`;
+
 export function BatchActionBar() {
   const selectedIds = useVaultStore((s) => s.selectedIds);
   const setSelection = useVaultStore((s) => s.setSelection);
+  const lists = useListStore((s) => s.lists);
+  const activeListId = useListStore((s) => s.activeListId);
+  const addItemsToManualList = useListStore((s) => s.addItemsToManualList);
+  const openCreateDialog = useListStore((s) => s.openCreateDialog);
+  const manualLists = useMemo(
+    () => lists.filter((l): l is ManualVaultList => l.kind.type === 'manual'),
+    [lists],
+  );
   const { active } = useDndContext();
   const [tagOpen, setTagOpen] = useState(false);
+  const [listPickerOpen, setListPickerOpen] = useState(false);
   const [tag, setTag] = useState('');
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (tagOpen) inputRef.current?.focus();
   }, [tagOpen]);
+  useEffect(() => {
+    if (!listPickerOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+        setListPickerOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setListPickerOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [listPickerOpen]);
   useDndMonitor({
-    onDragStart() { setTagOpen(false); },
+    onDragStart() {
+      setTagOpen(false);
+      setListPickerOpen(false);
+    },
     onDragEnd() { setBusy(false); },
     onDragCancel() { setBusy(false); },
   });
   if (selectedIds.length < 2 || active || busy) return null;
   const state = useVaultStore.getState();
-  const visible = new Set(filterVaultItems(state.items, state).map((item) => item.meta.item_id));
+  const baseVisible = filterVaultItems(state.items, state);
+  const currentList = activeListId ? lists.find((l) => l.id === activeListId) : undefined;
+  const manualIdSet =
+    currentList?.kind.type === 'manual' ? new Set(currentList.kind.item_ids) : null;
+  const visible = new Set(
+    (manualIdSet ? baseVisible.filter((item) => manualIdSet.has(item.meta.item_id)) : baseVisible)
+      .map((item) => item.meta.item_id),
+  );
   const items = state.items.filter((item) => visible.has(item.meta.item_id) && selectedIds.includes(item.meta.item_id));
   if (items.length < 2) return null;
   const run = (action: () => Promise<void>) => {
     setBusy(true);
     void action().finally(() => setBusy(false));
   };
+  const itemIds = items.map((item) => item.meta.item_id);
   return createPortal(
     <Bar role="toolbar" aria-label="批量藏品操作">
       <span>已选 {items.length} 项</span>
+      <PickerWrap ref={pickerRef}>
+        <SecondaryButton
+          type="button"
+          onClick={() => {
+            setTagOpen(false);
+            setListPickerOpen((v) => !v);
+          }}
+        >
+          <FolderPlus size={13} />
+          加入合集
+        </SecondaryButton>
+        {listPickerOpen && (
+          <PickerMenu role="menu" aria-label="选择目标合集">
+            {manualLists.map((list) => (
+              <PickerItem
+                key={list.id}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setListPickerOpen(false);
+                  void addItemsToManualList(list.id, itemIds);
+                }}
+              >
+                <span className="label">{list.name}</span>
+                <span className="cnt">{list.kind.item_ids.length}</span>
+              </PickerItem>
+            ))}
+            <PickerItem
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setListPickerOpen(false);
+                openCreateDialog('manual');
+              }}
+            >
+              <span className="label" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Plus size={12} aria-hidden />
+                新建普通合集
+              </span>
+            </PickerItem>
+          </PickerMenu>
+        )}
+      </PickerWrap>
       {tagOpen ? (
         <Input ref={inputRef} value={tag} aria-label="批量添加标签" placeholder="自定义标签" style={{ width: 140 }} onChange={(event) => setTag(event.target.value)} onKeyDown={(event) => {
           event.stopPropagation();
@@ -66,9 +204,9 @@ export function BatchActionBar() {
           }
           if (event.key === 'Escape') setTagOpen(false);
         }} />
-      ) : <SecondaryButton type="button" onClick={() => setTagOpen(true)}><Tag size={13} />批量加标签</SecondaryButton>}
+      ) : <SecondaryButton type="button" onClick={() => { setListPickerOpen(false); setTagOpen(true); }}><Tag size={13} />批量加标签</SecondaryButton>}
       <SecondaryButton type="button" onClick={() => run(() => repairItems(items))}><Wrench size={13} />修复三件套</SecondaryButton>
-      <SecondaryButton type="button" onClick={() => { setSelection([], null); setTagOpen(false); }}><X size={13} />取消选择</SecondaryButton>
+      <SecondaryButton type="button" onClick={() => { setSelection([], null); setTagOpen(false); setListPickerOpen(false); }}><X size={13} />取消选择</SecondaryButton>
       <span className="hint">聚焦卡片按 D 归类</span>
     </Bar>,
     document.body,
