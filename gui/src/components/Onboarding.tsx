@@ -293,15 +293,16 @@ const DriverStyle = createGlobalStyle`
 
   .driver-active .driver-active-element-raised {
     border-radius: var(--bvt-radius-overlay);
-    outline: 1.5px solid color-mix(in srgb, var(--bvt-accent) 72%, transparent);
+    outline: 2px solid var(--bvt-accent);
     outline-offset: 8px;
-    box-shadow: none;
+    box-shadow: 0 0 22px 8px color-mix(in srgb, var(--bvt-accent) 34%, transparent);
   }
 
   .driver-active [data-tour='gallery-viewport'].driver-active-element-raised,
   .driver-active [data-tour='audit-shell'].driver-active-element-raised,
   .driver-active [data-tour='inspector-panel'].driver-active-element-raised {
     outline-offset: -2px;
+    box-shadow: inset 0 0 18px 0 color-mix(in srgb, var(--bvt-accent) 28%, transparent);
   }
 
   .bvt-onboarding-popover .driver-popover-arrow-side-left,
