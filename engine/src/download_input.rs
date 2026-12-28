@@ -116,6 +116,84 @@ pub fn parse_download_input(text: &str) -> DownloadInput {
     }
 }
 
+pub struct ValidatedDeeplink {
+    pub(crate) raw: String,
+}
+
+impl ValidatedDeeplink {
+    pub fn into_raw(self) -> String {
+        self.raw
+    }
+}
+
+pub fn validated_paste_deeplinks(text: &str) -> Vec<ValidatedDeeplink> {
+    let mut links = Vec::new();
+    for (start, end) in url_spans(text) {
+        let raw = &text[start..end];
+        if matches!(classify_span(raw), Outcome::Deeplink(_))
+            && !links.iter().any(|link: &ValidatedDeeplink| link.raw == raw)
+        {
+            links.push(ValidatedDeeplink {
+                raw: raw.to_string(),
+            });
+        }
+    }
+    links
+}
+
+pub fn parse_booth_shop_url(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let candidate = if let Some((scheme, has_slashes)) = leading_scheme(trimmed) {
+        if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") || !has_slashes {
+            return None;
+        }
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let parsed = Url::parse(&candidate).ok();
+    let host = parsed
+        .as_ref()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .or_else(|| {
+            let rest = candidate
+                .split_once("://")
+                .map_or(candidate.as_str(), |(_, rest)| rest);
+            fallback_host(rest)
+        })?;
+    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if !is_booth_host(&host_lower) {
+        return None;
+    }
+    let sub = host_lower.strip_suffix(".booth.pm")?;
+    if sub.is_empty() || sub.contains('.') || sub == "www" {
+        return None;
+    }
+    if let Some(url) = parsed.as_ref() {
+        let path = url.path();
+        if path
+            .split('/')
+            .any(|seg| seg.eq_ignore_ascii_case("downloadables"))
+        {
+            return None;
+        }
+        let segments: Vec<&str> = path.split('/').filter(|seg| !seg.is_empty()).collect();
+        if let Some(idx) = segments
+            .iter()
+            .position(|seg| seg.eq_ignore_ascii_case("items"))
+            && segments.get(idx + 1).is_some()
+        {
+            return None;
+        }
+    }
+    let normalized = format!("https://{host_lower}");
+    let shop = shop_subdomain(&normalized);
+    (!shop.is_empty()).then_some(shop)
+}
+
 pub fn resolve_download_request(items: &[String], shop: Option<&str>) -> DownloadRequest {
     let mut item_ids = Vec::new();
     let mut deeplinks = Vec::new();
@@ -1502,6 +1580,54 @@ mod tests {
             assert!(got_bad.targets.is_empty());
             assert!(got_bad.deeplinks.is_empty());
             assert!(got_bad.errors.is_empty());
+        }
+    }
+
+    #[test]
+    fn parse_booth_shop_url_accepts_only_explicit_shop_hosts() {
+        let accepted = [
+            ("https://myshop.booth.pm", "myshop"),
+            ("https://myshop.booth.pm/", "myshop"),
+            ("https://myshop.booth.pm/items", "myshop"),
+            ("https://myshop.booth.pm/items?page=2", "myshop"),
+            ("https://myshop.booth.pm/ja/items", "myshop"),
+            ("http://my_shop.booth.pm", "my_shop"),
+            ("myshop.booth.pm", "myshop"),
+            ("myshop.booth.pm/items", "myshop"),
+            ("  https://MYSHOP.BOOTH.PM/items  ", "myshop"),
+        ];
+        for (input, expected) in accepted {
+            assert_eq!(
+                parse_booth_shop_url(input).as_deref(),
+                Some(expected),
+                "应识别店铺链接：{input}"
+            );
+        }
+
+        let rejected = [
+            "",
+            "   ",
+            "hello world",
+            "今天天气不错",
+            "foo",
+            "muffin",
+            "https://example.com",
+            "https://example.com/items",
+            "https://booth.pm",
+            "https://booth.pm/",
+            "https://www.booth.pm",
+            "booth.pm",
+            "www.booth.pm",
+            "https://a.b.booth.pm",
+            "https://myshop.booth.pm/items/7437723",
+            "https://myshop.booth.pm/downloadables/12345",
+            "https://-.booth.pm",
+            "https://booth.pm.evil.com",
+            "file:///myshop.booth.pm",
+            "myshop.booth.pm extra",
+        ];
+        for input in rejected {
+            assert_eq!(parse_booth_shop_url(input), None, "不应误识别：{input}");
         }
     }
 }

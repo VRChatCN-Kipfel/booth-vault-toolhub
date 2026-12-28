@@ -45,10 +45,11 @@ pub struct DeeplinkSummary {
     pub downloadable_id: Option<String>,
     pub filename: Option<String>,
     pub requires_cookie: bool,
+    pub source: Option<String>,
 }
 
 impl DeeplinkSummary {
-    fn from_input(token: String, input: &DeeplinkInput) -> Self {
+    fn from_input(token: String, input: &DeeplinkInput, source: Option<String>) -> Self {
         match &input.target {
             DeeplinkTarget::Https(link) => Self {
                 token,
@@ -59,6 +60,7 @@ impl DeeplinkSummary {
                 downloadable_id: Some(link.downloadable_id.clone()),
                 filename: None,
                 requires_cookie: true,
+                source: Some("deeplink".to_string()),
             },
             DeeplinkTarget::Handoff(payload) => Self {
                 token,
@@ -69,6 +71,7 @@ impl DeeplinkSummary {
                 downloadable_id: payload.downloadable_id.clone(),
                 filename: payload.downloadable_filename.clone(),
                 requires_cookie: false,
+                source,
             },
         }
     }
@@ -139,7 +142,14 @@ impl PendingDeeplinks {
             ExternalArgVerdict::Ignored => return IngestOutcome::Ignored,
             ExternalArgVerdict::Accepted(input) => {
                 let token = next_opaque_token();
-                let summary = DeeplinkSummary::from_input(token.clone(), &input);
+                let source = tauri::Url::parse(raw).ok().and_then(|url| {
+                    (url.scheme().eq_ignore_ascii_case(TOOL_SCHEME)
+                        && url
+                            .host_str()
+                            .is_some_and(|host| host.eq_ignore_ascii_case("handoff")))
+                    .then(|| "handoff".to_string())
+                });
+                let summary = DeeplinkSummary::from_input(token.clone(), &input, source);
                 while inner.tokens.len() >= MAX_PENDING_TOKENS {
                     if let Some(oldest) = inner.token_order.pop_front() {
                         inner.tokens.remove(&oldest);
@@ -202,6 +212,14 @@ impl PendingDeeplinks {
         let removed = inner.tokens.remove(token).is_some();
         inner.token_order.retain(|t| t != token);
         removed
+    }
+
+    pub fn ingest_validated(
+        &self,
+        link: engine::download_input::ValidatedDeeplink,
+        allow_official: bool,
+    ) -> IngestOutcome {
+        self.ingest(&link.into_raw(), allow_official)
     }
 }
 

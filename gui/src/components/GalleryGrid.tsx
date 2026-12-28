@@ -7,10 +7,12 @@ import {
   useRef,
   useState,
   type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from 'react';
 import styled, { css, keyframes } from 'styled-components';
-import { useVirtualizer } from '@tanstack/react-virtual';
-import { openPath, openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
+import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
+import { useDndMonitor, useDraggable } from '@dnd-kit/core';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import {
   AlertTriangle,
   ExternalLink,
@@ -22,17 +24,17 @@ import {
 import { AccentButton, EmptyState, SecondaryButton } from './ui';
 import { coverUrl } from '../lib/coverUrl';
 import { boothItemUrl } from '../lib/booth';
-import { formatBytes } from '../lib/format';
+import { openItemFolder } from '../lib/itemActions';
 import { useAppConfigStore } from '../store/appConfigStore';
+import { openQuickLook } from '../store/quickLookStore';
 import { useUiStore } from '../store/uiStore';
 import {
-  effectiveCategory,
   filterVaultItems,
   isItemOutdated,
-  itemAbsPath,
   useVaultStore,
   type EffectiveItem,
 } from '../store/vaultStore';
+import { GalleryListRow, LIST_ROW_HEIGHT } from './GalleryListRow';
 
 export interface GalleryGridProps {
   base?: string | null;
@@ -45,7 +47,6 @@ export interface GalleryGridProps {
 const GRID_GAP = 16;
 const GRID_PAD_X = 20;
 const CARD_META_HEIGHT = 66;
-const LIST_ROW_HEIGHT = 52;
 const MAX_FLIP_NODES = 48;
 
 const skeletonPulse = keyframes`
@@ -149,7 +150,12 @@ const HoverBar = styled.div`
     transform calc(160ms / var(--bvt-anim)) var(--bvt-ease-out) 40ms;
 `;
 
-const CardShell = styled.article<{ $active: boolean; $selected: boolean; $highlight: boolean }>`
+const CardShell = styled.article<{
+  $active: boolean;
+  $selected: boolean;
+  $highlight: boolean;
+  $dragging: boolean;
+}>`
   position: relative;
   display: flex;
   flex-direction: column;
@@ -166,6 +172,7 @@ const CardShell = styled.article<{ $active: boolean; $selected: boolean; $highli
         : 'none'};
   overflow: hidden;
   cursor: pointer;
+  opacity: ${({ $dragging }) => ($dragging ? 0.35 : 1)};
   will-change: transform;
   transition: transform calc(160ms / var(--bvt-anim)) var(--bvt-ease-out),
     border-color calc(140ms / var(--bvt-anim)) var(--bvt-ease-out),
@@ -330,82 +337,6 @@ const ListHeader = styled.div`
   }
 `;
 
-const VirtualListRow = styled.div<{ $active: boolean; $selected: boolean; $highlight: boolean }>`
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: ${LIST_ROW_HEIGHT - 4}px;
-  display: grid;
-  grid-template-columns: 24px 86px minmax(140px, 1.8fr) minmax(90px, 1fr) 100px 76px 92px;
-  align-items: center;
-  gap: var(--bvt-s2);
-  padding: 0 var(--bvt-s3);
-  border-radius: var(--bvt-radius);
-  border: 1px solid
-    ${({ $active, $selected }) => ($active || $selected ? 'var(--bvt-accent)' : 'transparent')};
-  background: ${({ $active, $selected }) =>
-    $active || $selected ? 'var(--bvt-sel-bg)' : 'var(--bvt-surface)'};
-  color: var(--bvt-text);
-  font-size: var(--bvt-fz-sm);
-  cursor: pointer;
-  transition: background-color 0.14s var(--bvt-ease), border-color 0.14s var(--bvt-ease);
-
-  ${({ $highlight }) =>
-    $highlight &&
-    css`
-      animation: ${breatheHighlight} 1200ms ease-in-out 1;
-    `}
-
-  &:hover {
-    background: ${({ $active, $selected }) =>
-      $active || $selected ? 'var(--bvt-sel-bg)' : 'var(--bvt-hover)'};
-  }
-
-  .mono {
-    font-family: var(--bvt-mono);
-    font-size: var(--bvt-fz-xs);
-    color: var(--bvt-text2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .ellipsis {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .muted {
-    color: var(--bvt-text2);
-    font-size: var(--bvt-fz-xs);
-  }
-
-  .size {
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-    font-size: var(--bvt-fz-xs);
-    color: var(--bvt-text2);
-  }
-
-  .actions {
-    display: inline-flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 2px;
-  }
-
-  @media (max-width: 860px) {
-    grid-template-columns: 20px 76px minmax(100px, 1fr) 70px 84px;
-    .col-shop,
-    .col-cat {
-      display: none;
-    }
-  }
-`;
-
 const SkeletonGrid = styled.div<{ $cols: number }>`
   display: grid;
   grid-template-columns: repeat(${({ $cols }) => $cols}, minmax(0, 1fr));
@@ -448,11 +379,78 @@ const EmptyActions = styled.div`
   gap: var(--bvt-s2);
 `;
 
+const Marquee = styled.div`
+  position: fixed;
+  z-index: 10;
+  pointer-events: none;
+  border: 1px solid var(--bvt-accent);
+  border-radius: var(--bvt-radius-sm);
+  background: color-mix(in srgb, var(--bvt-accent) 12%, transparent);
+`;
+
+interface SelectionModifiers {
+  toggle?: boolean;
+  range?: boolean;
+}
+
+interface MarqueeState {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  currentX: number;
+  currentY: number;
+  baseIds: string[];
+  selecting: boolean;
+}
+
+interface MarqueeRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+function rangeIds(items: EffectiveItem[], from: number, to: number): string[] {
+  const start = Math.max(0, Math.min(from, to));
+  const end = Math.min(items.length - 1, Math.max(from, to));
+  return items.slice(start, end + 1).map((item) => item.meta.item_id);
+}
+
+function marqueeRect(startX: number, startY: number, endX: number, endY: number): MarqueeRect {
+  return {
+    left: Math.min(startX, endX),
+    top: Math.min(startY, endY),
+    width: Math.abs(endX - startX),
+    height: Math.abs(endY - startY),
+  };
+}
+
+function isNativeDragActive(): boolean {
+  const value = document.body.dataset.dragging;
+  return value !== undefined && value !== 'false';
+}
+
 function isEditableTarget(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
-  if (el.isContentEditable) return true;
-  const tag = el.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  return Boolean(el.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]'));
+}
+
+function keyboardBlocked(e: KeyboardEvent): boolean {
+  if (
+    e.defaultPrevented ||
+    e.isComposing ||
+    e.keyCode === 229 ||
+    isNativeDragActive() ||
+    document.body.classList.contains('driver-active') ||
+    document.querySelector('[aria-modal="true"]')
+  ) {
+    return true;
+  }
+  if (!(e.target instanceof Element)) return false;
+  if (isEditableTarget(e.target)) return true;
+  const item = e.target.closest('[data-gallery-item]');
+  const control = e.target.closest('button, a, [role="button"], [role="menu"], [role="dialog"]');
+  return control !== null && control !== item;
 }
 
 interface CardItemProps {
@@ -460,7 +458,9 @@ interface CardItemProps {
   active: boolean;
   selected: boolean;
   highlight: boolean;
-  onSelect: (id: string, multi: boolean) => void;
+  focusable: boolean;
+  onSelect: (id: string, modifiers: SelectionModifiers) => void;
+  onFocus: (id: string) => void;
   onDoubleClick?: (item: EffectiveItem) => void;
   onOpenFolder: (item: EffectiveItem) => void;
   onOpenBooth: (id: string) => void;
@@ -472,13 +472,25 @@ const CoverCard = memo(function CoverCard({
   active,
   selected,
   highlight,
+  focusable,
   onSelect,
+  onFocus,
   onDoubleClick,
   onOpenFolder,
   onOpenBooth,
   onInspect,
 }: CardItemProps) {
   const imgRef = useRef<HTMLImageElement>(null);
+  const cardRef = useRef<HTMLElement>(null);
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } = useDraggable({
+    id: item.meta.item_id,
+    data: { item },
+    attributes: {
+      role: 'button',
+      roleDescription: '可拖拽藏品',
+      tabIndex: focusable ? 0 : -1,
+    },
+  });
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -488,6 +500,12 @@ const CoverCard = memo(function CoverCard({
     () => (item.meta.has_cover ? coverUrl(itemId, coverVer) : ''),
     [item.meta.has_cover, itemId, coverVer],
   );
+
+  useEffect(() => {
+    if (!isDragging) return;
+    const frame = window.requestAnimationFrame(() => cardRef.current?.focus({ preventScroll: true }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [isDragging]);
 
   useEffect(() => {
     setFailed(false);
@@ -502,18 +520,41 @@ const CoverCard = memo(function CoverCard({
   const missingCount = item.meta.missing_three_piece.length;
   const outdated = isItemOutdated(item);
 
-  const handleClick = (e: MouseEvent) => {
-    onSelect(itemId, e.ctrlKey || e.metaKey);
+  const handleClick = (e: MouseEvent<HTMLElement>) => {
+    if (e.defaultPrevented || e.button !== 0) return;
+    if (e.target instanceof Element && e.target.closest('button, a, input, textarea, select')) return;
+    e.currentTarget.focus({ preventScroll: true });
+    onSelect(itemId, {
+      toggle: e.ctrlKey || e.metaKey,
+      range: e.shiftKey,
+    });
   };
 
   return (
     <CardShell
+      ref={(node) => {
+        cardRef.current = node;
+        setNodeRef(node);
+        setActivatorNodeRef(node);
+      }}
+      {...attributes}
+      {...listeners}
       data-item-id={itemId}
+      data-gallery-item={itemId}
+      aria-label={`${item.meta.title || itemId}，${item.meta.shop_name || '未知店铺'}；按 D 开始归类`}
+      aria-selected={selected}
       $active={active}
       $selected={selected}
       $highlight={highlight}
+      $dragging={isDragging}
+      onFocus={(e) => {
+        if (e.target === e.currentTarget) onFocus(itemId);
+      }}
       onClick={handleClick}
-      onDoubleClick={() => onDoubleClick?.(item)}
+      onDoubleClick={(e) => {
+        if (e.target instanceof Element && e.target.closest('button, a')) return;
+        onDoubleClick?.(item);
+      }}
     >
       <CoverBox>
         {src && !failed ? (
@@ -596,7 +637,15 @@ export function GalleryGrid({
   onOpenIntake,
 }: GalleryGridProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState(960);
+  const [marquee, setMarquee] = useState<MarqueeState | null>(null);
+  const pinnedRowRef = useRef<number | null>(null);
+  const marqueeRef = useRef<MarqueeState | null>(null);
+  const selectionAnchorRef = useRef<number | null>(null);
+  const focusIdRef = useRef<string | null>(null);
+
+  const setSelection = useVaultStore((s) => s.setSelection);
 
   const boothRoot = useAppConfigStore((s) => s.boothRoot);
   const defaultBoothRoot = useAppConfigStore((s) => s.defaultBoothRoot);
@@ -621,7 +670,6 @@ export function GalleryGrid({
   const migration = useVaultStore((s) => s.migration);
 
   const loadItems = useVaultStore((s) => s.loadItems);
-  const selectItem = useVaultStore((s) => s.selectItem);
   const openInspector = useVaultStore((s) => s.openInspector);
   const setQuery = useVaultStore((s) => s.setQuery);
   const setCategoryFilter = useVaultStore((s) => s.setCategoryFilter);
@@ -633,6 +681,57 @@ export function GalleryGrid({
     () => filterVaultItems(items, { categoryFilter, hideAdult, quickFilter }),
     [items, categoryFilter, hideAdult, quickFilter],
   );
+
+  useEffect(() => {
+    const visibleIds = new Set(filteredItems.map((item) => item.meta.item_id));
+    const { selectedIds: currentIds, activeId: currentActiveId } = useVaultStore.getState();
+    const nextIds = currentIds.filter((id) => visibleIds.has(id));
+    const nextActiveId = currentActiveId && visibleIds.has(currentActiveId) ? currentActiveId : null;
+    if (nextIds.length !== currentIds.length || nextActiveId !== currentActiveId) {
+      setSelection(nextIds, nextActiveId);
+    }
+  }, [filteredItems, setSelection]);
+
+  useEffect(() => {
+    const anchor = selectionAnchorRef.current;
+    if (anchor !== null && anchor >= filteredItems.length) selectionAnchorRef.current = null;
+  }, [filteredItems]);
+
+  const selectFromList = useCallback(
+    (id: string, modifiers: SelectionModifiers) => {
+      const state = useVaultStore.getState();
+      const visible = filterVaultItems(state.items, {
+        categoryFilter: state.categoryFilter,
+        hideAdult: state.hideAdult,
+        quickFilter: state.quickFilter,
+      });
+      const index = visible.findIndex((item) => item.meta.item_id === id);
+      if (index < 0) return;
+      const anchor = selectionAnchorRef.current;
+      if (modifiers.range && anchor !== null && anchor < visible.length) {
+        const ids = rangeIds(visible, anchor, index);
+        if (modifiers.toggle) {
+          setSelection([...new Set([...state.selectedIds, ...ids])], id);
+        } else {
+          setSelection(ids, id);
+        }
+        focusIdRef.current = id;
+        return;
+      }
+      selectionAnchorRef.current = index;
+      if (modifiers.toggle) {
+        state.selectItem(id, true);
+      } else {
+        state.setSelection([id], id);
+      }
+      focusIdRef.current = useVaultStore.getState().activeId;
+    },
+    [setSelection],
+  );
+
+  const updateFocusId = useCallback((id: string) => {
+    focusIdRef.current = id;
+  }, []);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -666,33 +765,71 @@ export function GalleryGrid({
     return Math.ceil(actualCardWidth + CARD_META_HEIGHT + GRID_GAP + 2);
   }, [actualCardWidth, viewMode]);
 
+  const rowIds = useMemo(
+    () =>
+      Array.from({ length: rowCount }, (_, row) => {
+        const start = viewMode === 'list' ? row : row * cols;
+        return filteredItems.slice(start, start + (viewMode === 'list' ? 1 : cols)).map((item) => item.meta.item_id).join(':');
+      }),
+    [filteredItems, rowCount, cols, viewMode],
+  );
+
+  const keepActiveRow =
+    (range: { startIndex: number; endIndex: number; overscan: number; count: number }) => {
+      const indexes = defaultRangeExtractor(range);
+      const pinned = pinnedRowRef.current;
+      if (pinned !== null && pinned < rowCount && !indexes.includes(pinned)) {
+        indexes.push(pinned);
+        indexes.sort((a, b) => a - b);
+      }
+      return indexes;
+    };
+
+  const clearPinnedRow = useCallback(() => {
+    pinnedRowRef.current = null;
+  }, []);
+
+  useDndMonitor({
+    onDragStart({ active }) {
+      const index = filteredItems.findIndex((item) => item.meta.item_id === String(active.id));
+      if (index < 0) return;
+      const row = viewMode === 'list' ? index : Math.floor(index / cols);
+      pinnedRowRef.current = row;
+    },
+    onDragEnd: clearPinnedRow,
+    onDragCancel: clearPinnedRow,
+    onDragAbort: clearPinnedRow,
+  });
+
   const rowVirtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => estimatedRowHeight,
     overscan: 4,
+    getItemKey: (index) => rowIds[index] ?? index,
+    rangeExtractor: keepActiveRow,
   });
+
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      const id = focusIdRef.current;
+      if (!id) return;
+      const card = scrollRef.current?.querySelector<HTMLElement>(`[data-gallery-item="${CSS.escape(id)}"]`);
+      if (!card) return;
+      if (document.activeElement?.closest('[data-gallery-item]') !== card && activeId === id) {
+        card.focus({ preventScroll: true });
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeId, filteredItems, cols, viewMode]);
 
   useEffect(() => {
     rowVirtualizer.measure();
   }, [rowVirtualizer, estimatedRowHeight, cols, viewMode]);
 
-  const openFolder = useCallback(
-    (item: EffectiveItem) => {
-      const root = effectiveBase || '';
-      const target = itemAbsPath(root, item);
-      if (!target) {
-        setStatus('未配置归档根目录，无法打开目录');
-        return;
-      }
-      void revealItemInDir(target).catch(() =>
-        openPath(target).catch((err) => {
-          setStatus(`打开目录失败：${String(err)}`);
-        }),
-      );
-    },
-    [effectiveBase, setStatus],
-  );
+  const openFolder = useCallback((item: EffectiveItem) => {
+    void openItemFolder(item);
+  }, []);
 
   const openBoothPage = useCallback(
     (id: string) => {
@@ -703,13 +840,10 @@ export function GalleryGrid({
     [setStatus],
   );
 
-  const inspectItem = useCallback(
-    (id: string) => {
-      selectItem(id, false);
-      openInspector('detail');
-    },
-    [selectItem, openInspector],
-  );
+  const inspectItem = useCallback((id: string) => {
+    useVaultStore.getState().selectItem(id, false);
+    openInspector('detail');
+  }, [openInspector]);
 
   // Scroll highlighted card into view when triggered via locateItem.
   useEffect(() => {
@@ -921,21 +1055,140 @@ export function GalleryGrid({
     };
   }, []);
 
-  // Keyboard arrow navigation & Enter to open folder.
+  const updateMarquee = useCallback(
+    (clientX: number, clientY: number) => {
+      const current = marqueeRef.current;
+      const canvas = canvasRef.current;
+      if (!current || !canvas) return;
+      const next = {
+        ...current,
+        currentX: clientX,
+        currentY: clientY,
+        selecting:
+          current.selecting ||
+          Math.abs(clientX - current.startX) >= 4 ||
+          Math.abs(clientY - current.startY) >= 4,
+      };
+      marqueeRef.current = next;
+      setMarquee(next);
+      if (!next.selecting) return;
+
+      const bounds = canvas.getBoundingClientRect();
+      const selection = marqueeRect(
+        current.startX - bounds.left,
+        current.startY - bounds.top,
+        clientX - bounds.left,
+        clientY - bounds.top,
+      );
+      const hits: string[] = [];
+      for (let index = 0; index < filteredItems.length; index += 1) {
+        const row = viewMode === 'list' ? index : Math.floor(index / cols);
+        const col = viewMode === 'list' ? 0 : index % cols;
+        const left = col * (actualCardWidth + GRID_GAP);
+        const top = row * estimatedRowHeight;
+        const width = viewMode === 'list' ? bounds.width : actualCardWidth;
+        const height = viewMode === 'list' ? LIST_ROW_HEIGHT - 4 : estimatedRowHeight - GRID_GAP;
+        if (
+          selection.left < left + width &&
+          selection.left + selection.width > left &&
+          selection.top < top + height &&
+          selection.top + selection.height > top
+        ) {
+          hits.push(filteredItems[index].meta.item_id);
+        }
+      }
+      const ids = [...new Set([...next.baseIds, ...hits])];
+      const anchor = selectionAnchorRef.current;
+      const anchorId = anchor !== null ? filteredItems[anchor]?.meta.item_id : undefined;
+      const active = anchorId && ids.includes(anchorId) ? anchorId : (ids[ids.length - 1] ?? null);
+      setSelection(ids, active);
+    },
+    [filteredItems, viewMode, cols, actualCardWidth, estimatedRowHeight, setSelection],
+  );
+
+  const startMarquee = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || isNativeDragActive()) return;
+    if (!(e.target instanceof Element)) return;
+    if (e.target.closest('button, a, input, textarea, select, [data-no-marquee]')) return;
+    const item = e.target.closest('[data-gallery-item]');
+    if (item) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (e.target !== e.currentTarget && e.target !== canvas && !e.target.hasAttribute('data-gallery-row')) {
+      return;
+    }
+    const additive = e.ctrlKey || e.metaKey;
+    const initial: MarqueeState = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      currentX: e.clientX,
+      currentY: e.clientY,
+      baseIds: additive ? useVaultStore.getState().selectedIds : [],
+      selecting: false,
+    };
+    marqueeRef.current = initial;
+    setMarquee(initial);
+    selectionAnchorRef.current = null;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    e.currentTarget.focus({ preventScroll: true });
+    e.preventDefault();
+  }, []);
+
+  const finishMarquee = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      const current = marqueeRef.current;
+      if (!current || current.pointerId !== e.pointerId) return;
+      if (!current.selecting) setSelection(current.baseIds, current.baseIds[current.baseIds.length - 1] ?? null);
+      marqueeRef.current = null;
+      setMarquee(null);
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    },
+    [setSelection],
+  );
+
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const onScroll = () => {
+      const current = marqueeRef.current;
+      if (current?.selecting) updateMarquee(current.currentX, current.currentY);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !marqueeRef.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      marqueeRef.current = null;
+      setMarquee(null);
+    };
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      scroller.removeEventListener('scroll', onScroll);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [updateMarquee]);
+
+  // Arrow-key selection uses the same anchor as pointer range selection.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.target instanceof Element && e.target.closest('[role=dialog]')) return;
-      if (isEditableTarget(e.target)) return;
-      if (filteredItems.length === 0) return;
+      if (keyboardBlocked(e) || document.querySelector('[data-bvt-quick-look="true"]') || filteredItems.length === 0) return;
 
       const curIdx = activeId
         ? filteredItems.findIndex((it) => it.meta.item_id === activeId)
         : -1;
 
-      if (e.key === 'Enter' && curIdx >= 0) {
+      if ((e.key === 'Enter' || e.key === ' ') && curIdx >= 0) {
+        if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
         e.preventDefault();
-        openFolder(filteredItems[curIdx]);
+        const item = filteredItems[curIdx];
+        if (e.key === ' ') {
+          openQuickLook(item);
+        } else {
+          void openItemFolder(item);
+        }
         return;
       }
 
@@ -953,14 +1206,24 @@ export function GalleryGrid({
           : Math.max(0, Math.min(filteredItems.length - 1, curIdx + delta));
       const target = filteredItems[nextIdx];
       if (!target) return;
-      selectItem(target.meta.item_id, false);
+      focusIdRef.current = target.meta.item_id;
+      if (e.shiftKey) {
+        const anchor = selectionAnchorRef.current ?? (curIdx >= 0 ? curIdx : nextIdx);
+        setSelection(rangeIds(filteredItems, anchor, nextIdx), target.meta.item_id);
+      } else if (e.ctrlKey || e.metaKey) {
+        setSelection(useVaultStore.getState().selectedIds, target.meta.item_id);
+        selectionAnchorRef.current = nextIdx;
+      } else {
+        setSelection([target.meta.item_id], target.meta.item_id);
+        selectionAnchorRef.current = nextIdx;
+      }
       const targetRow = viewMode === 'list' ? nextIdx : Math.floor(nextIdx / cols);
       rowVirtualizer.scrollToIndex(targetRow, { align: 'auto' });
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeId, filteredItems, cols, viewMode, selectItem, openFolder, rowVirtualizer]);
+  }, [activeId, filteredItems, cols, viewMode, setSelection, rowVirtualizer]);
 
   const handleRetry = () => {
     if (onRetry) onRetry();
@@ -974,10 +1237,29 @@ export function GalleryGrid({
   };
 
   const virtualRows = rowVirtualizer.getVirtualItems();
+  const marqueeStyle = marquee?.selecting
+    ? marqueeRect(marquee.startX, marquee.startY, marquee.currentX, marquee.currentY)
+    : null;
 
   return (
     <Container>
-      <ScrollViewport ref={scrollRef} tabIndex={-1} $topInset={topInset}>
+      <ScrollViewport
+        ref={scrollRef}
+        tabIndex={-1}
+        $topInset={topInset}
+        onPointerDown={startMarquee}
+        onPointerMove={(e) => {
+          if (marqueeRef.current?.pointerId === e.pointerId) updateMarquee(e.clientX, e.clientY);
+        }}
+        onPointerUp={finishMarquee}
+        onPointerCancel={finishMarquee}
+        onLostPointerCapture={(e) => {
+          if (marqueeRef.current?.pointerId === e.pointerId) {
+            marqueeRef.current = null;
+            setMarquee(null);
+          }
+        }}
+      >
         {error && (
           <ErrorBanner role="alert" style={{ margin: '0 0 var(--bvt-s3)' }}>
             <AlertTriangle size={16} aria-hidden />
@@ -1055,73 +1337,31 @@ export function GalleryGrid({
               </ListHeader>
             )}
 
-            <VirtualCanvas style={{ height: `${rowVirtualizer.getTotalSize()}px` }}>
+            <VirtualCanvas ref={canvasRef} style={{ height: `${rowVirtualizer.getTotalSize()}px` }}>
               {virtualRows.map((vRow) => {
                 if (viewMode === 'list') {
                   const item = filteredItems[vRow.index];
                   if (!item) return null;
                   const itemId = item.meta.item_id;
-                  const missing = item.meta.missing_three_piece.length > 0;
-                  const outdated = isItemOutdated(item);
                   return (
-                    <VirtualListRow
+                    <GalleryListRow
                       key={itemId}
-                      data-item-id={itemId}
-                      $active={activeId === itemId}
-                      $selected={selectedSet.has(itemId)}
-                      $highlight={highlightItemId === itemId}
-                      style={{ transform: `translateY(${vRow.start}px)` }}
-                      onClick={(e) => selectItem(itemId, e.ctrlKey || e.metaKey)}
-                      onDoubleClick={() => onItemDoubleClick?.(item)}
-                    >
-                      <SemanticDot
-                        $tone={missing ? 'warn' : outdated ? 'accent' : 'ok'}
-                        title={
-                          missing
-                            ? `缺三件套：${item.meta.missing_three_piece.join('、')}`
-                            : outdated
-                              ? '有可用更新'
-                              : '三件套完整'
-                        }
-                      />
-                      <span className="mono">{itemId}</span>
-                      <span className="ellipsis" title={item.meta.title || itemId}>
-                        {item.meta.title || itemId}
-                      </span>
-                      <span className="ellipsis muted col-shop" title={item.meta.shop_name}>
-                        {item.meta.shop_name || '—'}
-                      </span>
-                      <span className="ellipsis muted col-cat">
-                        {effectiveCategory(item) || '未分类'}
-                      </span>
-                      <span className="size">{formatBytes(item.meta.size_bytes)}</span>
-                      <span className="actions" onClick={(e) => e.stopPropagation()}>
-                        <QuickIconBtn
-                          type="button"
-                          onClick={() => openFolder(item)}
-                          title="打开目录"
-                          aria-label="打开目录"
-                        >
-                          <FolderOpen size={14} />
-                        </QuickIconBtn>
-                        <QuickIconBtn
-                          type="button"
-                          onClick={() => openBoothPage(itemId)}
-                          title="打开 BOOTH 页面"
-                          aria-label="打开 BOOTH 页面"
-                        >
-                          <ExternalLink size={14} />
-                        </QuickIconBtn>
-                        <QuickIconBtn
-                          type="button"
-                          onClick={() => inspectItem(itemId)}
-                          title="检视详情"
-                          aria-label="检视详情"
-                        >
-                          <PanelRight size={14} />
-                        </QuickIconBtn>
-                      </span>
-                    </VirtualListRow>
+                      item={item}
+                      active={activeId === itemId}
+                      selected={selectedSet.has(itemId)}
+                      highlight={highlightItemId === itemId}
+                      focusable={activeId === itemId || (activeId === null && vRow.index === 0)}
+                      top={vRow.start}
+                      onFocus={updateFocusId}
+                      onSelect={(e) => selectFromList(itemId, {
+                        toggle: e.ctrlKey || e.metaKey,
+                        range: e.shiftKey,
+                      })}
+                      onDoubleClick={onItemDoubleClick}
+                      onOpenFolder={openFolder}
+                      onOpenBooth={openBoothPage}
+                      onInspect={inspectItem}
+                    />
                   );
                 }
 
@@ -1131,6 +1371,7 @@ export function GalleryGrid({
                   <VirtualGridRow
                     key={vRow.key}
                     $cols={cols}
+                    data-gallery-row={vRow.index}
                     style={{ transform: `translateY(${vRow.start}px)` }}
                   >
                     {rowItems.map((item) => {
@@ -1142,7 +1383,9 @@ export function GalleryGrid({
                           active={activeId === itemId}
                           selected={selectedSet.has(itemId)}
                           highlight={highlightItemId === itemId}
-                          onSelect={selectItem}
+                          focusable={activeId === itemId || (activeId === null && startIdx === 0 && item === rowItems[0])}
+                          onSelect={selectFromList}
+                          onFocus={updateFocusId}
                           onDoubleClick={onItemDoubleClick}
                           onOpenFolder={openFolder}
                           onOpenBooth={openBoothPage}
@@ -1157,6 +1400,7 @@ export function GalleryGrid({
           </>
         )}
       </ScrollViewport>
+      {marqueeStyle && <Marquee style={marqueeStyle} aria-hidden />}
     </Container>
   );
 }

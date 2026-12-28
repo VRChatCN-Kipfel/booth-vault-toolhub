@@ -1693,6 +1693,131 @@ pub fn take_pending_deeplinks(
     pending.take_pending_notices()
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntakePasteInspection {
+    recognized: bool,
+    item_text: String,
+    shop: Option<String>,
+    deeplink_notices: Vec<crate::deeplink::DeeplinkNotice>,
+    errors: Vec<String>,
+}
+
+fn inspect_intake_paste_with(
+    pending: &crate::deeplink::PendingDeeplinks,
+    allow_official: bool,
+    text: String,
+) -> Result<IntakePasteInspection, String> {
+    if text.len() > 64 * 1024 {
+        return Err("粘贴内容超过 64 KiB，请在工作台粘贴框中分批处理".to_string());
+    }
+    let parsed =
+        engine::download_input::resolve_download_request(std::slice::from_ref(&text), None);
+    let item_text = parsed
+        .item_ids
+        .iter()
+        .map(|id| format!("https://booth.pm/ja/items/{id}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let errors = parsed
+        .errors
+        .iter()
+        .map(|error| error.message.clone())
+        .collect();
+    let shop =
+        if parsed.item_ids.is_empty() && parsed.deeplinks.is_empty() && parsed.errors.is_empty() {
+            engine::download_input::parse_booth_shop_url(&text)
+        } else {
+            parsed.shop
+        };
+    let mut notices = Vec::new();
+    for link in engine::download_input::validated_paste_deeplinks(&text) {
+        if let crate::deeplink::IngestOutcome::Emit(notice) =
+            pending.ingest_validated(link, allow_official)
+        {
+            notices.push(notice);
+        }
+    }
+    Ok(IntakePasteInspection {
+        recognized: !item_text.is_empty() || shop.is_some() || !notices.is_empty(),
+        item_text,
+        shop,
+        deeplink_notices: notices,
+        errors,
+    })
+}
+
+#[tauri::command]
+pub fn inspect_intake_paste(
+    pending: State<'_, crate::deeplink::PendingDeeplinks>,
+    text: String,
+) -> Result<IntakePasteInspection, String> {
+    let allow_official = engine::config::allow_official_protocol_takeover(&load_config());
+    inspect_intake_paste_with(&pending, allow_official, text)
+}
+
+#[tauri::command]
+pub fn repair_icons(
+    registry: State<'_, TaskRegistry>,
+    dirs: Vec<String>,
+    on_event: Channel<ProgressEvent>,
+) -> Result<String, String> {
+    let config = load_config();
+    let root = resolve_root(&config, None)?.path;
+    let mut items = Vec::new();
+    for raw in dirs {
+        let dir = std::path::PathBuf::from(raw);
+        if !crate::cover_proto::validate_path_in_root(&dir, &root) || !dir.is_dir() {
+            return Err("待修复目录不存在或不在当前归档库内".to_string());
+        }
+        let Some(name) = dir.file_name().and_then(|name| name.to_str()) else {
+            return Err("待修复目录名不是有效 UTF-8".to_string());
+        };
+        let Some((id, title)) = engine::audit::id_dir_of(name) else {
+            return Err(format!("待修复目录缺少商品 ID：{}", dir.display()));
+        };
+        items.push((id, title, dir));
+    }
+    Ok(spawn_job(&registry, on_event.clone(), move |flag| {
+        let _ = on_event.send(ProgressEvent::TaskStarted { total: items.len() });
+        let mut done = 0;
+        let mut failed = 0;
+        for (id, title, dir) in items {
+            if cancelled(&flag) {
+                let _ = on_event.send(ProgressEvent::Cancelled);
+                return;
+            }
+            let cover = dir.join(engine::audit::COVER_FILENAME);
+            let report = if !cover.is_file() {
+                Err("缺少 cover.jpg，未修改目录".to_string())
+            } else {
+                icon_fn(&cover, &dir)
+            };
+            match report {
+                Ok(()) => {
+                    done += 1;
+                    let _ = on_event.send(ProgressEvent::ItemDone {
+                        id,
+                        message: format!("{title} · 三件套已修复"),
+                        status: "ok".to_string(),
+                        path: Some(dir.display().to_string()),
+                        price: None,
+                    });
+                }
+                Err(error) => {
+                    failed += 1;
+                    let _ = on_event.send(ProgressEvent::ItemError { id, message: error });
+                }
+            }
+        }
+        let _ = on_event.send(ProgressEvent::Finished {
+            done,
+            failed,
+            updateable: 0,
+        });
+    }))
+}
+
 #[tauri::command]
 pub fn dismiss_deeplink(
     pending: State<'_, crate::deeplink::PendingDeeplinks>,
@@ -2379,7 +2504,8 @@ pub fn toast_start_download(
 #[cfg(test)]
 mod tests {
     use super::{
-        expand_directories, nearest_existing_dir, preflight_download, query_disk_free_bytes,
+        expand_directories, inspect_intake_paste_with, nearest_existing_dir, preflight_download,
+        query_disk_free_bytes,
     };
     use std::path::Path;
 
@@ -2604,5 +2730,59 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["real.zip".to_string()]);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn inspect_intake_paste_rejects_plain_text() {
+        for text in [
+            "hello world",
+            "今天天气不错",
+            "foo",
+            "https://example.com",
+            "https://booth.pm",
+        ] {
+            let pending = crate::deeplink::PendingDeeplinks::default();
+            let got = inspect_intake_paste_with(&pending, false, text.to_string()).unwrap();
+            assert!(!got.recognized, "纯文本不应被识别：{text}");
+            assert!(got.item_text.is_empty());
+            assert_eq!(got.shop, None);
+            assert!(got.deeplink_notices.is_empty());
+            assert!(got.errors.is_empty());
+        }
+    }
+
+    #[test]
+    fn inspect_intake_paste_recognizes_item_shop_and_deeplink() {
+        let pending = crate::deeplink::PendingDeeplinks::default();
+        let item = inspect_intake_paste_with(
+            &pending,
+            false,
+            "https://booth.pm/ja/items/7437723".to_string(),
+        )
+        .unwrap();
+        assert!(item.recognized);
+        assert_eq!(item.item_text, "https://booth.pm/ja/items/7437723");
+        assert_eq!(item.shop, None);
+
+        let pending = crate::deeplink::PendingDeeplinks::default();
+        let shop =
+            inspect_intake_paste_with(&pending, false, "https://myshop.booth.pm/items".to_string())
+                .unwrap();
+        assert!(shop.recognized);
+        assert!(shop.item_text.is_empty());
+        assert_eq!(shop.shop.as_deref(), Some("myshop"));
+
+        let pending = crate::deeplink::PendingDeeplinks::default();
+        let _ = pending.take_pending_notices();
+        let dl = inspect_intake_paste_with(
+            &pending,
+            false,
+            "https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=7654321".to_string(),
+        )
+        .unwrap();
+        assert!(dl.recognized);
+        assert!(dl.item_text.is_empty());
+        assert_eq!(dl.shop, None);
+        assert_eq!(dl.deeplink_notices.len(), 1);
     }
 }

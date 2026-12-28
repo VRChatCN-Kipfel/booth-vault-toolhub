@@ -170,7 +170,7 @@ export function DialogHost() {
   const isAsk = state.kind === 'ask';
 
   return createPortal(
-    <Overlay onMouseDown={(e) => { if (e.target === e.currentTarget) dismiss(null); }}>
+    <Overlay data-bvt-modal="true" onMouseDown={(e) => { if (e.target === e.currentTarget) dismiss(null); }}>
       <Dialog ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="bvt-dialog-title">
         <Title id="bvt-dialog-title">{state.title}</Title>
         <Body>{state.body}</Body>

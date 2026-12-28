@@ -162,7 +162,7 @@ export function DeeplinkDialog() {
 
   if (current.type === 'rejected') {
     return createPortal(
-      <Overlay>
+      <Overlay data-bvt-modal="true">
         <Panel role="dialog" aria-modal="true" aria-labelledby="bvt-deeplink-title">
           <Title id="bvt-deeplink-title">已拒绝外部协议链接</Title>
           <Note>{current.message}</Note>
@@ -231,7 +231,7 @@ export function DeeplinkDialog() {
   }
 
   return createPortal(
-    <Overlay>
+    <Overlay data-bvt-modal="true">
       <Panel role="dialog" aria-modal="true" aria-labelledby="bvt-deeplink-title">
         <Title id="bvt-deeplink-title">确认深链下载</Title>
         <MetaList>

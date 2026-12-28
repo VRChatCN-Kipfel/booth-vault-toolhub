@@ -6,6 +6,7 @@ import { useUpdateStore } from '../store/updateStore';
 import { useUiStore } from '../store/uiStore';
 import { isDownloadKind, useTaskStore, type TaskRecord } from '../store/taskStore';
 import { formatBytes, formatSpeed } from '../lib/format';
+import { platform } from '../lib/platform';
 
 const H = 36;
 const COMPLETE_HOLD_MS = 2500;
@@ -248,7 +249,7 @@ const CtrlBtn = styled.button`
   svg { width: 13px; height: 13px; }
 `;
 
-const isMac = typeof navigator !== 'undefined' && /Mac|Macintosh/.test(navigator.userAgent);
+const isMac = platform() === 'mac';
 
 function taskFilename(task: TaskRecord): string {
   return task.transfer?.filename || task.meta?.filename || task.label;
