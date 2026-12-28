@@ -1988,6 +1988,56 @@ pub fn open_browser_extensions_page(browser: String) -> Result<bool, String> {
     crate::extension_policy::open_browser_extensions_page(target)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserscriptUrlInfo {
+    pub url: String,
+    pub available: bool,
+    pub source_path: Option<String>,
+}
+
+#[tauri::command]
+pub fn get_userscript_install_url(
+    server: State<'_, crate::extension_server::ExtensionLoopbackServer>,
+) -> Result<UserscriptUrlInfo, String> {
+    let (url, available, source_path) = server.userscript_info()?;
+    Ok(UserscriptUrlInfo {
+        url,
+        available,
+        source_path,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallGuideOpenResult {
+    pub url: String,
+    pub launched: bool,
+}
+
+#[tauri::command]
+pub fn open_extension_install_guide(
+    app: AppHandle,
+    server: State<'_, crate::extension_server::ExtensionLoopbackServer>,
+    browser: String,
+    mode: String,
+    allowlist_state: Option<String>,
+) -> Result<InstallGuideOpenResult, String> {
+    let target = crate::extension_policy::BrowserTarget::parse(&browser)?;
+    let install_mode = crate::extension_server::InstallMode::parse(&mode)?;
+    let allowlist = allowlist_state
+        .as_deref()
+        .and_then(|raw| crate::extension_server::AllowlistState::parse(raw).ok());
+    let url = server.build_install_url(target, install_mode, allowlist)?;
+    let launched = match crate::extension_policy::open_browser_url(target, &url)? {
+        true => true,
+        false => tauri_plugin_opener::OpenerExt::opener(&app)
+            .open_url(&url, None::<&str>)
+            .is_ok(),
+    };
+    Ok(InstallGuideOpenResult { url, launched })
+}
+
 fn nearest_existing_dir(path: &std::path::Path) -> Option<std::path::PathBuf> {
     let mut cur = path;
     loop {

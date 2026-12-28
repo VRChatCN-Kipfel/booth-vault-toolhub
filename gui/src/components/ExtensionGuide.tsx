@@ -1,12 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
-import styled from 'styled-components';
-import { ExternalLink, Undo2 } from 'lucide-react';
+import { listen } from '@tauri-apps/api/event';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import styled, { keyframes } from 'styled-components';
+import { ExternalLink, GripVertical, Undo2 } from 'lucide-react';
 import { AccentButton, Input, SecondaryButton } from './ui';
+import {
+  formatExtensionClient,
+  usePreferences,
+  type ExtensionClientInfo,
+  type ExtensionClientKind,
+} from '../store/preferences';
+import { useVaultStore } from '../store/vaultStore';
 
 type ChromiumBrowser = 'edge' | 'chrome';
 type BrowserTarget = ChromiumBrowser | 'firefox';
+type InstallGuideMode = 'crx' | 'unpacked' | 'firefox';
+type AllowlistState = 'written' | 'already' | 'skipped';
+type PingState = 'idle' | 'waiting' | 'timeout' | 'error';
+type RowKey = 'crx' | 'unpacked' | 'firefox' | 'userscript';
 
 type ExtensionPolicyStatus = {
   platform: string;
@@ -24,12 +37,37 @@ type AllowlistWriteResult = {
   written: boolean;
 };
 
+type UserscriptUrlInfo = {
+  url: string;
+  available: boolean;
+  sourcePath: string | null;
+};
+
+type InstallGuideOpenResult = {
+  url: string;
+  launched: boolean;
+};
+
+type StartExtensionPingResponse = {
+  nonce: string;
+  url: string;
+  expiresInMs: number;
+};
+
+type ExtensionPingOkPayload = {
+  nonce: string;
+  client: ExtensionClientInfo;
+  elapsedMs: number;
+  receivedAt: number;
+};
+
 type FeedbackState = {
   tone: 'ok' | 'err';
   text: string;
 };
 
 const EXTENSION_ID_RE = /^[a-p]{32}$/;
+const PING_TIMEOUT_MS = 15_000;
 
 const BROWSER_META: Record<
   BrowserTarget,
@@ -50,6 +88,11 @@ const BROWSER_META: Record<
     url: 'about:addons',
   },
 };
+
+const pulse = keyframes`
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+`;
 
 const Guide = styled.div`
   display: flex;
@@ -98,6 +141,15 @@ const Description = styled.div`
   overflow-wrap: anywhere;
 `;
 
+const RowControls = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--bvt-s2);
+  flex-shrink: 0;
+`;
+
 const ActionRow = styled.div`
   display: flex;
   align-items: center;
@@ -106,8 +158,123 @@ const ActionRow = styled.div`
   flex-shrink: 0;
 `;
 
+const StatusPill = styled.button<{ $state: 'idle' | 'waiting' | 'connected' }>`
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--bvt-pill);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-family: inherit;
+  font-size: var(--bvt-fz-xs);
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.16s var(--bvt-ease), border-color 0.16s var(--bvt-ease),
+    color 0.16s var(--bvt-ease);
+  border: 1px solid
+    ${({ $state }) =>
+      $state === 'connected'
+        ? 'color-mix(in srgb, var(--bvt-success) 38%, transparent)'
+        : $state === 'waiting'
+          ? 'color-mix(in srgb, var(--bvt-accent) 45%, transparent)'
+          : 'var(--bvt-border)'};
+  background: ${({ $state }) =>
+    $state === 'connected'
+      ? 'var(--bvt-success-l)'
+      : $state === 'waiting'
+        ? 'var(--bvt-surface)'
+        : 'transparent'};
+  color: ${({ $state }) =>
+    $state === 'connected'
+      ? 'var(--bvt-success)'
+      : $state === 'waiting'
+        ? 'var(--bvt-accent)'
+        : 'var(--bvt-text3)'};
+
+  &:hover:not(:disabled) {
+    border-color: ${({ $state }) =>
+      $state === 'connected' ? 'var(--bvt-success)' : 'var(--bvt-accent)'};
+    color: ${({ $state }) =>
+      $state === 'connected' ? 'var(--bvt-success)' : 'var(--bvt-text)'};
+    background: ${({ $state }) =>
+      $state === 'connected' ? 'var(--bvt-success-l)' : 'var(--bvt-hover)'};
+  }
+
+  &:disabled {
+    cursor: progress;
+    opacity: 0.9;
+  }
+`;
+
+const StatusDot = styled.span<{ $pulse?: boolean }>`
+  display: inline-block;
+  font-size: 10px;
+  line-height: 1;
+  ${({ $pulse }) => ($pulse ? `animation: ${pulse} 1.2s ease-in-out infinite;` : '')}
+`;
+
+const DragInstallLink = styled.a<{ $disabled: boolean }>`
+  height: var(--bvt-h-ctl);
+  padding: 0 var(--bvt-s4);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--bvt-s2);
+  white-space: nowrap;
+  font-size: var(--bvt-fz-md);
+  line-height: 1;
+  text-decoration: none;
+  border-radius: var(--bvt-radius);
+  background: transparent;
+  color: var(--bvt-text);
+  border: 1px solid var(--bvt-border);
+  cursor: ${({ $disabled }) => ($disabled ? 'not-allowed' : 'grab')};
+  opacity: ${({ $disabled }) => ($disabled ? 0.4 : 1)};
+  transition: background-color 0.16s var(--bvt-ease), border-color 0.16s var(--bvt-ease),
+    color 0.16s var(--bvt-ease);
+
+  &:hover {
+    ${({ $disabled }) =>
+      $disabled
+        ? ''
+        : `
+      background: var(--bvt-hover);
+      border-color: color-mix(in srgb, var(--bvt-text3) 60%, var(--bvt-border));
+    `}
+  }
+
+  &:active {
+    ${({ $disabled }) =>
+      $disabled
+        ? ''
+        : `
+      background: var(--bvt-surface2);
+      cursor: grabbing;
+    `}
+  }
+
+  svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+  }
+`;
+
 const Feedback = styled.div<{ $tone: 'ok' | 'err' }>`
   color: ${({ $tone }) => ($tone === 'ok' ? 'var(--bvt-success)' : 'var(--bvt-danger)')};
+  font-size: var(--bvt-fz-xs);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+`;
+
+const WarnBanner = styled.div`
+  color: var(--bvt-text2);
+  background: var(--bvt-warn-l);
+  border-left: 3px solid var(--bvt-warn);
+  border-radius: var(--bvt-radius-sm);
+  padding: var(--bvt-s1) var(--bvt-s3);
   font-size: var(--bvt-fz-xs);
   line-height: 1.6;
   overflow-wrap: anywhere;
@@ -180,6 +347,18 @@ const ModalButtons = styled.div`
   margin-top: var(--bvt-s2);
 `;
 
+function formatPillClient(client: ExtensionClientInfo): string {
+  const defaultLabel =
+    client.kind === 'firefox'
+      ? 'Firefox'
+      : client.kind === 'userscript'
+        ? '油猴脚本'
+        : 'Chromium';
+  const label = client.handler?.trim() || defaultLabel;
+  const ver = client.version?.trim();
+  return ver ? `${label} v${ver}` : label;
+}
+
 async function copyText(value: string): Promise<void> {
   if (navigator.clipboard?.writeText) {
     await navigator.clipboard.writeText(value);
@@ -198,15 +377,32 @@ async function copyText(value: string): Promise<void> {
 }
 
 export function ExtensionInstallGuide() {
+  const extensionConnection = usePreferences((s) => s.extensionConnection);
+  const lastHandoffAt = usePreferences((s) => s.lastHandoffAt);
+
   const [policyStatus, setPolicyStatus] = useState<ExtensionPolicyStatus | null>(null);
+  const [userscriptInfo, setUserscriptInfo] = useState<UserscriptUrlInfo | null>(null);
   const [modalBrowser, setModalBrowser] = useState<ChromiumBrowser | null>(null);
   const [extensionIdInput, setExtensionIdInput] = useState('');
   const [modalError, setModalError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pingState, setPingState] = useState<PingState>('idle');
+  const [pingError, setPingError] = useState<string | null>(null);
   const [card1Feedback, setCard1Feedback] = useState<FeedbackState | null>(null);
   const [card2Feedback, setCard2Feedback] = useState<FeedbackState | null>(null);
   const [card3Feedback, setCard3Feedback] = useState<FeedbackState | null>(null);
+  const [card4Feedback, setCard4Feedback] = useState<FeedbackState | null>(null);
   const modalPanelRef = useRef<HTMLDivElement>(null);
+  const activePingNonceRef = useRef<string | null>(null);
+  const pingTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  const clearPingTimer = useCallback(() => {
+    if (pingTimerRef.current !== null) {
+      window.clearTimeout(pingTimerRef.current);
+      pingTimerRef.current = null;
+    }
+  }, []);
 
   const refreshPolicyStatus = useCallback(async () => {
     try {
@@ -219,8 +415,55 @@ export function ExtensionInstallGuide() {
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     void refreshPolicyStatus();
-  }, [refreshPolicyStatus]);
+    void invoke<UserscriptUrlInfo>('get_userscript_install_url')
+      .then((info) => {
+        if (mountedRef.current) setUserscriptInfo(info);
+      })
+      .catch(() => {
+        if (mountedRef.current) setUserscriptInfo(null);
+      });
+
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    void listen<ExtensionPingOkPayload>('extension://ping-ok', (event) => {
+      const payload = event.payload;
+      if (!payload) return;
+      usePreferences.getState().recordExtensionContact({
+        client: payload.client,
+        via: 'ping',
+        elapsedMs: payload.elapsedMs,
+        nonce: payload.nonce,
+        at: payload.receivedAt,
+      });
+      if (activePingNonceRef.current === payload.nonce) {
+        clearPingTimer();
+        activePingNonceRef.current = null;
+        if (mountedRef.current) {
+          setPingState('idle');
+          setPingError(null);
+        }
+      }
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      mountedRef.current = false;
+      disposed = true;
+      clearPingTimer();
+      activePingNonceRef.current = null;
+      unlisten?.();
+    };
+  }, [clearPingTimer, refreshPolicyStatus]);
 
   useEffect(() => {
     if (!modalBrowser) return;
@@ -234,6 +477,34 @@ export function ExtensionInstallGuide() {
     return () => window.removeEventListener('keydown', onKey);
   }, [modalBrowser, busy]);
 
+  async function triggerPing() {
+    if (pingState === 'waiting') return;
+    clearPingTimer();
+    activePingNonceRef.current = null;
+    setPingState('waiting');
+    setPingError(null);
+
+    const itemId = useVaultStore.getState().items[0]?.meta.item_id ?? null;
+    try {
+      const res = await invoke<StartExtensionPingResponse>('start_extension_ping', {
+        itemId,
+      });
+      if (!mountedRef.current) return;
+      activePingNonceRef.current = res.nonce;
+      pingTimerRef.current = window.setTimeout(() => {
+        if (activePingNonceRef.current === res.nonce) {
+          activePingNonceRef.current = null;
+          pingTimerRef.current = null;
+          if (mountedRef.current) setPingState('timeout');
+        }
+      }, PING_TIMEOUT_MS);
+    } catch (e) {
+      if (!mountedRef.current) return;
+      setPingState('error');
+      setPingError(String(e));
+    }
+  }
+
   function openAllowlistModal(browser: ChromiumBrowser) {
     setExtensionIdInput(policyStatus?.defaultExtensionId ?? '');
     setModalError(null);
@@ -242,6 +513,8 @@ export function ExtensionInstallGuide() {
 
   async function copyAndOpen(
     browser: BrowserTarget,
+    mode: InstallGuideMode,
+    allowlistState: AllowlistState | null,
     setFeedback: (f: FeedbackState) => void,
     prefix?: string,
   ) {
@@ -255,10 +528,14 @@ export function ExtensionInstallGuide() {
       parts.push(`未能自动复制，请手动输入 ${meta.url}`);
     }
     try {
-      const launched = await invoke<boolean>('open_browser_extensions_page', { browser });
+      const res = await invoke<InstallGuideOpenResult>('open_extension_install_guide', {
+        browser,
+        mode,
+        allowlistState,
+      });
       parts.push(
-        launched
-          ? `已打开 ${meta.label} 扩展页`
+        res.launched
+          ? `已在 ${meta.label} 打开安装引导页`
           : `未检测到 ${meta.label}，请在地址栏手动粘贴打开`,
       );
       setFeedback({ tone: 'ok', text: `${parts.join('，')}。` });
@@ -281,6 +558,7 @@ export function ExtensionInstallGuide() {
     setBusy(true);
     setModalError(null);
     let prefix: string | undefined;
+    let allowlistState: AllowlistState = 'skipped';
     try {
       if (policyStatus?.supported && trimmed.length > 0) {
         const res = await invoke<AllowlistWriteResult>('write_extension_allowlist', {
@@ -288,12 +566,17 @@ export function ExtensionInstallGuide() {
           extensionId: trimmed,
         });
         await refreshPolicyStatus();
+        allowlistState = res.written
+          ? 'written'
+          : res.alreadyPresent
+            ? 'already'
+            : 'skipped';
         prefix = res.alreadyPresent
           ? `${meta.label} 白名单已包含该扩展 ID`
           : `已写入 ${meta.label} 白名单${res.valueName ? `（项 ${res.valueName}）` : ''}`;
       }
       setModalBrowser(null);
-      await copyAndOpen(browser, setCard1Feedback, prefix);
+      await copyAndOpen(browser, 'crx', allowlistState, setCard1Feedback, prefix);
     } catch (e) {
       setModalError(`写入白名单失败：${String(e)}`);
     } finally {
@@ -323,7 +606,71 @@ export function ExtensionInstallGuide() {
     }
   }
 
+  function renderStatusPill(row: RowKey) {
+    const clients = extensionConnection?.clients ?? [];
+    const targetKind: ExtensionClientKind =
+      row === 'firefox' ? 'firefox' : row === 'userscript' ? 'userscript' : 'chromium';
+    const matchedClient = clients.find((c) => c.kind === targetKind) ?? null;
+    const legacyConnected =
+      (row === 'crx' || row === 'unpacked') &&
+      clients.length === 0 &&
+      Boolean(lastHandoffAt);
+    const connected = Boolean(matchedClient) || legacyConnected;
+
+    const pillState: 'idle' | 'waiting' | 'connected' =
+      pingState === 'waiting' ? 'waiting' : connected ? 'connected' : 'idle';
+
+    let label = '等待扩展连接';
+    if (pillState === 'waiting') {
+      label = '检测中…';
+    } else if (matchedClient) {
+      label = `已连通 · ${formatPillClient(matchedClient)}`;
+    } else if (legacyConnected) {
+      label = '已连通';
+    }
+
+    let title = '点击发起零副作用连通检测';
+    if (pillState === 'waiting') {
+      title = '正在等待浏览器扩展回传，请留意浏览器新标签页或协议弹窗。';
+    } else if (connected) {
+      const detailParts: string[] = [];
+      detailParts.push(
+        matchedClient ? formatExtensionClient(matchedClient) : '旧版扩展（未上报身份）',
+      );
+      if (extensionConnection) {
+        detailParts.push(extensionConnection.via === 'ping' ? '主动握手' : '商品页回传');
+        if (typeof extensionConnection.elapsedMs === 'number') {
+          detailParts.push(`${extensionConnection.elapsedMs}ms`);
+        }
+      }
+      const connectedAt = extensionConnection?.at ?? lastHandoffAt;
+      if (connectedAt) {
+        detailParts.push(new Date(connectedAt).toLocaleString('zh-CN'));
+      }
+      title = `${detailParts.join(' · ')}\n点击重新检测`;
+    }
+
+    return (
+      <StatusPill
+        type="button"
+        $state={pillState}
+        disabled={pingState === 'waiting'}
+        aria-label={`${label}（点击检测扩展连通性）`}
+        title={title}
+        onClick={() => void triggerPing()}
+      >
+        <StatusDot aria-hidden $pulse={pillState === 'waiting'}>
+          {pillState === 'connected' ? '●' : pillState === 'waiting' ? '◌' : '○'}
+        </StatusDot>
+        {label}
+      </StatusPill>
+    );
+  }
+
+  const userscriptAvailable = Boolean(userscriptInfo?.available && userscriptInfo.url);
+  const userscriptUrl = userscriptAvailable ? userscriptInfo!.url : '#';
   const activeMeta = modalBrowser ? BROWSER_META[modalBrowser] : null;
+  const multiClientCount = extensionConnection?.clients.length ?? 0;
 
   return (
     <>
@@ -334,44 +681,47 @@ export function ExtensionInstallGuide() {
               <OptionTitle>Edge / Chrome · 离线 CRX</OptionTitle>
               <Description>自动写入当前用户白名单，重启浏览器后拖入 CRX</Description>
             </OptionInfo>
-            <ActionRow>
-              <SecondaryButton
-                type="button"
-                disabled={busy}
-                onClick={() => openAllowlistModal('edge')}
-              >
-                <ExternalLink aria-hidden />
-                前往 Edge
-              </SecondaryButton>
-              <SecondaryButton
-                type="button"
-                disabled={busy}
-                onClick={() => openAllowlistModal('chrome')}
-              >
-                <ExternalLink aria-hidden />
-                前往 Chrome
-              </SecondaryButton>
-              {policyStatus?.edgeWritten && (
+            <RowControls>
+              {renderStatusPill('crx')}
+              <ActionRow>
                 <SecondaryButton
                   type="button"
                   disabled={busy}
-                  onClick={() => void revokeAllowlist('edge')}
+                  onClick={() => openAllowlistModal('edge')}
                 >
-                  <Undo2 aria-hidden />
-                  撤销 Edge
+                  <ExternalLink aria-hidden />
+                  前往 Edge
                 </SecondaryButton>
-              )}
-              {policyStatus?.chromeWritten && (
                 <SecondaryButton
                   type="button"
                   disabled={busy}
-                  onClick={() => void revokeAllowlist('chrome')}
+                  onClick={() => openAllowlistModal('chrome')}
                 >
-                  <Undo2 aria-hidden />
-                  撤销 Chrome
+                  <ExternalLink aria-hidden />
+                  前往 Chrome
                 </SecondaryButton>
-              )}
-            </ActionRow>
+                {policyStatus?.edgeWritten && (
+                  <SecondaryButton
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void revokeAllowlist('edge')}
+                  >
+                    <Undo2 aria-hidden />
+                    撤销 Edge
+                  </SecondaryButton>
+                )}
+                {policyStatus?.chromeWritten && (
+                  <SecondaryButton
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void revokeAllowlist('chrome')}
+                  >
+                    <Undo2 aria-hidden />
+                    撤销 Chrome
+                  </SecondaryButton>
+                )}
+              </ActionRow>
+            </RowControls>
           </OptionRow>
           {card1Feedback && (
             <Feedback $tone={card1Feedback.tone}>{card1Feedback.text}</Feedback>
@@ -383,24 +733,27 @@ export function ExtensionInstallGuide() {
               <OptionTitle>Edge / Chrome · 开发者模式加载</OptionTitle>
               <Description>解压 chromium-unpacked.zip，开启开发者模式加载已解压缩的扩展（免注册表）</Description>
             </OptionInfo>
-            <ActionRow>
-              <SecondaryButton
-                type="button"
-                disabled={busy}
-                onClick={() => void copyAndOpen('edge', setCard2Feedback)}
-              >
-                <ExternalLink aria-hidden />
-                前往 Edge
-              </SecondaryButton>
-              <SecondaryButton
-                type="button"
-                disabled={busy}
-                onClick={() => void copyAndOpen('chrome', setCard2Feedback)}
-              >
-                <ExternalLink aria-hidden />
-                前往 Chrome
-              </SecondaryButton>
-            </ActionRow>
+            <RowControls>
+              {renderStatusPill('unpacked')}
+              <ActionRow>
+                <SecondaryButton
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void copyAndOpen('edge', 'unpacked', null, setCard2Feedback)}
+                >
+                  <ExternalLink aria-hidden />
+                  前往 Edge
+                </SecondaryButton>
+                <SecondaryButton
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void copyAndOpen('chrome', 'unpacked', null, setCard2Feedback)}
+                >
+                  <ExternalLink aria-hidden />
+                  前往 Chrome
+                </SecondaryButton>
+              </ActionRow>
+            </RowControls>
           </OptionRow>
           {card2Feedback && (
             <Feedback $tone={card2Feedback.tone}>{card2Feedback.text}</Feedback>
@@ -412,16 +765,19 @@ export function ExtensionInstallGuide() {
               <OptionTitle>Firefox · XPI / 临时调试</OptionTitle>
               <Description>正式版安装签名 XPI，开发测试可在调试页临时载入</Description>
             </OptionInfo>
-            <ActionRow>
-              <SecondaryButton
-                type="button"
-                disabled={busy}
-                onClick={() => void copyAndOpen('firefox', setCard3Feedback)}
-              >
-                <ExternalLink aria-hidden />
-                前往附加组件
-              </SecondaryButton>
-            </ActionRow>
+            <RowControls>
+              {renderStatusPill('firefox')}
+              <ActionRow>
+                <SecondaryButton
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void copyAndOpen('firefox', 'firefox', null, setCard3Feedback)}
+                >
+                  <ExternalLink aria-hidden />
+                  前往附加组件
+                </SecondaryButton>
+              </ActionRow>
+            </RowControls>
           </OptionRow>
           {card3Feedback && (
             <Feedback $tone={card3Feedback.tone}>{card3Feedback.text}</Feedback>
@@ -433,8 +789,77 @@ export function ExtensionInstallGuide() {
               <OptionTitle>油猴用户脚本</OptionTitle>
               <Description>安装 Tampermonkey / Violentmonkey 后打开 .user.js（免白名单）</Description>
             </OptionInfo>
+            <RowControls>
+              {renderStatusPill('userscript')}
+              <ActionRow>
+                <DragInstallLink
+                  href={userscriptUrl}
+                  draggable={userscriptAvailable}
+                  $disabled={!userscriptAvailable}
+                  aria-disabled={!userscriptAvailable}
+                  title={
+                    userscriptAvailable
+                      ? '拖入浏览器标签栏，或点击直接打开安装'
+                      : '未找到已打包的 booth-vault-toolhub-helper.user.js'
+                  }
+                  onDragStart={(e) => {
+                    if (!userscriptAvailable || !userscriptInfo) {
+                      e.preventDefault();
+                      return;
+                    }
+                    e.dataTransfer.setData('text/uri-list', userscriptInfo.url);
+                    e.dataTransfer.setData('text/plain', userscriptInfo.url);
+                    e.dataTransfer.effectAllowed = 'copyLink';
+                  }}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    if (!userscriptAvailable || !userscriptInfo) {
+                      setCard4Feedback({
+                        tone: 'err',
+                        text: '未找到已打包的 booth-vault-toolhub-helper.user.js，请先运行打包脚本。',
+                      });
+                      return;
+                    }
+                    void openUrl(userscriptInfo.url)
+                      .then(() => {
+                        setCard4Feedback({
+                          tone: 'ok',
+                          text: '已请求浏览器打开油猴用户脚本安装链接。',
+                        });
+                      })
+                      .catch((err) => {
+                        setCard4Feedback({
+                          tone: 'err',
+                          text: `打开用户脚本失败（${String(err)}）。`,
+                        });
+                      });
+                  }}
+                >
+                  <GripVertical aria-hidden />
+                  把我拖进浏览器
+                </DragInstallLink>
+              </ActionRow>
+            </RowControls>
           </OptionRow>
+          {card4Feedback && (
+            <Feedback $tone={card4Feedback.tone}>{card4Feedback.text}</Feedback>
+          )}
         </Option>
+        {pingState === 'timeout' && (
+          <WarnBanner>
+            15 秒内未收到扩展回传。请确认扩展已启用、允许在 booth.pm 运行、已接受浏览器外部协议弹窗（便携版需先在上方注册 HKCU 协议）。
+          </WarnBanner>
+        )}
+        {pingState === 'error' && pingError && (
+          <Feedback $tone="err">检测发起失败：{pingError}</Feedback>
+        )}
+        {extensionConnection && multiClientCount > 1 && (
+          <WarnBanner>
+            检测到多个扩展或脚本同时回传（
+            {extensionConnection.clients.map(formatExtensionClient).join('、')}
+            ），建议仅保留一个启用以避免重复触发。
+          </WarnBanner>
+        )}
       </Guide>
       {modalBrowser && activeMeta &&
         createPortal(

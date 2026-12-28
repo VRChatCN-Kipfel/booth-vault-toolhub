@@ -51,7 +51,7 @@ const SETUP_STEPS: readonly PhaseStepDef[] = [
     element: '[data-tour="extension-deeplink"]',
     title: '启用浏览器扩展（强烈推荐 · 免 Cookie 一键入库）',
     description:
-      '这是最省心的核心入口：装好后，逛 BOOTH 商品页时点击按钮即可借浏览器登录态直接下载并自动分类归档，全程无需手动提取或维护易过期的 Cookie。在右侧任选一种方式安装即可；若暂不安装，下一步可改填 Cookie 替代。',
+      '这是最省心的核心入口：装好后，逛 BOOTH 商品页时点击按钮即可借浏览器登录态直接下载并自动分类归档，全程无需手动提取或维护易过期的 Cookie。在右侧任选一种方式安装，然后点击该行「等待扩展连接」即可实时检测。',
     side: 'left',
     align: 'start',
     popoverClass: 'bvt-onboarding-popover bvt-onboarding-popover--left',
@@ -683,7 +683,7 @@ export function Onboarding({ ready }: { ready: boolean }) {
         }`;
         statusEl.textContent = ext.connected
           ? ext.summary
-          : '尚未检测到扩展回传。';
+          : '尚未检测到扩展回传，安装后点击对应行的「等待扩展连接」即可实时测试。';
         extrasEl.hidden = true;
         extrasEl.replaceChildren();
         activePopover.nextButton.textContent = ext.connected

@@ -573,11 +573,10 @@ fn candidate_browser_exes(browser: BrowserTarget) -> (Vec<PathBuf>, &'static str
     }
 }
 
-pub fn open_browser_extensions_page(browser: BrowserTarget) -> Result<bool, String> {
+pub fn open_browser_url(browser: BrowserTarget, url: &str) -> Result<bool, String> {
     #[cfg(windows)]
     {
         let (candidates, fallback) = candidate_browser_exes(browser);
-        let url = browser.extensions_url();
         if let Some(exe) = candidates.into_iter().find(|p| p.is_file()) {
             return match std::process::Command::new(exe).arg(url).spawn() {
                 Ok(_) => Ok(true),
@@ -594,9 +593,13 @@ pub fn open_browser_extensions_page(browser: BrowserTarget) -> Result<bool, Stri
 
     #[cfg(not(windows))]
     {
-        let _ = browser;
+        let _ = (browser, url);
         Ok(false)
     }
+}
+
+pub fn open_browser_extensions_page(browser: BrowserTarget) -> Result<bool, String> {
+    open_browser_url(browser, browser.extensions_url())
 }
 
 #[cfg(test)]

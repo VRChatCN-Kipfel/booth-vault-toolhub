@@ -5,6 +5,7 @@ mod commands;
 pub mod cover_proto;
 pub mod deeplink;
 pub mod extension_policy;
+pub mod extension_server;
 pub mod portable;
 pub mod protocol_reg;
 pub mod tray;
@@ -13,16 +14,17 @@ use commands::{
     TaskRegistry, audit, backfill_free, cancel_task, check_cookie, confirm_deeplink_download,
     dismiss_clipboard_toast, dismiss_deeplink, download, extract_archive_preview_image,
     fix_mismatch, get_clipboard_toast, get_disk_free_space, get_extension_policy_status,
-    get_protocol_status, inspect_intake_paste, intake, intake_scan, list_item_files, list_library,
-    load_app_config, mark_clipboard_self_copy, mismatch_audit, open_browser_extensions_page,
-    organize, preview_archive_tree, preview_archives, preview_dir, remove_extension_allowlist,
-    repair_icons, save_app_config, search, set_app_icon, set_desktop_prefs,
-    set_official_protocol_takeover, set_portable_protocol_registration, start_extension_ping,
-    take_pending_deeplinks, toast_open_in_app, toast_start_download, update_check,
-    vault_cancel_job, vault_check, vault_compact, vault_daemon_status, vault_delete_list,
-    vault_export_backup, vault_get_item, vault_import_backup, vault_job_status, vault_list_items,
-    vault_list_lists, vault_migrate_batch, vault_set_overrides, vault_start_enrich, vault_stats,
-    vault_suggest_completions, vault_upsert_list, version_audit, write_extension_allowlist,
+    get_protocol_status, get_userscript_install_url, inspect_intake_paste, intake, intake_scan,
+    list_item_files, list_library, load_app_config, mark_clipboard_self_copy, mismatch_audit,
+    open_browser_extensions_page, open_extension_install_guide, organize, preview_archive_tree,
+    preview_archives, preview_dir, remove_extension_allowlist, repair_icons, save_app_config,
+    search, set_app_icon, set_desktop_prefs, set_official_protocol_takeover,
+    set_portable_protocol_registration, start_extension_ping, take_pending_deeplinks,
+    toast_open_in_app, toast_start_download, update_check, vault_cancel_job, vault_check,
+    vault_compact, vault_daemon_status, vault_delete_list, vault_export_backup, vault_get_item,
+    vault_import_backup, vault_job_status, vault_list_items, vault_list_lists, vault_migrate_batch,
+    vault_set_overrides, vault_start_enrich, vault_stats, vault_suggest_completions,
+    vault_upsert_list, version_audit, write_extension_allowlist,
 };
 use deeplink::{PendingDeeplinks, PendingPings};
 use tauri::Manager;
@@ -38,6 +40,7 @@ pub fn run() {
         .manage(TaskRegistry::default())
         .manage(PendingDeeplinks::default())
         .manage(PendingPings::default())
+        .manage(extension_server::ExtensionLoopbackServer::default())
         .manage(DesktopPrefsState::default())
         .register_asynchronous_uri_scheme_protocol(
             cover_proto::COVER_SCHEME,
@@ -104,6 +107,8 @@ pub fn run() {
             write_extension_allowlist,
             remove_extension_allowlist,
             open_browser_extensions_page,
+            get_userscript_install_url,
+            open_extension_install_guide,
             start_extension_ping,
             get_disk_free_space,
             vault_daemon_status,
