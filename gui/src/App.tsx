@@ -23,7 +23,7 @@ import { Titlebar } from './components/Titlebar';
 import { StatusBar } from './components/StatusBar';
 import { confirmation, DialogHost, isDialogOpen } from './components/Dialog';
 import { DeeplinkDialog } from './components/DeeplinkDialog';
-import { isDownloadKind, useTaskStore } from './store/taskStore';
+import { failedItems, isDownloadKind, useTaskStore } from './store/taskStore';
 import { cancelTask, runTask } from './lib/task';
 import { coverUrl } from './lib/coverUrl';
 import { changeCategory } from './lib/overrides';
@@ -120,24 +120,85 @@ function App() {
   const checkUpdate = useUpdateStore((s) => s.check);
   const pendingPage = useUiStore((s) => s.pendingPage);
   const consumePage = useUiStore((s) => s.consumePage);
-  const activeDownloadCount = useTaskStore((s) => {
-    let n = 0;
-    for (const t of Object.values(s.tasks)) {
-      if (isDownloadKind(t.kind) && t.status === 'running') n += 1;
-    }
-    return n;
-  });
-  const navItems = useMemo(
-    () =>
-      TOOL_NAV_ITEMS.map((it) =>
-        it.key === 'downloads' ? { ...it, badge: activeDownloadCount } : it,
-      ),
-    [activeDownloadCount],
-  );
   const [page, setPage] = useState('gallery');
+  const [lastSeenDoneAt, setLastSeenDoneAt] = useState<number>(0);
   const [pendingSearchFocus, setPendingSearchFocus] = useState(false);
   const pageRef = useRef(page);
   pageRef.current = page;
+  const tasks = useTaskStore((s) => s.tasks);
+  const deeplinkQueueCount = useDeeplinkStore((s) => s.queue.length);
+  const downloadSignal = useMemo(() => {
+    let runningCount = 0;
+    let attentionCount = deeplinkQueueCount;
+    let failedCount = 0;
+    let unseenDoneCount = 0;
+
+    for (const t of Object.values(tasks)) {
+      if (!isDownloadKind(t.kind)) continue;
+      if (t.status === 'running') runningCount += 1;
+      if (t.items.some((i) => i.ambiguous === true)) attentionCount += 1;
+      const hasErr = t.status === 'error' || t.failed > 0 || failedItems(t).length > 0;
+      if (hasErr) {
+        failedCount += 1;
+      } else if (t.status === 'done' && (t.finishedAt ?? 0) > lastSeenDoneAt) {
+        unseenDoneCount += 1;
+      }
+    }
+
+    return { runningCount, attentionCount, failedCount, unseenDoneCount };
+  }, [tasks, deeplinkQueueCount, lastSeenDoneAt]);
+
+  useEffect(() => {
+    if (page === 'downloads' && downloadSignal.unseenDoneCount > 0) {
+      setLastSeenDoneAt(Date.now());
+    }
+  }, [page, downloadSignal.unseenDoneCount]);
+
+  const navItems = useMemo<NavItemDef[]>(
+    () =>
+      TOOL_NAV_ITEMS.map((it) => {
+        if (it.key !== 'downloads') return it;
+        const { runningCount, attentionCount, failedCount, unseenDoneCount } = downloadSignal;
+        if (attentionCount > 0) {
+          return {
+            ...it,
+            badge: attentionCount,
+            badgeTone: 'warn',
+            glow: 'pulse',
+            statusTitle: `下载管理 · ${attentionCount} 项需要干预`,
+          };
+        }
+        if (failedCount > 0) {
+          return {
+            ...it,
+            badge: failedCount,
+            badgeTone: 'danger',
+            glow: 'pulse',
+            statusTitle: `下载管理 · ${failedCount} 个任务失败`,
+          };
+        }
+        if (runningCount > 0) {
+          return {
+            ...it,
+            badge: runningCount,
+            badgeTone: 'accent',
+            glow: 'sweep',
+            statusTitle: `下载管理 · ${runningCount} 个任务进行中`,
+          };
+        }
+        if (unseenDoneCount > 0) {
+          return {
+            ...it,
+            dot: true,
+            badgeTone: 'success',
+            glow: 'soft',
+            statusTitle: `下载管理 · ${unseenDoneCount} 个任务已完成`,
+          };
+        }
+        return it;
+      }),
+    [downloadSignal],
+  );
   const sysTheme = useSystemTheme();
 
   useEffect(() => {

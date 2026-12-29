@@ -1,6 +1,6 @@
 import { useEffect, useMemo, type ReactNode } from 'react';
 import { useDroppable } from '@dnd-kit/core';
-import styled, { css } from 'styled-components';
+import styled, { css, keyframes } from 'styled-components';
 import {
   Bell,
   Clock,
@@ -233,19 +233,71 @@ const NavIconWrap = styled.span`
   flex: none;
 `;
 
-const NavBadge = styled.span<{ $collapsed: boolean; $tone?: 'accent' | 'warn' }>`
+export type NavTone = 'accent' | 'warn' | 'danger' | 'success';
+export type NavGlow = 'sweep' | 'pulse' | 'soft';
+
+function toneColor(tone?: NavTone): string {
+  switch (tone) {
+    case 'warn':
+      return 'var(--bvt-warn)';
+    case 'danger':
+      return 'var(--bvt-danger)';
+    case 'success':
+      return 'var(--bvt-success)';
+    default:
+      return 'var(--bvt-accent)';
+  }
+}
+
+const navStripSweep = keyframes`
+  0% { transform: translateY(-100%); }
+  100% { transform: translateY(100%); }
+`;
+
+const navStripPulse = keyframes`
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+`;
+
+const dotRipple = keyframes`
+  0% { transform: scale(1); opacity: 0.65; }
+  75%, 100% { transform: scale(2.1); opacity: 0; }
+`;
+
+const NavBadge = styled.span<{ $collapsed: boolean; $tone?: NavTone }>`
   display: ${({ $collapsed }) => ($collapsed ? 'none' : 'inline-flex')};
   flex: none;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 8px;
   align-items: center;
   justify-content: center;
-  border-radius: var(--bvt-pill);
-  background: ${({ $tone }) => ($tone === 'warn' ? 'var(--bvt-warn)' : 'var(--bvt-accent)')};
+  border-radius: 9999px;
+  background: ${({ $tone }) => toneColor($tone)};
   color: var(--bvt-on-btn);
-  font-size: 10px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  @media (max-width: ${RAIL}px) {
+    display: none;
+  }
+`;
+
+const NavStatusPill = styled.span<{ $collapsed: boolean }>`
+  display: ${({ $collapsed }) => ($collapsed ? 'none' : 'inline-flex')};
+  flex: none;
+  height: 20px;
+  padding: 0 8px;
+  gap: 4px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: var(--bvt-surface2);
+  border: 1px solid var(--bvt-border);
+  color: var(--bvt-text);
+  font-size: 11px;
+  font-weight: 500;
   line-height: 1;
   font-variant-numeric: tabular-nums;
   @media (max-width: ${RAIL}px) {
@@ -264,7 +316,7 @@ const NavCount = styled.span<{ $collapsed: boolean }>`
   }
 `;
 
-const NavDot = styled.span<{ $collapsed: boolean; $tone?: 'accent' | 'warn' }>`
+const NavDot = styled.span<{ $collapsed: boolean; $tone?: NavTone; $pulse?: boolean }>`
   display: ${({ $collapsed }) => ($collapsed ? 'block' : 'none')};
   position: absolute;
   top: -2px;
@@ -272,34 +324,151 @@ const NavDot = styled.span<{ $collapsed: boolean; $tone?: 'accent' | 'warn' }>`
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: ${({ $tone }) => ($tone === 'warn' ? 'var(--bvt-warn)' : 'var(--bvt-accent)')};
+  background: ${({ $tone }) => toneColor($tone)};
+  box-shadow: 0 0 6px color-mix(in srgb, ${({ $tone }) => toneColor($tone)} 65%, transparent);
+  ${({ $pulse, $tone }) =>
+    $pulse &&
+    css`
+      &::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        background: ${toneColor($tone)};
+        animation: ${dotRipple} calc(1.8s / var(--bvt-anim)) ease-out infinite;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        &::after {
+          animation: none;
+          opacity: 0;
+        }
+      }
+    `}
   @media (max-width: ${RAIL}px) {
     display: block;
   }
 `;
 
-const NavItem = styled.button<{ $active: boolean; $collapsed: boolean }>`
+const NavInlineDot = styled.span<{ $collapsed: boolean; $tone?: NavTone; $pulse?: boolean }>`
+  display: ${({ $collapsed }) => ($collapsed ? 'none' : 'inline-block')};
   position: relative;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: ${({ $tone }) => toneColor($tone)};
+  box-shadow: 0 0 6px color-mix(in srgb, ${({ $tone }) => toneColor($tone)} 65%, transparent);
+  ${({ $pulse, $tone }) =>
+    $pulse &&
+    css`
+      &::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        background: ${toneColor($tone)};
+        animation: ${dotRipple} calc(1.8s / var(--bvt-anim)) ease-out infinite;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        &::after {
+          animation: none;
+          opacity: 0;
+        }
+      }
+    `}
+  @media (max-width: ${RAIL}px) {
+    display: none;
+  }
+`;
+
+const NavItem = styled.button<{
+  $active: boolean;
+  $collapsed: boolean;
+  $glow?: NavGlow;
+  $glowTone?: NavTone;
+}>`
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: ${({ $collapsed }) => ($collapsed ? 'center' : 'flex-start')};
-  gap: var(--bvt-s2);
+  gap: 8px;
   width: 100%;
   height: ${NAV_H}px;
-  padding: ${({ $collapsed }) => ($collapsed ? '0' : '0 var(--bvt-s2)')};
+  padding: ${({ $collapsed }) => ($collapsed ? '0' : '0 8px')};
   background: ${({ $active }) => ($active ? 'var(--bvt-sel-bg)' : 'transparent')};
   border: none;
   border-left: var(--bvt-mark-w) solid
-    ${({ $active }) => ($active ? 'var(--bvt-accent)' : 'transparent')};
+    ${({ $active, $glow }) => ($active && !$glow ? 'var(--bvt-accent)' : 'transparent')};
   border-radius: var(--bvt-radius);
   font-size: var(--bvt-fz-md);
   cursor: pointer;
   color: ${({ $active }) => ($active ? 'var(--bvt-sel-text)' : 'var(--bvt-text2)')};
   font-weight: ${({ $active }) => ($active ? 600 : 400)};
   transition:
-    background-color 0.16s var(--bvt-ease),
-    border-color 0.16s var(--bvt-ease),
-    color 0.16s var(--bvt-ease);
+    background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 160ms cubic-bezier(0.2, 0, 0, 1),
+    color 160ms cubic-bezier(0.2, 0, 0, 1),
+    transform 160ms cubic-bezier(0.2, 0, 0, 1),
+    opacity 160ms cubic-bezier(0.2, 0, 0, 1);
+  & > * {
+    position: relative;
+    z-index: 1;
+  }
+  ${({ $glow, $glowTone }) =>
+    $glow &&
+    css`
+      &::before {
+        content: '';
+        position: absolute;
+        left: 0;
+        top: 6px;
+        bottom: 6px;
+        width: 2px;
+        border-radius: 9999px;
+        overflow: hidden;
+        pointer-events: none;
+        background: ${$glow === 'sweep'
+          ? `color-mix(in srgb, ${toneColor($glowTone)} 32%, transparent)`
+          : toneColor($glowTone)};
+        box-shadow: 0 0 8px color-mix(in srgb, ${toneColor($glowTone)} 55%, transparent);
+        ${$glow === 'pulse' &&
+        css`
+          animation: ${navStripPulse} calc(2s / var(--bvt-anim)) ease-in-out infinite;
+        `}
+      }
+    `}
+  ${({ $glow, $glowTone }) =>
+    $glow === 'sweep' &&
+    css`
+      &::after {
+        content: '';
+        position: absolute;
+        left: 0;
+        top: 6px;
+        bottom: 6px;
+        width: 2px;
+        border-radius: 9999px;
+        pointer-events: none;
+        background: linear-gradient(
+          180deg,
+          transparent 0%,
+          ${toneColor($glowTone)} 50%,
+          transparent 100%
+        );
+        animation: ${navStripSweep} calc(1.8s / var(--bvt-anim)) ease-in-out infinite;
+      }
+    `}
+  @media (prefers-reduced-motion: reduce) {
+    transition-duration: 0ms;
+    &::before,
+    &::after {
+      animation: none;
+    }
+    &::after {
+      opacity: 0;
+    }
+  }
   svg {
     width: 15px;
     height: 15px;
@@ -308,6 +477,13 @@ const NavItem = styled.button<{ $active: boolean; $collapsed: boolean }>`
   &:hover {
     background: ${({ $active }) => ($active ? 'var(--bvt-sel-bg)' : 'var(--bvt-hover)')};
     color: ${({ $active }) => ($active ? 'var(--bvt-sel-text)' : 'var(--bvt-text)')};
+  }
+  &:active {
+    transform: scale(0.985);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--bvt-accent);
+    outline-offset: -2px;
   }
   &:hover ${NavKbd}, &:focus-visible ${NavKbd} {
     opacity: 1;
@@ -531,6 +707,10 @@ export interface NavItemDef {
   label: string;
   icon: LucideIcon;
   badge?: number;
+  badgeTone?: NavTone;
+  dot?: boolean;
+  glow?: NavGlow;
+  statusTitle?: string;
 }
 
 export function Sidebar({
@@ -825,32 +1005,63 @@ export function Sidebar({
 
           <Section>
             <SectionLabel $collapsed={sidebarCollapsed}>工具</SectionLabel>
-            {items.map((it, i) => (
-              <NavItem
-                key={it.key}
-                type="button"
-                $active={active === it.key}
-                $collapsed={sidebarCollapsed}
-                aria-current={active === it.key ? 'page' : undefined}
-                title={it.label}
-                onClick={() => onNavigate(it.key)}
-              >
-                <NavIconWrap>
-                  <it.icon />
-                  {it.badge && it.badge > 0 ? (
-                    <NavDot $collapsed={sidebarCollapsed} aria-hidden />
-                  ) : null}
-                </NavIconWrap>
-                <NavLabel $collapsed={sidebarCollapsed}>{it.label}</NavLabel>
-                {it.badge && it.badge > 0 ? (
-                  <NavBadge $collapsed={sidebarCollapsed}>
-                    {it.badge > 99 ? '99+' : it.badge}
-                  </NavBadge>
-                ) : (
-                  <NavKbd $collapsed={sidebarCollapsed}>{mod}{i + 2}</NavKbd>
-                )}
-              </NavItem>
-            ))}
+            {items.map((it, i) => {
+              const hasBadge = Boolean(it.badge && it.badge > 0);
+              const showDot = hasBadge || Boolean(it.dot);
+              const pulseDot = it.glow === 'sweep' || it.glow === 'pulse';
+              return (
+                <NavItem
+                  key={it.key}
+                  type="button"
+                  $active={active === it.key}
+                  $collapsed={sidebarCollapsed}
+                  $glow={it.glow}
+                  $glowTone={it.badgeTone}
+                  aria-current={active === it.key ? 'page' : undefined}
+                  title={it.statusTitle ?? it.label}
+                  onClick={() => onNavigate(it.key)}
+                >
+                  <NavIconWrap>
+                    <it.icon />
+                    {showDot && (
+                      <NavDot
+                        $collapsed={sidebarCollapsed}
+                        $tone={it.badgeTone}
+                        $pulse={pulseDot}
+                        aria-hidden
+                      />
+                    )}
+                  </NavIconWrap>
+                  <NavLabel $collapsed={sidebarCollapsed}>{it.label}</NavLabel>
+                  {hasBadge ? (
+                    it.glow ? (
+                      <NavStatusPill $collapsed={sidebarCollapsed}>
+                        <NavInlineDot
+                          $collapsed={sidebarCollapsed}
+                          $tone={it.badgeTone}
+                          $pulse={pulseDot}
+                          aria-hidden
+                        />
+                        <span>{it.badge! > 99 ? '99+' : it.badge}</span>
+                      </NavStatusPill>
+                    ) : (
+                      <NavBadge $collapsed={sidebarCollapsed} $tone={it.badgeTone}>
+                        {it.badge! > 99 ? '99+' : it.badge}
+                      </NavBadge>
+                    )
+                  ) : it.dot ? (
+                    <NavInlineDot
+                      $collapsed={sidebarCollapsed}
+                      $tone={it.badgeTone}
+                      $pulse={pulseDot}
+                      aria-hidden
+                    />
+                  ) : (
+                    <NavKbd $collapsed={sidebarCollapsed}>{mod}{i + 2}</NavKbd>
+                  )}
+                </NavItem>
+              );
+            })}
           </Section>
         </Nav>
 
