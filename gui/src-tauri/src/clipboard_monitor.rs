@@ -666,7 +666,7 @@ mod unix_listener {
             if !out.status.success() {
                 return None;
             }
-            return String::from_utf8(out.stdout).ok();
+            String::from_utf8(out.stdout).ok()
         }
         #[cfg(not(target_os = "macos"))]
         {

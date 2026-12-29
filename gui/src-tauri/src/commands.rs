@@ -2174,8 +2174,11 @@ fn query_disk_free_bytes(dir: &std::path::Path) -> Option<u64> {
         if rc != 0 {
             return None;
         }
+        #[allow(clippy::useless_conversion, clippy::unnecessary_fallible_conversions)]
         let frsize = u64::try_from(stat.f_frsize).unwrap_or(0);
+        #[allow(clippy::useless_conversion, clippy::unnecessary_fallible_conversions)]
         let bsize = u64::try_from(stat.f_bsize).unwrap_or(0);
+        #[allow(clippy::useless_conversion, clippy::unnecessary_fallible_conversions)]
         let avail = u64::try_from(stat.f_bavail).unwrap_or(0);
         let block_size = if frsize > 0 { frsize } else { bsize };
         Some(avail.saturating_mul(block_size))
