@@ -79,8 +79,8 @@ const ThemeCard = styled.button<{ $active: boolean; $bg: string; $border: string
   border-radius: var(--bvt-radius);
   cursor: pointer;
   font-family: inherit;
-  transition: box-shadow 0.15s ease, border-color 0.15s ease;
-  box-shadow: ${({ $active }) => ($active ? '0 0 0 1px var(--bvt-accent)' : 'var(--bvt-shadow-1)')};
+  transition: box-shadow 160ms var(--bvt-ease), border-color 160ms var(--bvt-ease);
+  box-shadow: var(--bvt-shadow-1);
   &:hover { border-color: color-mix(in srgb, var(--bvt-accent) 45%, var(--bvt-border)); }
 `;
 
@@ -137,12 +137,12 @@ const IconCard = styled.button<{ $active: boolean; $bg: string; $border: string 
   border-radius: var(--bvt-radius);
   cursor: pointer;
   font-family: inherit;
-  box-shadow: ${({ $active }) => ($active ? '0 0 0 1px var(--bvt-accent)' : 'none')};
+  transition: border-color 160ms var(--bvt-ease);
   &:hover { border-color: color-mix(in srgb, var(--bvt-accent) 45%, var(--bvt-border)); }
   .preview {
     width: 48px;
     height: 48px;
-    border-radius: 11px;
+    border-radius: 8px;
     object-fit: cover;
   }
   .name {
@@ -330,11 +330,18 @@ type VaultBannerState = {
 
 const VaultStatsGrid = styled.div`
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
   gap: var(--bvt-s2);
-  @media (max-width: 820px) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+`;
+
+const OptionalSection = styled(Section)`
+  gap: var(--bvt-s5);
+`;
+
+const SubGroup = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: var(--bvt-s3);
 `;
 
 const VaultStatCard = styled.div`
@@ -1036,101 +1043,107 @@ export function SettingsPage() {
         <ExtensionInstallGuide />
       </Section>
 
-      <Section data-tour="optional-preferences">
-        <PanelLabel>{t('settings:preferences.sectionTitle')}</PanelLabel>
-        <PrefList>
-          <PrefRow>
-            <PrefInfo>
-              <strong>{t('settings:preferences.doubleClickTitle')}</strong>
-              <span>{t('settings:preferences.doubleClickHint')}</span>
-            </PrefInfo>
-            <SegSlider
-              options={[
-                t('settings:preferences.doubleClickPreview'),
-                t('settings:preferences.doubleClickFolder'),
-              ]}
-              value={doubleClick === 'folder' ? 1 : 0}
-              accent={pal.accent}
-              itemWidth={120}
-              onChange={(i) => setDoubleClick(i === 1 ? 'folder' : 'preview')}
-            />
-          </PrefRow>
-          <PrefRow>
-            <PrefInfo>
-              <strong>{t('settings:preferences.collapseTitle')}</strong>
-              <span>{t('settings:preferences.collapseHint')}</span>
-            </PrefInfo>
-            <SegSlider
-              options={[
-                t('settings:preferences.collapseRail'),
-                t('settings:preferences.collapseHidden'),
-              ]}
-              value={collapseMode === 'hidden' ? 1 : 0}
-              accent={pal.accent}
-              itemWidth={120}
-              onChange={(i) => setCollapseMode(i === 1 ? 'hidden' : 'rail')}
-            />
-          </PrefRow>
-        </PrefList>
-        <PanelLabel extra={
-          <CheckLabel>
-            <Checkbox checked={proxy} onChange={(e) => setProxy(e.target.checked)} />
-            {t('settings:proxy.enable')}
-          </CheckLabel>
-        }>
-          {t('settings:proxy.title')}
-        </PanelLabel>
-        <Muted>{t('settings:proxy.hint')}</Muted>
-        <Input
-          value={proxyUrl}
-          onChange={(e) => setProxyUrl(e.target.value)}
-          disabled={!proxy}
-          placeholder={t('settings:proxy.placeholder')}
-          aria-label={t('settings:proxy.ariaLabel')}
-        />
-        <PanelLabel>{t('settings:cookie.title')}</PanelLabel>
-        {Boolean(extensionConnection?.at || lastHandoffAt) ? (
-          <StatusHint $tone="ok">
-            ✓ {t('settings:cookie.statusConnected')}
-          </StatusHint>
-        ) : cookie.trim().length > 0 ? (
-          <StatusHint $tone="info">
-            {t('settings:cookie.statusFilled')}
-          </StatusHint>
-        ) : (
-          <Notice>
-            {t('settings:cookie.statusMissing')}
-          </Notice>
-        )}
-        <CookieHelp>
-          {t('settings:cookie.helpIntro')}
-          <br />
-          {t('settings:cookie.helpSteps')}
-          <br />
-          {t('settings:cookie.helpSessionNote')}
-        </CookieHelp>
-        <Input
-          type="password"
-          value={cookie}
-          onChange={(e) => {
-            setCookie(e.target.value);
-            setCk(null);
-          }}
-          placeholder={t('settings:cookie.placeholder')}
-          aria-label={t('settings:cookie.ariaLabel')}
-        />
-        <Row style={{ marginTop: 'var(--bvt-s2)' }}>
-          <SecondaryButton onClick={() => void doCheckCookie()} disabled={ckBusy}>
-            {ckBusy ? t('settings:cookie.checking') : t('settings:cookie.check')}
-          </SecondaryButton>
-          {ck && (
-            <CkResult $ok={ck.ok}>
-              {ck.ok ? '✓ ' : '✗ '}
-              {ck.detail}
-            </CkResult>
+      <OptionalSection data-tour="optional-preferences">
+        <SubGroup>
+          <PanelLabel>{t('settings:preferences.sectionTitle')}</PanelLabel>
+          <PrefList>
+            <PrefRow>
+              <PrefInfo>
+                <strong>{t('settings:preferences.doubleClickTitle')}</strong>
+                <span>{t('settings:preferences.doubleClickHint')}</span>
+              </PrefInfo>
+              <SegSlider
+                options={[
+                  t('settings:preferences.doubleClickPreview'),
+                  t('settings:preferences.doubleClickFolder'),
+                ]}
+                value={doubleClick === 'folder' ? 1 : 0}
+                accent={pal.accent}
+                itemWidth={120}
+                onChange={(i) => setDoubleClick(i === 1 ? 'folder' : 'preview')}
+              />
+            </PrefRow>
+            <PrefRow>
+              <PrefInfo>
+                <strong>{t('settings:preferences.collapseTitle')}</strong>
+                <span>{t('settings:preferences.collapseHint')}</span>
+              </PrefInfo>
+              <SegSlider
+                options={[
+                  t('settings:preferences.collapseRail'),
+                  t('settings:preferences.collapseHidden'),
+                ]}
+                value={collapseMode === 'hidden' ? 1 : 0}
+                accent={pal.accent}
+                itemWidth={120}
+                onChange={(i) => setCollapseMode(i === 1 ? 'hidden' : 'rail')}
+              />
+            </PrefRow>
+          </PrefList>
+        </SubGroup>
+        <SubGroup>
+          <PanelLabel extra={
+            <CheckLabel>
+              <Checkbox checked={proxy} onChange={(e) => setProxy(e.target.checked)} />
+              {t('settings:proxy.enable')}
+            </CheckLabel>
+          }>
+            {t('settings:proxy.title')}
+          </PanelLabel>
+          <Muted>{t('settings:proxy.hint')}</Muted>
+          <Input
+            value={proxyUrl}
+            onChange={(e) => setProxyUrl(e.target.value)}
+            disabled={!proxy}
+            placeholder={t('settings:proxy.placeholder')}
+            aria-label={t('settings:proxy.ariaLabel')}
+          />
+        </SubGroup>
+        <SubGroup>
+          <PanelLabel>{t('settings:cookie.title')}</PanelLabel>
+          {Boolean(extensionConnection?.at || lastHandoffAt) ? (
+            <StatusHint $tone="ok">
+              ✓ {t('settings:cookie.statusConnected')}
+            </StatusHint>
+          ) : cookie.trim().length > 0 ? (
+            <StatusHint $tone="info">
+              {t('settings:cookie.statusFilled')}
+            </StatusHint>
+          ) : (
+            <Notice>
+              {t('settings:cookie.statusMissing')}
+            </Notice>
           )}
-        </Row>
-      </Section>
+          <CookieHelp>
+            {t('settings:cookie.helpIntro')}
+            <br />
+            {t('settings:cookie.helpSteps')}
+            <br />
+            {t('settings:cookie.helpSessionNote')}
+          </CookieHelp>
+          <Input
+            type="password"
+            value={cookie}
+            onChange={(e) => {
+              setCookie(e.target.value);
+              setCk(null);
+            }}
+            placeholder={t('settings:cookie.placeholder')}
+            aria-label={t('settings:cookie.ariaLabel')}
+          />
+          <Row>
+            <SecondaryButton onClick={() => void doCheckCookie()} disabled={ckBusy}>
+              {ckBusy ? t('settings:cookie.checking') : t('settings:cookie.check')}
+            </SecondaryButton>
+            {ck && (
+              <CkResult $ok={ck.ok}>
+                {ck.ok ? '✓ ' : '✗ '}
+                {ck.detail}
+              </CkResult>
+            )}
+          </Row>
+        </SubGroup>
+      </OptionalSection>
 
       <Section>
         <PanelLabel extra={

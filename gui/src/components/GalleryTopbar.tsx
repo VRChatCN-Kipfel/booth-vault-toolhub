@@ -214,7 +214,7 @@ const HelpBtn = styled.button<{ $active: boolean }>`
 const GlassPopover = styled.div`
   ${glassSurface}
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + var(--bvt-s2));
   left: 0;
   z-index: var(--bvt-z-popover, 80);
   min-width: min(440px, 92vw);
@@ -232,7 +232,7 @@ const PopoverHead = styled.div`
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 4px var(--bvt-s2) 6px;
+  padding: var(--bvt-s1) var(--bvt-s2) var(--bvt-s2);
   font-size: var(--bvt-fz-xs);
   color: var(--bvt-text3);
   border-bottom: 1px solid var(--bvt-border2);
@@ -245,7 +245,7 @@ const SyntaxRow = styled.button`
   grid-template-columns: 96px minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--bvt-s2);
-  padding: 5px var(--bvt-s2);
+  padding: var(--bvt-s1) var(--bvt-s2);
   border: none;
   border-radius: var(--bvt-radius-sm);
   background: transparent;
@@ -273,7 +273,7 @@ const SyntaxRow = styled.button`
   }
 
   .hint {
-    font-size: 10px;
+    font-size: var(--bvt-fz-xs);
     color: var(--bvt-text3);
     white-space: nowrap;
   }
@@ -285,7 +285,7 @@ const CompRow = styled.button<{ $active: boolean }>`
   align-items: center;
   justify-content: space-between;
   gap: var(--bvt-s2);
-  padding: 6px var(--bvt-s2);
+  padding: var(--bvt-s2);
   border: none;
   border-radius: var(--bvt-radius-sm);
   background: ${({ $active }) => ($active ? 'var(--bvt-sel-bg)' : 'transparent')};
@@ -301,18 +301,18 @@ const CompRow = styled.button<{ $active: boolean }>`
   .left {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--bvt-s2);
     min-width: 0;
   }
 
   .kind {
     flex: none;
-    padding: 1px 5px;
+    padding: 1px var(--bvt-s1);
     border-radius: var(--bvt-radius-sm);
     background: var(--bvt-surface2);
     color: var(--bvt-text3);
     font-family: var(--bvt-mono);
-    font-size: 10px;
+    font-size: var(--bvt-fz-xs);
   }
 
   .txt {
@@ -359,7 +359,7 @@ const QueryChip = styled.div`
   gap: 4px;
   max-width: min(280px, 80vw);
   height: 24px;
-  padding: 0 7px 0 9px;
+  padding: 0 var(--bvt-s1) 0 var(--bvt-s2);
   border: 1px solid color-mix(in srgb, var(--bvt-accent) 50%, var(--bvt-border));
   border-radius: var(--bvt-pill);
   background: var(--bvt-accent-light);
@@ -424,13 +424,13 @@ const QueryChipRemove = styled.button`
 
 const KbdHint = styled.kbd`
   flex: none;
-  padding: 1px 5px;
+  padding: 1px var(--bvt-s1);
   border-radius: var(--bvt-radius-sm);
   border: 1px solid var(--bvt-border);
   background: var(--bvt-surface2);
   color: var(--bvt-text3);
   font-family: var(--bvt-mono);
-  font-size: 10px;
+  font-size: var(--bvt-fz-xs);
   line-height: 1.4;
   pointer-events: none;
 `;
@@ -513,7 +513,7 @@ const SegBtn = styled.button<{ $active: boolean }>`
 const ZoomWrap = styled.div<{ $disabled: boolean }>`
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--bvt-s2);
   width: 96px;
   opacity: ${({ $disabled }) => ($disabled ? 0.4 : 1)};
   pointer-events: ${({ $disabled }) => ($disabled ? 'none' : 'auto')};
@@ -531,7 +531,7 @@ const IconToggleBtn = styled.button<{ $active?: boolean }>`
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: var(--bvt-s1);
   border-radius: var(--bvt-radius);
   border: 1px solid ${({ $active }) => ($active ? 'var(--bvt-accent)' : 'var(--bvt-border)')};
   background: ${({ $active }) => ($active ? 'var(--bvt-accent-light)' : 'transparent')};
@@ -564,7 +564,7 @@ const CountBadge = styled.span`
   border-radius: var(--bvt-pill);
   background: var(--bvt-accent);
   color: var(--bvt-on-accent);
-  font-size: 10px;
+  font-size: var(--bvt-fz-xs);
   font-weight: 600;
   line-height: 16px;
   text-align: center;
@@ -574,7 +574,7 @@ const CountBadge = styled.span`
 const QueryErrorRow = styled.div`
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--bvt-s2);
   font-size: var(--bvt-fz-xs);
   color: var(--bvt-danger);
   line-height: 1.4;
@@ -583,7 +583,7 @@ const QueryErrorRow = styled.div`
 const PillStrip = styled.div`
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--bvt-s2);
   overflow-x: auto;
   padding-bottom: 2px;
   scrollbar-width: none;
@@ -596,10 +596,10 @@ const PillStrip = styled.div`
 const Pill = styled.button<{ $active: boolean; $tone?: 'default' | 'warn' }>`
   flex: none;
   height: 24px;
-  padding: 0 10px;
+  padding: 0 var(--bvt-s3);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--bvt-s1);
   border-radius: var(--bvt-pill);
   font-size: var(--bvt-fz-xs);
   white-space: nowrap;

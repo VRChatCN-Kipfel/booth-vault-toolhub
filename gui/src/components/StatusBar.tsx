@@ -38,7 +38,7 @@ const Pop = styled.div`
   position: absolute;
   right: var(--bvt-s3);
   bottom: 32px;
-  z-index: 20;
+  z-index: var(--bvt-z-popover);
   min-width: 300px;
   max-width: 440px;
   padding: var(--bvt-s2);
@@ -57,6 +57,29 @@ const PopRow = styled.div`
   font-size: var(--bvt-fz-sm);
   .lab { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .meta { flex: none; color: var(--bvt-text2); font-variant-numeric: tabular-nums; }
+`;
+
+const PopRowMain = styled.button`
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--bvt-s2);
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: var(--bvt-radius-sm);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color 160ms var(--bvt-ease);
+  &:hover { color: var(--bvt-accent); }
+  &:focus-visible {
+    outline: 2px solid var(--bvt-accent);
+    outline-offset: 2px;
+  }
+  .lab { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 `;
 
 const PopFooter = styled.div`
@@ -132,25 +155,28 @@ export function StatusBar() {
           {list.map(([id, tItem]) => {
             const dl = isDownloadKind(tItem.kind);
             return (
-              <PopRow
-                key={id}
-                style={dl ? { cursor: 'pointer' } : undefined}
-                onClick={
-                  dl
-                    ? () => {
-                        setOpen(false);
-                        goTo('downloads');
-                      }
-                    : undefined
-                }
-              >
-                <span className="lab">{tItem.label}</span>
-                <span className="meta">{taskProgressLabel(tItem)}</span>
+              <PopRow key={id}>
+                {dl ? (
+                  <PopRowMain
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      goTo('downloads');
+                    }}
+                  >
+                    <span className="lab">{tItem.label}</span>
+                    <span className="meta">{taskProgressLabel(tItem)}</span>
+                  </PopRowMain>
+                ) : (
+                  <>
+                    <span className="lab">{tItem.label}</span>
+                    <span className="meta">{taskProgressLabel(tItem)}</span>
+                  </>
+                )}
                 {tItem.status === 'running' && (
                   <TextButton
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
+                    onClick={() => {
                       void cancelTask(id);
                     }}
                   >
@@ -160,8 +186,7 @@ export function StatusBar() {
                 {tItem.status === 'done' && failedItems(tItem).length > 0 && (
                   <TextButton
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
+                    onClick={() => {
                       void retryFailed(id);
                     }}
                   >

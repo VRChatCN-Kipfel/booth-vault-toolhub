@@ -101,6 +101,16 @@ const RowActions = styled.span`
   gap: var(--bvt-s2);
 `;
 
+const IconTextButton = styled(TextButton)`
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+`;
+
+const IconBadge = styled(Badge)`
+  gap: 4px;
+`;
+
 const JobStrip = styled.div`
   display: flex;
   flex-direction: column;
@@ -512,10 +522,10 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
                   <TextButton type="button" onClick={() => openInGallery(row.id)}>
                     {t('updates.actions.locateInGallery')}
                   </TextButton>
-                  <TextButton type="button" onClick={() => openBoothPage(row.id)}>
-                    <ExternalLink size={12} style={{ verticalAlign: '-2px', marginRight: 2 }} />
+                  <IconTextButton type="button" onClick={() => openBoothPage(row.id)}>
+                    <ExternalLink size={12} aria-hidden />
                     {t('updates.actions.booth')}
-                  </TextButton>
+                  </IconTextButton>
                 </RowActions>
               </ListRow>
             ))
@@ -583,10 +593,10 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
                   <TextButton type="button" onClick={() => openInGallery(item.meta.item_id)}>
                     {t('updates.actions.locateInGallery')}
                   </TextButton>
-                  <TextButton type="button" onClick={() => void openItemFolder(item)}>
-                    <FolderOpen size={12} style={{ verticalAlign: '-2px', marginRight: 2 }} />
+                  <IconTextButton type="button" onClick={() => void openItemFolder(item)}>
+                    <FolderOpen size={12} aria-hidden />
                     {t('updates.actions.folder')}
-                  </TextButton>
+                  </IconTextButton>
                 </RowActions>
               </ListRow>
             ))
@@ -658,10 +668,10 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
             <>
               {visibleUnindexed.map((item) => (
                 <ListRow key={item.meta.item_id}>
-                  <Badge kind="wait">
-                    <ImageOff size={11} style={{ marginRight: 3 }} aria-hidden />
+                  <IconBadge kind="wait">
+                    <ImageOff size={11} aria-hidden />
                     {t('updates.enrich.badgePending')}
-                  </Badge>
+                  </IconBadge>
                   <ItemId>#{item.meta.item_id}</ItemId>
                   <ItemTitle title={item.meta.title || item.meta.item_id}>
                     {item.meta.title || item.meta.item_id}

@@ -22,7 +22,7 @@ const Overlay = styled.div`
   align-items: center;
   justify-content: center;
   padding: var(--bvt-s4);
-  z-index: 980;
+  z-index: var(--bvt-z-modal, 980);
   animation: bvtListOverlayIn calc(0.16s / var(--bvt-anim)) ease both;
   @keyframes bvtListOverlayIn {
     from { opacity: 0; }
@@ -84,8 +84,8 @@ const CloseBtn = styled.button`
 const KindTabs = styled.div`
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  padding: 3px;
+  gap: var(--bvt-s2);
+  padding: var(--bvt-s1);
   border: 1px solid var(--bvt-border);
   border-radius: var(--bvt-radius);
   background: var(--bvt-surface2);
@@ -96,7 +96,7 @@ const KindBtn = styled.button<{ $active: boolean }>`
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--bvt-s2);
   border: none;
   border-radius: var(--bvt-radius-sm);
   background: ${({ $active }) => ($active ? 'var(--bvt-surface)' : 'transparent')};
@@ -105,7 +105,15 @@ const KindBtn = styled.button<{ $active: boolean }>`
   font-weight: ${({ $active }) => ($active ? 600 : 400)};
   box-shadow: ${({ $active }) => ($active ? 'var(--bvt-shadow-1)' : 'none')};
   cursor: pointer;
-  transition: background-color 0.14s var(--bvt-ease), color 0.14s var(--bvt-ease);
+  transition: background-color 0.14s var(--bvt-ease), color 0.14s var(--bvt-ease),
+    transform 0.08s var(--bvt-ease);
+  &:hover:not(:disabled) {
+    background: ${({ $active }) => ($active ? 'var(--bvt-surface)' : 'var(--bvt-hover)')};
+    color: var(--bvt-text);
+  }
+  &:active:not(:disabled) {
+    transform: scale(0.985);
+  }
   &:disabled {
     cursor: default;
   }
@@ -114,7 +122,7 @@ const KindBtn = styled.button<{ $active: boolean }>`
 const Field = styled.label`
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--bvt-s2);
   font-size: var(--bvt-fz-xs);
   color: var(--bvt-text2);
 `;
@@ -122,12 +130,12 @@ const Field = styled.label`
 const ChipRow = styled.div`
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--bvt-s2);
 `;
 
 const PresetChip = styled.button<{ $active: boolean }>`
   height: 24px;
-  padding: 0 10px;
+  padding: 0 var(--bvt-s3);
   border-radius: var(--bvt-pill);
   border: 1px solid ${({ $active }) => ($active ? 'var(--bvt-accent)' : 'var(--bvt-border)')};
   background: ${({ $active }) => ($active ? 'var(--bvt-accent-light)' : 'var(--bvt-surface2)')};

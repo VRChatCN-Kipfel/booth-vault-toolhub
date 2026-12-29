@@ -159,7 +159,7 @@ const TabBtn = styled.button<{ $active: boolean }>`
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: var(--bvt-s1);
   border: none;
   background: transparent;
   color: ${({ $active }) => ($active ? 'var(--bvt-text)' : 'var(--bvt-text2)')};
@@ -291,15 +291,15 @@ const ShopRow = styled.div`
 const ChipRow = styled.div`
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--bvt-s2);
 `;
 
 const TagChip = styled.span`
   display: inline-flex;
   align-items: center;
   height: 22px;
-  gap: 3px;
-  padding: 0 5px 0 8px;
+  gap: var(--bvt-s1);
+  padding: 0 var(--bvt-s1) 0 var(--bvt-s2);
   border-radius: var(--bvt-pill);
   border: 1px solid var(--bvt-border);
   background: var(--bvt-surface2);
@@ -478,7 +478,7 @@ const EnrichStatus = styled.div`
   align-items: center;
   justify-content: space-between;
   gap: var(--bvt-s2);
-  padding: 6px var(--bvt-s2);
+  padding: var(--bvt-s2);
   border-radius: var(--bvt-radius-sm);
   background: var(--bvt-surface2);
 `;
@@ -551,7 +551,7 @@ const TransferInfo = styled.div`
     font-variant-numeric: tabular-nums;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--bvt-s2);
     flex-wrap: wrap;
   }
   .err {
@@ -589,6 +589,12 @@ const TransferActions = styled.div`
   align-items: center;
   flex-wrap: wrap;
   gap: var(--bvt-s2);
+
+  button {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--bvt-s1);
+  }
 `;
 
 const MultiNote = styled.div`
@@ -602,9 +608,9 @@ const MultiNote = styled.div`
 const ListTogglePill = styled.button<{ $active: boolean }>`
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--bvt-s1);
   height: 24px;
-  padding: 0 9px;
+  padding: 0 var(--bvt-s2);
   border-radius: var(--bvt-pill);
   border: 1px solid ${({ $active }) => ($active ? 'var(--bvt-accent)' : 'var(--bvt-border)')};
   background: ${({ $active }) => ($active ? 'var(--bvt-accent-light)' : 'var(--bvt-surface2)')};
@@ -1487,7 +1493,7 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                         <TransferActions>
                           {!isFailed && !isCancelled && dir && (
                             <TextButton type="button" onClick={() => openDirPath(dir)}>
-                              <FolderOpen size={12} style={{ verticalAlign: '-2px', marginRight: 3 }} />
+                              <FolderOpen size={12} aria-hidden />
                               {t('gallery:inspector.transfers.openFolder')}
                             </TextButton>
                           )}
@@ -1497,7 +1503,7 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                               type="button"
                               onClick={() => locateItem(itemId)}
                             >
-                              <Crosshair size={12} style={{ verticalAlign: '-2px', marginRight: 3 }} />
+                              <Crosshair size={12} aria-hidden />
                               {t('gallery:inspector.transfers.locateCard')}
                             </TextButton>
                           )}
@@ -1505,7 +1511,7 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                           {isFailed && (
                             <>
                               <TextButton type="button" onClick={handleOpenSettings}>
-                                <Settings2 size={12} style={{ verticalAlign: '-2px', marginRight: 3 }} />
+                                <Settings2 size={12} aria-hidden />
                                 {t('gallery:inspector.transfers.goSettings')}
                               </TextButton>
                               {itemId && (
@@ -1517,7 +1523,7 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                                     )
                                   }
                                 >
-                                  <ExternalLink size={12} style={{ verticalAlign: '-2px', marginRight: 3 }} />
+                                  <ExternalLink size={12} aria-hidden />
                                   {t('gallery:inspector.transfers.reopenBooth')}
                                 </TextButton>
                               )}

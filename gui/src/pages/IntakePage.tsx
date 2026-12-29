@@ -1,3 +1,4 @@
+import { useRef, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { FolderInput, Link2, Search } from 'lucide-react';
@@ -30,10 +31,10 @@ const Tabs = styled.div`
   display: flex;
   align-items: center;
   gap: var(--bvt-s1);
-  padding: var(--bvt-s1);
+  padding: 4px;
   align-self: flex-start;
   border: 1px solid var(--bvt-border);
-  border-radius: var(--bvt-pill);
+  border-radius: 8px;
   background: var(--bvt-surface2);
 `;
 
@@ -44,7 +45,7 @@ const Tab = styled.button<{ $active: boolean }>`
   gap: var(--bvt-s2);
   padding: 0 var(--bvt-s4);
   border: 0;
-  border-radius: var(--bvt-pill);
+  border-radius: 6px;
   background: ${({ $active }) => ($active ? 'var(--bvt-surface)' : 'transparent')};
   color: ${({ $active }) => ($active ? 'var(--bvt-accent)' : 'var(--bvt-text2)')};
   box-shadow: ${({ $active }) => ($active ? 'var(--bvt-shadow-1)' : 'none')};
@@ -86,27 +87,45 @@ const TAB_DEFS: Array<{
 export function IntakePage({ tab }: { tab: IntakeTab }) {
   const { t } = useTranslation('tasks');
   const goTo = useUiStore((s) => s.goTo);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const tabs = TAB_DEFS.map((item) => ({
     ...item,
     label: t(`intake.tabs.${item.key}`),
     desc: t(`intake.desc.${item.key}`),
   }));
   const active = tabs.find((item) => item.key === tab) ?? tabs[0];
+
+  const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
+    if (nextIndex === null) return;
+    e.preventDefault();
+    const nextTab = tabs[nextIndex];
+    goTo(nextTab.key);
+    tabRefs.current[nextIndex]?.focus();
+  };
+
   return (
     <Workbench data-tour="intake-workbench">
       <WorkbenchHead>
         <PageTitle title={t('intake.title')} desc={active.desc} />
         <Tabs data-tour="intake-tabs" role="tablist" aria-label={t('intake.tabsAriaLabel')}>
-          {tabs.map((item) => (
+          {tabs.map((item, idx) => (
             <Tab
               key={item.key}
+              ref={(el) => {
+                tabRefs.current[idx] = el;
+              }}
               type="button"
               role="tab"
               id={`intake-tab-${item.key}`}
               aria-selected={tab === item.key}
               aria-controls={`intake-panel-${item.key}`}
+              tabIndex={tab === item.key ? 0 : -1}
               $active={tab === item.key}
               onClick={() => goTo(item.key)}
+              onKeyDown={(e) => handleTabKeyDown(e, idx)}
             >
               <item.icon aria-hidden />
               {item.label}

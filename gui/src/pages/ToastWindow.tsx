@@ -40,6 +40,8 @@ const ToastGlobalStyle = createGlobalStyle`
     --bvt-radius: 6px;
     --bvt-radius-sm: 4px;
     --bvt-radius-overlay: 10px;
+    --bvt-anim: 1;
+    --bvt-fade-dur: 80ms;
     --bvt-ease-in-out: cubic-bezier(0.32, 0.72, 0, 1);
     --bvt-ease: var(--bvt-ease-in-out);
     --bvt-glass-bg: color-mix(in srgb, var(--bvt-surface) 88%, transparent);
@@ -96,6 +98,39 @@ const ToastGlobalStyle = createGlobalStyle`
   button {
     font-family: inherit;
   }
+
+  :focus-visible {
+    outline: 2px solid var(--bvt-accent);
+    outline-offset: 2px;
+    border-radius: var(--bvt-radius-sm);
+  }
+
+  @keyframes bvtFadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :root {
+      --bvt-anim: 1 !important;
+      --bvt-fade-dur: 80ms;
+    }
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      scroll-behavior: auto !important;
+      transition:
+        transform 0.01ms linear,
+        filter 0.01ms linear,
+        backdrop-filter 0.01ms linear,
+        opacity var(--bvt-fade-dur) linear !important;
+    }
+    .bvt-fade {
+      animation-name: bvtFadeIn !important;
+      animation-duration: var(--bvt-fade-dur) !important;
+      animation-timing-function: linear !important;
+    }
+  }
 `;
 
 const Frame = styled.div`
@@ -112,7 +147,7 @@ const Card = styled.div`
   position: relative;
   width: 100%;
   height: 100%;
-  padding: 10px 10px 12px;
+  padding: 12px;
   border-radius: var(--bvt-radius-overlay);
   box-shadow: var(--bvt-shadow-2);
   display: flex;
@@ -125,7 +160,7 @@ const Card = styled.div`
 const Header = styled.div`
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
   flex: 1;
 `;
@@ -156,7 +191,7 @@ const Info = styled.div`
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   padding-top: 2px;
 `;
 
@@ -205,13 +240,16 @@ const CloseButton = styled.button`
 const Actions = styled.div`
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 `;
 
 const ActionBtn = styled.button<{ $primary?: boolean }>`
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 12px;
   border-radius: var(--bvt-radius);
   font-size: var(--bvt-fz-xs);
   font-weight: ${({ $primary }) => ($primary ? 600 : 500)};
@@ -238,6 +276,13 @@ const ActionBtn = styled.button<{ $primary?: boolean }>`
     width: 12px;
     height: 12px;
     flex: none;
+  }
+
+  .btn-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 `;
 
@@ -530,15 +575,15 @@ export function ToastWindow() {
             </Header>
             <Actions>
               <ActionBtn type="button" $primary onClick={handleOpenInApp}>
-                {t('toast.openInApp')}
+                <span className="btn-label">{t('toast.openInApp')}</span>
               </ActionBtn>
               <ActionBtn type="button" onClick={handleStartDownload}>
-                {t('toast.startDownload')}
+                <span className="btn-label">{t('toast.startDownload')}</span>
               </ActionBtn>
               {!payload.hasCookie && payload.kind === 'item' && (
                 <ActionBtn type="button" onClick={handleOpenBrowser}>
                   <ExternalLink aria-hidden />
-                  {t('toast.openInBrowser')}
+                  <span className="btn-label">{t('toast.openInBrowser')}</span>
                 </ActionBtn>
               )}
             </Actions>

@@ -213,7 +213,7 @@ export function AuditPage() {
             {mismatching && mismatch && (
               <SecondaryButton onClick={() => void cancelTask(mismatch.id)}>{t('audit.cancel')}</SecondaryButton>
             )}
-            <AccentButton
+            <SecondaryButton
               onClick={() =>
                 void launch('fix_mismatch', 'fix_mismatch', {
                   base: boothRoot || null,
@@ -227,7 +227,7 @@ export function AuditPage() {
                 : picked.length
                   ? t('audit.mismatch.fixSelected', { count: picked.length })
                   : t('audit.mismatch.fixAll')}
-            </AccentButton>
+            </SecondaryButton>
             {fixingMismatch && fixingMis && (
               <SecondaryButton onClick={() => void cancelTask(fixingMis.id)}>{t('audit.cancel')}</SecondaryButton>
             )}
@@ -283,7 +283,7 @@ export function AuditPage() {
             {versioning && version && (
               <SecondaryButton onClick={() => void cancelTask(version.id)}>{t('audit.cancel')}</SecondaryButton>
             )}
-            <AccentButton
+            <SecondaryButton
               onClick={() => {
                 const folders = verItems.map((i) => i.path).filter((p): p is string => Boolean(p));
                 if (folders.length === 0) return;
@@ -301,7 +301,7 @@ export function AuditPage() {
               {backfilling
                 ? t('audit.version.backfilling')
                 : t('audit.version.backfillAll', { count: verItems.length })}
-            </AccentButton>
+            </SecondaryButton>
             {backfilling && backfill && (
               <SecondaryButton onClick={() => void cancelTask(backfill.id)}>{t('audit.cancel')}</SecondaryButton>
             )}

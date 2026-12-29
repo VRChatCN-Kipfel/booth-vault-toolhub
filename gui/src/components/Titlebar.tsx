@@ -24,8 +24,8 @@ const capsuleExpand = keyframes`
   to {
     opacity: 1;
     max-width: 300px;
-    padding-left: 10px;
-    padding-right: 10px;
+    padding-left: 8px;
+    padding-right: 8px;
     transform: scale(1);
   }
 `;
@@ -34,8 +34,8 @@ const capsuleCollapse = keyframes`
   from {
     opacity: 1;
     max-width: 300px;
-    padding-left: 10px;
-    padding-right: 10px;
+    padding-left: 8px;
+    padding-right: 8px;
     transform: scale(1);
   }
   to {
@@ -103,11 +103,11 @@ const DownloadCapsule = styled.button<{ $done: boolean; $closing: boolean }>`
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   height: 24px;
   max-width: 300px;
   margin-right: var(--bvt-s2);
-  padding: 0 10px;
+  padding: 0 8px;
   overflow: hidden;
   border-radius: var(--bvt-pill);
   border: 1px solid
@@ -123,9 +123,9 @@ const DownloadCapsule = styled.button<{ $done: boolean; $closing: boolean }>`
   cursor: pointer;
   pointer-events: ${({ $closing }) => ($closing ? 'none' : 'auto')};
   transition:
-    background-color calc(220ms / var(--bvt-anim)) var(--bvt-ease-out),
-    border-color calc(220ms / var(--bvt-anim)) var(--bvt-ease-out),
-    color calc(220ms / var(--bvt-anim)) var(--bvt-ease-out);
+    background-color 160ms var(--bvt-ease),
+    border-color 160ms var(--bvt-ease),
+    color 160ms var(--bvt-ease);
   animation: ${({ $closing }) => ($closing ? capsuleCollapse : capsuleExpand)}
     calc(220ms / var(--bvt-anim)) var(--bvt-ease-out) both;
 
@@ -175,8 +175,8 @@ const DownloadCapsule = styled.button<{ $done: boolean; $closing: boolean }>`
     border-radius: var(--bvt-pill);
     background: var(--bvt-accent-light);
     color: var(--bvt-accent-deep);
-    font-size: 10px;
-    line-height: 15px;
+    font-size: 11px;
+    line-height: 16px;
   }
 `;
 
@@ -223,8 +223,8 @@ const Meta = styled.button`
   cursor: pointer;
   &:hover { color: var(--bvt-text); background: var(--bvt-hover); }
   .dot {
-    width: 5px;
-    height: 5px;
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
     background: var(--bvt-accent);
   }

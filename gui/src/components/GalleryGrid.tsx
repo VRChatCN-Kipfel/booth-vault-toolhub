@@ -96,7 +96,7 @@ const ErrorBanner = styled.div`
 const InfoStrip = styled.div`
   flex: none;
   margin: var(--bvt-s2) ${GRID_PAD_X}px 0;
-  padding: 6px var(--bvt-s3);
+  padding: 8px 12px;
   display: flex;
   align-items: center;
   gap: var(--bvt-s2);
@@ -140,8 +140,8 @@ const HoverBar = styled.div`
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 5px 6px;
+  gap: 4px;
+  padding: 4px;
   border-radius: var(--bvt-radius);
   background: color-mix(in srgb, var(--bvt-surface) 88%, transparent);
   border: 1px solid var(--bvt-glass-edge);
@@ -166,12 +166,7 @@ const CardShell = styled.article<{
   border: 1px solid
     ${({ $active, $selected }) =>
       $active || $selected ? 'var(--bvt-accent)' : 'var(--bvt-border)'};
-  box-shadow: ${({ $active, $selected }) =>
-    $active
-      ? '0 0 0 1px var(--bvt-accent)'
-      : $selected
-        ? '0 0 0 1px color-mix(in srgb, var(--bvt-accent) 60%, transparent)'
-        : 'none'};
+  box-shadow: none;
   overflow: hidden;
   cursor: pointer;
   opacity: ${({ $dragging }) => ($dragging ? 0.35 : 1)};
@@ -259,15 +254,16 @@ const StatusDots = styled.div`
 `;
 
 const SemanticDot = styled.span<{ $tone: 'warn' | 'accent' | 'ok' }>`
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: ${({ $tone }) => ($tone === 'warn' ? '1.5px' : '50%')};
   background: ${({ $tone }) =>
     $tone === 'warn'
       ? 'var(--bvt-warn)'
       : $tone === 'accent'
-        ? 'var(--bvt-accent)'
+        ? 'transparent'
         : 'var(--bvt-success)'};
+  border: ${({ $tone }) => ($tone === 'accent' ? '1.5px solid var(--bvt-accent)' : 'none')};
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--bvt-surface) 88%, transparent);
 `;
 
@@ -291,10 +287,10 @@ const QuickIconBtn = styled.button`
 `;
 
 const CardMeta = styled.div`
-  padding: 8px 10px 10px;
+  padding: 8px 12px 12px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-height: ${CARD_META_HEIGHT}px;
 `;
 
@@ -358,7 +354,7 @@ const SkeletonCard = styled.div`
     animation: ${skeletonPulse} 1.6s ease-in-out infinite;
   }
   .meta {
-    padding: 10px;
+    padding: 12px;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -383,7 +379,7 @@ const EmptyActions = styled.div`
 
 const Marquee = styled.div`
   position: fixed;
-  z-index: 10;
+  z-index: var(--bvt-z-sticky, 10);
   pointer-events: none;
   border: 1px solid var(--bvt-accent);
   border-radius: var(--bvt-radius-sm);

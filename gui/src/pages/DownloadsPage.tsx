@@ -192,10 +192,12 @@ const RecordActions = styled.div`
 `;
 
 const SubItems = styled.div`
-  margin: 0 var(--bvt-s3) var(--bvt-s3) calc(var(--bvt-s3) + var(--bvt-s4));
-  border: 1px solid var(--bvt-border2);
-  border-radius: var(--bvt-radius-sm);
+  padding-left: var(--bvt-s6);
+  border-top: 1px solid var(--bvt-border2);
   background: var(--bvt-bg);
+  & > *:last-child {
+    border-bottom: none;
+  }
 `;
 
 const SummaryStrip = styled(Row)`

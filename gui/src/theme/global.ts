@@ -124,6 +124,8 @@ export const GlobalStyle = createGlobalStyle`
     --bvt-z-dropzone: 90;
     --bvt-z-lightbox: 100;
     --bvt-z-toast: 140;
+    --bvt-z-modal: 980;
+    --bvt-z-tour-modal: 1000000010;
 
     /* 动效与三条语义缓动曲线（§6.2） */
     --bvt-anim: 1;

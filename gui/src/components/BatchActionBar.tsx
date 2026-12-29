@@ -13,10 +13,12 @@ import { SecondaryButton, Input } from './ui';
 const Bar = styled.div.attrs({ className: 'bvt-glass' })`
   position: fixed;
   z-index: var(--bvt-z-batch);
-  bottom: 44px;
+  bottom: 48px;
   left: 50%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: var(--bvt-s2);
   max-width: calc(100vw - 32px);
   padding: var(--bvt-s2) var(--bvt-s3);
@@ -29,7 +31,14 @@ const Bar = styled.div.attrs({ className: 'bvt-glass' })`
     to { opacity: 1; transform: translate(-50%, 0); }
   }
   button { white-space: nowrap; }
-  .hint { color: var(--bvt-text3); font-size: var(--bvt-fz-xs); white-space: nowrap; }
+  .hint {
+    color: var(--bvt-text3);
+    font-size: var(--bvt-fz-xs);
+    white-space: nowrap;
+    @media (max-width: 960px) {
+      display: none;
+    }
+  }
 `;
 
 const PickerWrap = styled.div`

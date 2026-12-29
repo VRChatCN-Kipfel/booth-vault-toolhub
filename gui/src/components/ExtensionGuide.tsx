@@ -207,11 +207,32 @@ const StatusPill = styled.button<{ $state: 'idle' | 'waiting' | 'connected' }>`
   }
 `;
 
-const StatusDot = styled.span<{ $pulse?: boolean }>`
+const StatusDot = styled.span<{ $state: 'idle' | 'waiting' | 'connected' }>`
   display: inline-block;
-  font-size: 10px;
-  line-height: 1;
-  ${({ $pulse }) => ($pulse ? `animation: ${pulse} 1.2s ease-in-out infinite;` : '')}
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  ${({ $state }) =>
+    $state === 'connected'
+      ? `
+    background: currentColor;
+    border: 1px solid currentColor;
+  `
+      : $state === 'waiting'
+        ? `
+    background: currentColor;
+    border: 1px solid currentColor;
+    animation: ${pulse} 1.2s ease-in-out infinite;
+  `
+        : `
+    background: transparent;
+    border: 1px solid currentColor;
+    opacity: 0.7;
+  `}
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
 `;
 
 const DragInstallLink = styled.a<{ $disabled: boolean }>`
@@ -287,7 +308,7 @@ const ModalOverlay = styled.div`
   align-items: center;
   justify-content: center;
   padding: var(--bvt-s4);
-  z-index: 1000000010;
+  z-index: var(--bvt-z-tour-modal, 1000000010);
 `;
 
 const ModalPanel = styled.div`
@@ -693,9 +714,7 @@ export function ExtensionInstallGuide() {
         title={title}
         onClick={() => void triggerPing()}
       >
-        <StatusDot aria-hidden $pulse={pillState === 'waiting'}>
-          {pillState === 'connected' ? '●' : pillState === 'waiting' ? '◌' : '○'}
-        </StatusDot>
+        <StatusDot aria-hidden $state={pillState} />
         {label}
       </StatusPill>
     );

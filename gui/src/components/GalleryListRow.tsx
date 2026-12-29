@@ -1,4 +1,5 @@
 import { useEffect, useRef, type MouseEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled, { css, keyframes } from 'styled-components';
 import { useDraggable } from '@dnd-kit/core';
 import { ExternalLink, FolderOpen, PanelRight } from 'lucide-react';
@@ -97,11 +98,16 @@ const Row = styled.article<{
 `;
 
 const Dot = styled.span<{ $tone: 'warn' | 'accent' | 'ok' }>`
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: ${({ $tone }) => ($tone === 'warn' ? '1.5px' : '50%')};
   background: ${({ $tone }) =>
-    $tone === 'warn' ? 'var(--bvt-warn)' : $tone === 'accent' ? 'var(--bvt-accent)' : 'var(--bvt-success)'};
+    $tone === 'warn'
+      ? 'var(--bvt-warn)'
+      : $tone === 'accent'
+        ? 'transparent'
+        : 'var(--bvt-success)'};
+  border: ${({ $tone }) => ($tone === 'accent' ? '1.5px solid var(--bvt-accent)' : 'none')};
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--bvt-surface) 88%, transparent);
 `;
 
@@ -150,11 +156,16 @@ export function GalleryListRow({
   onOpenBooth: (id: string) => void;
   onInspect: (id: string) => void;
 }) {
+  const { t } = useTranslation(['gallery', 'common']);
   const rowRef = useRef<HTMLElement>(null);
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } = useDraggable({
     id: item.meta.item_id,
     data: { item },
-    attributes: { role: 'button', roleDescription: '可拖拽藏品', tabIndex: focusable ? 0 : -1 },
+    attributes: {
+      role: 'button',
+      roleDescription: t('gallery:grid.dragRole'),
+      tabIndex: focusable ? 0 : -1,
+    },
   });
   const id = item.meta.item_id;
   const missing = item.meta.missing_three_piece.length > 0;
@@ -177,7 +188,7 @@ export function GalleryListRow({
       {...listeners}
       data-item-id={id}
       data-gallery-item={id}
-      aria-label={`${item.meta.title || id}；按 D 开始归类`}
+      aria-label={t('gallery:grid.rowAria', { title: item.meta.title || id })}
       aria-selected={selected}
       $active={active}
       $selected={selected}
@@ -200,21 +211,42 @@ export function GalleryListRow({
     >
       <Dot
         $tone={missing ? 'warn' : outdated ? 'accent' : 'ok'}
-        title={missing ? `缺三件套：${item.meta.missing_three_piece.join('、')}` : outdated ? '有可用更新' : '三件套完整'}
+        title={
+          missing
+            ? t('gallery:grid.missingThreePiece', { items: item.meta.missing_three_piece.join(', ') })
+            : outdated
+              ? t('gallery:grid.outdated')
+              : t('gallery:grid.threePieceOk')
+        }
       />
       <span className="mono">{id}</span>
       <span className="ellipsis" title={item.meta.title || id}>{item.meta.title || id}</span>
       <span className="ellipsis muted col-shop" title={item.meta.shop_name}>{item.meta.shop_name || '—'}</span>
-      <span className="ellipsis muted col-cat">{effectiveCategory(item) || '未分类'}</span>
+      <span className="ellipsis muted col-cat">{effectiveCategory(item) || t('common:status.uncategorized')}</span>
       <span className="size">{formatBytes(item.meta.size_bytes)}</span>
       <span className="actions" onClick={(event) => event.stopPropagation()}>
-        <Action type="button" onClick={() => onOpenFolder(item)} title="打开目录" aria-label="打开目录">
+        <Action
+          type="button"
+          onClick={() => onOpenFolder(item)}
+          title={t('gallery:grid.openFolder')}
+          aria-label={t('gallery:grid.openFolder')}
+        >
           <FolderOpen size={14} />
         </Action>
-        <Action type="button" onClick={() => onOpenBooth(id)} title="打开 BOOTH 页面" aria-label="打开 BOOTH 页面">
+        <Action
+          type="button"
+          onClick={() => onOpenBooth(id)}
+          title={t('gallery:grid.openBooth')}
+          aria-label={t('gallery:grid.openBooth')}
+        >
           <ExternalLink size={14} />
         </Action>
-        <Action type="button" onClick={() => onInspect(id)} title="检视详情" aria-label="检视详情">
+        <Action
+          type="button"
+          onClick={() => onInspect(id)}
+          title={t('gallery:grid.inspect')}
+          aria-label={t('gallery:grid.inspect')}
+        >
           <PanelRight size={14} />
         </Action>
       </span>

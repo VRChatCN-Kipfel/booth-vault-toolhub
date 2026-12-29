@@ -1,4 +1,4 @@
-import { useEffect, useMemo, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDroppable } from '@dnd-kit/core';
 import styled, { css, keyframes } from 'styled-components';
@@ -153,6 +153,7 @@ const CollapseBtn = styled.button`
 `;
 
 const Nav = styled.nav`
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -163,7 +164,41 @@ const Nav = styled.nav`
   gap: var(--bvt-s3);
 `;
 
+const ActiveIndicator = styled.div<{
+  $top: number;
+  $left: number;
+  $width: number;
+  $height: number;
+  $ready: boolean;
+  $suppressBar: boolean;
+}>`
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: var(--bvt-radius);
+  background: var(--bvt-sel-bg);
+  border-left: var(--bvt-mark-w) solid
+    ${({ $suppressBar }) => ($suppressBar ? 'transparent' : 'var(--bvt-accent)')};
+  width: ${({ $width }) => `${$width}px`};
+  height: ${({ $height }) => `${$height}px`};
+  transform: translate3d(${({ $left }) => `${$left}px`}, ${({ $top }) => `${$top}px`}, 0);
+  transition: ${({ $ready }) =>
+    $ready
+      ? `transform calc(220ms / var(--bvt-anim)) cubic-bezier(0.22, 1, 0.36, 1),
+         height calc(220ms / var(--bvt-anim)) cubic-bezier(0.22, 1, 0.36, 1),
+         width calc(220ms / var(--bvt-anim)) cubic-bezier(0.22, 1, 0.36, 1),
+         opacity calc(160ms / var(--bvt-anim)) var(--bvt-ease)`
+      : 'none'};
+  @media (prefers-reduced-motion: reduce) {
+    transition: opacity 80ms linear;
+  }
+`;
+
 const Section = styled.div`
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -387,6 +422,7 @@ const NavItem = styled.button<{
   $collapsed: boolean;
   $glow?: NavGlow;
   $glowTone?: NavTone;
+  $indicatorActive?: boolean;
 }>`
   position: relative;
   overflow: hidden;
@@ -396,22 +432,24 @@ const NavItem = styled.button<{
   gap: 8px;
   width: 100%;
   height: ${NAV_H}px;
-  padding: ${({ $collapsed }) => ($collapsed ? '0' : '0 8px')};
-  background: ${({ $active }) => ($active ? 'var(--bvt-sel-bg)' : 'transparent')};
+  padding: ${({ $collapsed }) => ($collapsed ? '0' : '0 8px 0 24px')};
+  background: ${({ $active, $indicatorActive }) =>
+    $active && !$indicatorActive ? 'var(--bvt-sel-bg)' : 'transparent'};
   border: none;
   border-left: var(--bvt-mark-w) solid
-    ${({ $active, $glow }) => ($active && !$glow ? 'var(--bvt-accent)' : 'transparent')};
+    ${({ $active, $glow, $indicatorActive }) =>
+      $active && !$glow && !$indicatorActive ? 'var(--bvt-accent)' : 'transparent'};
   border-radius: var(--bvt-radius);
   font-size: var(--bvt-fz-md);
   cursor: pointer;
   color: ${({ $active }) => ($active ? 'var(--bvt-sel-text)' : 'var(--bvt-text2)')};
   font-weight: ${({ $active }) => ($active ? 600 : 400)};
   transition:
-    background-color 160ms cubic-bezier(0.2, 0, 0, 1),
-    border-color 160ms cubic-bezier(0.2, 0, 0, 1),
-    color 160ms cubic-bezier(0.2, 0, 0, 1),
-    transform 160ms cubic-bezier(0.2, 0, 0, 1),
-    opacity 160ms cubic-bezier(0.2, 0, 0, 1);
+    background-color 160ms var(--bvt-ease),
+    border-color 160ms var(--bvt-ease),
+    color 160ms var(--bvt-ease),
+    transform 160ms var(--bvt-ease),
+    opacity 160ms var(--bvt-ease);
   & > * {
     position: relative;
     z-index: 1;
@@ -461,7 +499,6 @@ const NavItem = styled.button<{
       }
     `}
   @media (prefers-reduced-motion: reduce) {
-    transition-duration: 0ms;
     &::before,
     &::after {
       animation: none;
@@ -476,7 +513,8 @@ const NavItem = styled.button<{
     flex: none;
   }
   &:hover {
-    background: ${({ $active }) => ($active ? 'var(--bvt-sel-bg)' : 'var(--bvt-hover)')};
+    background: ${({ $active, $indicatorActive }) =>
+      $active ? ($indicatorActive ? 'transparent' : 'var(--bvt-sel-bg)') : 'var(--bvt-hover)'};
     color: ${({ $active }) => ($active ? 'var(--bvt-sel-text)' : 'var(--bvt-text)')};
   }
   &:active {
@@ -507,17 +545,19 @@ function CategoryDropTarget({ category, children }: { category: string; children
   return <CategoryDrop ref={setNodeRef} data-drop-category={category} $over={isOver}>{children}</CategoryDrop>;
 }
 
-const CategoryItem = styled.button<{ $active: boolean }>`
+const CategoryItem = styled.button<{ $active: boolean; $indicatorActive?: boolean }>`
   display: flex;
   align-items: center;
   gap: var(--bvt-s2);
   width: 100%;
   height: 30px;
-  padding: 0 var(--bvt-s2);
-  background: ${({ $active }) => ($active ? 'var(--bvt-sel-bg)' : 'transparent')};
+  padding: 0 8px 0 24px;
+  background: ${({ $active, $indicatorActive }) =>
+    $active && !$indicatorActive ? 'var(--bvt-sel-bg)' : 'transparent'};
   border: none;
   border-left: var(--bvt-mark-w) solid
-    ${({ $active }) => ($active ? 'var(--bvt-accent)' : 'transparent')};
+    ${({ $active, $indicatorActive }) =>
+      $active && !$indicatorActive ? 'var(--bvt-accent)' : 'transparent'};
   border-radius: var(--bvt-radius);
   font-size: var(--bvt-fz-sm);
   cursor: pointer;
@@ -534,7 +574,8 @@ const CategoryItem = styled.button<{ $active: boolean }>`
     opacity: ${({ $active }) => ($active ? 1 : 0.72)};
   }
   &:hover {
-    background: ${({ $active }) => ($active ? 'var(--bvt-sel-bg)' : 'var(--bvt-hover)')};
+    background: ${({ $active, $indicatorActive }) =>
+      $active ? ($indicatorActive ? 'transparent' : 'var(--bvt-sel-bg)') : 'var(--bvt-hover)'};
     color: ${({ $active }) => ($active ? 'var(--bvt-sel-text)' : 'var(--bvt-text)')};
   }
   .name {
@@ -554,7 +595,7 @@ const CategoryItem = styled.button<{ $active: boolean }>`
 `;
 
 const EmptyCategoryHint = styled.div`
-  padding: 4px var(--bvt-s3);
+  padding: 4px 8px 4px 24px;
   font-size: var(--bvt-fz-xs);
   color: var(--bvt-text3);
 `;
@@ -743,6 +784,15 @@ export function Sidebar({
   const collapseMode = usePreferences((s) => s.collapseMode);
   const setCollapseMode = usePreferences((s) => s.setCollapseMode);
   const hidden = collapseMode === 'hidden' && sidebarCollapsed;
+  const navRef = useRef<HTMLElement | null>(null);
+  const [indicator, setIndicator] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+    suppressBar: boolean;
+  } | null>(null);
+  const [indicatorReady, setIndicatorReady] = useState(false);
 
   useEffect(() => {
     void loadLists();
@@ -787,6 +837,47 @@ export function Sidebar({
     quickFilter === 'recent';
   const isAlertActive = active === 'updates';
 
+  useLayoutEffect(() => {
+    const navEl = navRef.current;
+    if (!navEl) return;
+    const measure = () => {
+      const target = navEl.querySelector<HTMLElement>('[data-sidebar-active="true"]');
+      if (!target) {
+        setIndicator(null);
+        return;
+      }
+      const navRect = navEl.getBoundingClientRect();
+      const elRect = target.getBoundingClientRect();
+      if (elRect.width === 0 || elRect.height === 0) {
+        setIndicator(null);
+        return;
+      }
+      setIndicator({
+        top: elRect.top - navRect.top + navEl.scrollTop,
+        left: elRect.left - navRect.left + navEl.scrollLeft,
+        width: elRect.width,
+        height: elRect.height,
+        suppressBar: target.dataset.sidebarGlow === 'true',
+      });
+      requestAnimationFrame(() => setIndicatorReady(true));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(navEl);
+    return () => ro.disconnect();
+  }, [
+    active,
+    activeListId,
+    categoryFilter,
+    quickFilter,
+    sidebarCollapsed,
+    categories.length,
+    lists.length,
+    items,
+  ]);
+
+  const hasIndicator = indicator !== null;
+
   const handleDeleteList = async (list: VaultList) => {
     const ok = await confirmation(
       t('nav:sidebar.deleteListTitle'),
@@ -828,14 +919,27 @@ export function Sidebar({
           </CollapseBtn>
         </BrandRow>
 
-        <Nav aria-label={t('nav:sidebar.ariaLabel')}>
+        <Nav ref={navRef} aria-label={t('nav:sidebar.ariaLabel')}>
+          {indicator && (
+            <ActiveIndicator
+              aria-hidden
+              $top={indicator.top}
+              $left={indicator.left}
+              $width={indicator.width}
+              $height={indicator.height}
+              $ready={indicatorReady}
+              $suppressBar={indicator.suppressBar}
+            />
+          )}
           <Section>
             <SectionLabel $collapsed={sidebarCollapsed}>{t('nav:sidebar.sections.vault')}</SectionLabel>
 
             <NavItem
               type="button"
               $active={isAllActive}
+              $indicatorActive={hasIndicator}
               $collapsed={sidebarCollapsed}
+              data-sidebar-active={isAllActive ? 'true' : undefined}
               aria-current={isAllActive ? 'page' : undefined}
               title={t('nav:sidebar.items.allTitle', { count: vaultItems.length })}
               onClick={() => {
@@ -859,7 +963,9 @@ export function Sidebar({
             <NavItem
               type="button"
               $active={isRecentActive}
+              $indicatorActive={hasIndicator}
               $collapsed={sidebarCollapsed}
+              data-sidebar-active={isRecentActive ? 'true' : undefined}
               aria-current={isRecentActive ? 'page' : undefined}
               title={t('nav:sidebar.items.recent')}
               onClick={() => {
@@ -882,7 +988,9 @@ export function Sidebar({
             <NavItem
               type="button"
               $active={isAlertActive}
+              $indicatorActive={hasIndicator}
               $collapsed={sidebarCollapsed}
+              data-sidebar-active={isAlertActive ? 'true' : undefined}
               aria-current={isAlertActive ? 'page' : undefined}
               title={
                 alertCount > 0
@@ -920,6 +1028,8 @@ export function Sidebar({
                   <CategoryItem
                     type="button"
                     $active={catActive}
+                    $indicatorActive={hasIndicator}
+                    data-sidebar-active={catActive ? 'true' : undefined}
                     title={t('nav:sidebar.countTitle', { name: cat, count })}
                     onClick={() => {
                       setActiveList(null);
@@ -963,6 +1073,8 @@ export function Sidebar({
                   <CategoryItem
                     type="button"
                     $active={listActive}
+                    $indicatorActive={hasIndicator}
+                    data-sidebar-active={listActive ? 'true' : undefined}
                     title={
                       isSmart && list.kind.type === 'smart'
                         ? `${list.name} · ${list.kind.query}`
@@ -1029,9 +1141,12 @@ export function Sidebar({
                   key={it.key}
                   type="button"
                   $active={active === it.key}
+                  $indicatorActive={hasIndicator}
                   $collapsed={sidebarCollapsed}
                   $glow={it.glow}
                   $glowTone={it.badgeTone}
+                  data-sidebar-active={active === it.key ? 'true' : undefined}
+                  data-sidebar-glow={it.glow ? 'true' : undefined}
                   aria-current={active === it.key ? 'page' : undefined}
                   title={it.statusTitle ?? it.label}
                   onClick={() => onNavigate(it.key)}
