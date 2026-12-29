@@ -3,6 +3,7 @@
  */
 
 import { Channel, invoke } from '@tauri-apps/api/core';
+import i18n from '../i18n';
 import {
   useTaskStore,
   type ProgressEvt,
@@ -15,20 +16,36 @@ import { useAppConfigStore } from '../store/appConfigStore';
 
 export type { ProgressEvt, TaskKind };
 
-const KIND_LABEL: Partial<Record<TaskKind, string>> = {
-  download: '批量下载',
-  deeplink: '深链下载',
-  organize: '拖拽归档',
-  search: '实验检索',
-  search_archive: '检索归档',
-  audit: '目录巡检',
-  audit_fix: '修复三件套',
-  version_audit: '版本巡检',
-  backfill_free: '补免费文件',
-  mismatch_audit: '错位检测',
-  fix_mismatch: '错位纠正',
-  intake: '一键入库',
-};
+function kindLabel(kind: TaskKind): string | undefined {
+  switch (kind) {
+    case 'download':
+      return i18n.t('tasks:task.kind.download');
+    case 'deeplink':
+      return i18n.t('tasks:task.kind.deeplink');
+    case 'organize':
+      return i18n.t('tasks:task.kind.organize');
+    case 'search':
+      return i18n.t('tasks:task.kind.search');
+    case 'search_archive':
+      return i18n.t('tasks:task.kind.search_archive');
+    case 'audit':
+      return i18n.t('tasks:task.kind.audit');
+    case 'audit_fix':
+      return i18n.t('tasks:task.kind.audit_fix');
+    case 'version_audit':
+      return i18n.t('tasks:task.kind.version_audit');
+    case 'backfill_free':
+      return i18n.t('tasks:task.kind.backfill_free');
+    case 'mismatch_audit':
+      return i18n.t('tasks:task.kind.mismatch_audit');
+    case 'fix_mismatch':
+      return i18n.t('tasks:task.kind.fix_mismatch');
+    case 'intake':
+      return i18n.t('tasks:task.kind.intake');
+    default:
+      return undefined;
+  }
+}
 
 export async function runTask(
   cmd: string,
@@ -36,7 +53,7 @@ export async function runTask(
   opts?: { kind?: TaskKind; label?: string; sourceTag?: string; meta?: TaskMeta },
 ): Promise<string> {
   const kind = opts?.kind ?? (cmd as TaskKind);
-  const label = opts?.label ?? KIND_LABEL[kind] ?? cmd;
+  const label = opts?.label ?? kindLabel(kind) ?? cmd;
   let taskId = '';
   const pending: ProgressEvt[] = [];
   const onEventCh = new Channel<ProgressEvt>();
@@ -88,8 +105,11 @@ export async function retryFailed(taskId: string): Promise<string | null> {
   const args = { ...task.args };
   args.cookie = useAppConfigStore.getState().cookie || null;
   if (task.kind === 'download' || task.cmd === 'download') {
-    const shopErrs = failed.filter((i) => i.message.startsWith('店铺翻页失败'));
-    const itemErrs = failed.filter((i) => !i.message.startsWith('店铺翻页失败'));
+    const localizedPrefix = i18n.t('tasks:task.shopPagingErrorPrefix');
+    const isShopPagingErr = (msg: string) =>
+      msg.startsWith('店铺翻页失败') || msg.startsWith(localizedPrefix);
+    const shopErrs = failed.filter((i) => isShopPagingErr(i.message));
+    const itemErrs = failed.filter((i) => !isShopPagingErr(i.message));
     const prevShop = typeof task.args.shop === 'string' ? task.args.shop : '';
     const retryItems = itemErrs.map((i) => i.id).filter(Boolean);
     const retryShop = shopErrs.length ? prevShop || shopErrs[0].id : null;
@@ -109,5 +129,8 @@ export async function retryFailed(taskId: string): Promise<string | null> {
   } else {
     return null;
   }
-  return runTask(task.cmd, args, { kind: task.kind, label: `${task.label} · 重试` });
+  return runTask(task.cmd, args, {
+    kind: task.kind,
+    label: i18n.t('tasks:task.retryLabel', { label: task.label }),
+  });
 }

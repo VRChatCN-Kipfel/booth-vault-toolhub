@@ -1,0 +1,115 @@
+{
+  "titlebar": {
+    "minimize": "最小化",
+    "maximize": "最大化",
+    "close": "閉じる",
+    "updates": "アップデート",
+    "updateAvailable": "新しいバージョン {{version}}",
+    "activeDownloadLabel": "進行中のダウンロードを表示",
+    "activeDownloadTitle": "{{summary}}（クリックして転送を表示）",
+    "doneDownloadLabel": "ダウンロード完了、転送を表示",
+    "doneDownloadTitle": "{{filename}} 完了（クリックして転送を表示）",
+    "completedSingle": "完了",
+    "completedMultiple": "{{count}} 件完了"
+  },
+  "sidebar": {
+    "ariaLabel": "メインナビゲーション",
+    "expand": "サイドバーを開く",
+    "collapse": "サイドバーを閉じる",
+    "sections": {
+      "vault": "ライブラリ",
+      "categories": "カテゴリー",
+      "lists": "コレクション",
+      "tools": "ツール"
+    },
+    "items": {
+      "all": "すべて",
+      "allTitle": "すべてのアイテム（{{count}}）",
+      "recent": "最近の追加",
+      "updates": "更新通知",
+      "updatesCountTitle": "更新通知（{{count}}）",
+      "links": "取り込み",
+      "downloads": "ダウンロード",
+      "audit": "整合性チェック",
+      "settings": "設定"
+    },
+    "emptyCategories": "カテゴリーなし",
+    "emptyLists": "コレクションなし",
+    "countTitle": "{{name}}（{{count}}）",
+    "createList": "新規コレクション",
+    "editList": "コレクションを編集",
+    "editListLabel": "コレクション {{name}} を編集",
+    "deleteList": "コレクションを削除",
+    "deleteListLabel": "コレクション {{name}} を削除",
+    "deleteListTitle": "コレクションを削除",
+    "deleteListConfirm": "コレクション「{{name}}」を削除しますか？\n削除直後は元に戻せます。"
+  },
+  "statusBar": {
+    "runningTasks": "{{count}} 件のタスクを実行中",
+    "retryableTasks": "{{count}} 件のタスクを再試行可能",
+    "updateAvailable": "{{version}} が利用可能",
+    "noRunningTasks": "実行中のタスクはありません",
+    "openDownloads": "ダウンロードを開く"
+  },
+  "downloads": {
+    "statusAttention": "ダウンロード · {{count}} 件の確認が必要",
+    "statusFailed": "ダウンロード · {{count}} 件失敗",
+    "statusRunning": "ダウンロード · {{count}} 件実行中",
+    "statusDone": "ダウンロード · {{count}} 件完了"
+  },
+  "dialogs": {
+    "cancelTaskTitle": "タスクをキャンセル",
+    "cancelOne": "「{{label}}」をキャンセルしますか？",
+    "cancelMany": "実行中の {{count}} 件のタスクをすべてキャンセルしますか？"
+  },
+  "clipboard": {
+    "sourceTag": "クリップボード",
+    "itemNotFound": "アイテム {{itemId}} はローカルにないため、取り込み画面に入力しました",
+    "downloadStarted": "クリップボードからダウンロードを開始しました：{{input}}"
+  },
+  "onboarding": {
+    "progressSetup": "初期設定 · {{current}} / {{total}}",
+    "progressFeatures": "機能ガイド · {{current}} / {{total}}",
+    "doneSetup": "機能ガイドへ（6 ステップ）",
+    "doneFeatures": "完了",
+    "skip": "スキップ",
+    "closeLabel": "ガイドを閉じる",
+    "notReady": "画面の準備ができていません。再試行するかスキップしてください。",
+    "setup": {
+      "archiveRootTitle": "保存先フォルダーを選ぶ",
+      "archiveRootDesc": "VRChat 向け素材は容量が大きくなりやすいため、空き容量のある別ドライブや既存のライブラリを選ぶのがおすすめです。既存フォルダーを指定してもインデックス作成のみで、ファイルは移動・上書きされません。変更は自動保存されます。",
+      "extensionTitle": "ブラウザー拡張機能を入れる（推奨）",
+      "extensionDesc": "導入すると BOOTH の商品ページからそのままダウンロードして整理できます。ブラウザーのログイン状態を使うため、Cookie の手動設定や更新が不要です。右側から導入方法を選び、「接続を待機」で動作確認できます。",
+      "optionalTitle": "プロキシ・Cookie・操作設定",
+      "optionalDesc": "プロキシ、ダブルクリック動作、狭い画面でのサイドバー挙動、予備の Cookie はここで設定できます。あとからいつでも変更できます。"
+    },
+    "live": {
+      "extConnected": "接続済み：{{clients}}",
+      "extConnectedLegacy": "接続済み（旧版のためクライアント情報なし）",
+      "extNotDetected": "拡張機能が見つかりません。導入後に「接続を待機」を押して確認してください。",
+      "nextExtConnected": "次へ（接続済み）",
+      "nextExtSkipped": "あとで導入し、Cookie を設定",
+      "gateExtension": "拡張機能は接続済みです。通常の無料ファイルのダウンロードに Cookie は不要です（ショップ一括や CLI などでは必要）。",
+      "gateCookie": "Cookie が設定済みです。BOOTH からのダウンロードに使えます。あとから拡張機能に切り替えることもできます。",
+      "gateNone": "拡張機能・Cookie がともに未設定です。ローカルの閲覧・整理はできますが、BOOTH からのダウンロードはできません。",
+      "gateNoneNext": "戻って拡張機能を入れる",
+      "goToGallery": "ギャラリーへ",
+      "localOnlyLater": "ローカル管理のみ使う",
+      "laterSeeTour": "あとで設定し、機能ガイドを見る"
+    },
+    "features": {
+      "searchTitle": "検索とフィルター構文",
+      "searchDesc": "Ctrl+K または / で検索欄にフォーカスします。tag:、shop:、status: などが使え、Enter でチップとして固定できます。先頭で Backspace を押すと直前のチップに戻せます。(i) で構文を確認できます。",
+      "intakeTitle": "取り込みの入り口",
+      "intakeDesc": "「取り込み」からワークベンチを開きます。入力欄以外の場所で Ctrl+V を押すとクリップボードの URL を解析し、ZIP やフォルダーを直接ドロップしても取り込めます。",
+      "intakeTabsTitle": "取り込みタブ",
+      "intakeTabsDesc": "「リンク一括」に商品・ショップ URL を貼り付け、「ファイル取り込み」でローカル素材を整理します。「検索テスト」では ID のないファイルを名前で照合できます。",
+      "galleryTitle": "ギャラリーと中身プレビュー",
+      "galleryDesc": "クリックで選択、ダブルクリックで開く／プレビュー（設定で変更可）。Space キーで圧縮ファイル内のツリーやテクスチャを確認できます。",
+      "inspectorTitle": "詳細と転送パネル",
+      "inspectorDesc": "「詳細」でカテゴリー・タグ・R-18 を上書きできます（公式データは変更しません）。「転送」でダウンロード進捗を確認でき、タイトルバー右上にも表示されます。",
+      "auditTitle": "一括整理とチェック",
+      "auditDesc": "複数選択や左サイドバーへのドラッグ分類（4 秒間元に戻せます）に対応しています。「整合性チェック」ではカバー／アイコンの修復や更新確認ができます。"
+    }
+  }
+}

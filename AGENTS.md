@@ -35,22 +35,29 @@ booth-vault-toolhub/
 - 平台门控：Windows 专属逻辑收敛在 `shell/win`（包 `shell-win`）；macOS Finder 图标在 `shell/mac`（包 `shell-mac`）；`booth-shell` 是跨平台通用入口，按平台分发；Linux 无文件夹图标。
 
 ```
-┌────────────────────────────────────────────┐
-│  GUI (Tauri+React)   CLI (clap)  MCP (rmcp)  │
-│  └─────────────┬───────────────────────────┘ │
-│                ▼                             │
-│   ┌──────────────────────────────┐           │
-│   │         engine crate          │          │
-│   └──────────────┬───────────────┘           │
-│                  ▼                           │
-│   ┌──────────────────────────────┐           │
-│   │     booth-shell (CLI 入口)     │          │
-│   └──────┬───────────────┬───────┘           │
-│          ▼               ▼                   │
-│   ┌──────────────┐  ┌──────────────┐         │
-│   │  shell/win    │  │  shell/mac   │        │
-│   └──────────────┘  └──────────────┘         │
-└────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────┐
+│  GUI (Tauri+React)       CLI (clap)        MCP (rmcp)    │
+│  └─────────────────────────┬───────────────────────────┘ │
+│                            ▼                             │
+│   ┌──────────────────────────────────────────────────┐   │
+│   │                   engine crate                   │   │
+│   │  fetch / query / vault / daemon / organize / …   │   │
+│   └────────────────────────┬─────────────────────────┘   │
+│                            ▼                             │
+│   ┌──────────────────────────────────────────────────┐   │
+│   │  booth vault-daemon（单 exe 隐藏子命令 · 常驻）    │   │
+│   │  独占 vault.redb / http-cache.redb /              │   │
+│   │  library-index.json（interprocess local socket）  │   │
+│   └──────────────────────────────────────────────────┘   │
+│                            ▼                             │
+│   ┌──────────────────────────────────────────────────┐   │
+│   │              booth-shell (CLI 入口)               │   │
+│   └──────────────┬──────────────────┬────────────────┘   │
+│                  ▼                  ▼                    │
+│          ┌──────────────┐   ┌──────────────┐             │
+│          │  shell/win   │   │  shell/mac   │             │
+│          └──────────────┘   └──────────────┘             │
+└──────────────────────────────────────────────────────────┘
 ```
 
 ## 常用命令
@@ -95,19 +102,37 @@ cd gui && npm run tauri dev # GUI 开发
 
 ### 限速与输出
 
-- 限速 0.5~0.8s，GUI/CLI/MCP 三端统一，不得绕过（防 BOOTH 风控）。
+- 限速 0.5~0.8s，GUI/CLI/MCP 三端统一，不得绕过（防 BOOTH 风控）。**BVT 2.0 补齐队列**在 `vault-daemon` 内单点调用 `download::sleep_rate_limit`；CLI / MCP 的下载与检索仍按现行契约各自 sleep，与 daemon 补齐队列叠加为已知边界（M1 不做跨进程限速令牌）。
 - 统一 CLI 必须提供结构化输出（`--json`）与语义化退出码（0 成功/1 有失败/2 致命），MCP 依赖它判断成败。
 - 网络代理为**配置项**，不得硬编码个人代理地址。优先级：配置文件 `proxy` > `HTTPS_PROXY`（无缺省回退）> reqwest 系统默认（Windows 读系统代理注册表）。
 - 自更新检查（`update_check`）多通道契约：**Atom feed（`releases.atom`）为主**（无 API 配额限流，成熟库 feed-rs 解析），HTML 重定向 + API 作兜底。所有通道显式超时（20s），防单入口挂起；代理/直连 client 去重（`use_proxy=false` 时只发一次）。失败区分「网络不可达」与「仓库无 Release」两种 error 文案。内置 gh-proxy 类镜像（`MIRRORS`）**仅用于下载阶段**，查版本阶段不发起镜像请求（实测镜像对 feed 全 403）。
 - **下载失败留痕**：任何失败（传输 / 假 HTML / 结构损坏 / rename）统一走 `download::fail` —— 默认清理 `{dest}.part` 并上报；仅当 `keep_failed_downloads` 开启（配置项 / CLI `--keep-failed` / MCP `keep_failed` / 设置页）才保留，错误串附绝对路径。**保留件不产生续传能力**（两条下载路径都是 `File::create` 从头写，重试即截断重来），价值仅在于取证；全仓无自动回收，长期开启会持续占用空间。
 - **落盘前须过结构校验**：`rename` 前对 `.part` 跑 `integrity::package_health_of`（按目标扩展名分派，因为扩展名在目标名上、内容还在临时文件里），损坏即走 `fail()` 不落盘。否则坏包会静默落地，直到下一轮 `is_locally_valid` 才发现要重下——届时 `.part` 已不在，留痕开关够不着。
-- **库存列表走持久化索引**：`audit::list_library_cached` 以**分类目录的 `mtime_ns`** 为变更指纹（与 Score Studio 以 `size_mtime_ns` 作文件指纹同构，粒度到目录），未变的分类直接复用缓存条目。
-    - **结果集必须与 `scan_library` 一致**（差分测试 `cached_matches_scan_library` 守着）。以下三处语义**不可为提速而省略**——省掉任何一处都是静默少列，且不报错：递归（丢了会让嵌套商品目录整条消失，而 `audit` / `version_audit` 仍列得出）、`path.is_dir()`（`DirEntry::file_type()` 不跟随重解析点，实测对 Windows junction 返回 `is_dir=false`，把另一块盘的库 junction 进来时该库显示 0 件）、`is_hidden`（否则带隐藏属性的商品目录会被列出）。
-    - 提速来源是**不做与结果无关的工作**：三件套 `exists`（封面/图标/ini）与 `extract_version_tag`。后者原先每次调用都重编译两遍 `fancy_regex`，实测占 `scan_library` 耗时约 80%，现提进 `OnceLock`（收益同时覆盖 `audit` / `version_audit` / GUI 巡检）。**不得反过来省掉 `is_dir` / 递归 / `is_hidden`**——那三样决定结果集。
-    - 索引条目必须存**真实目录名**（`CachedItem.dir`）：`ID_DIR_RE` 的分隔符类含全角空格、全角连字符、日文长音且可重复，按 `{id}_{name}` 拼出的路径会指向不存在的目录，而 CLI / MCP / GUI 都直接拿它访问磁盘。缺该字段的旧索引会被判为不可解析而整体丢弃（退化成全扫），这是刻意的不兼容。
-    - 索引写盘走 temp + rename（`write_index_atomic`）：直接 `std::fs::write` 会先截断，并发读者（GUI 的启动预热线程、另一个 CLI）可能读到半截 JSON。
-    - 索引落在**用户配置目录**（`config::library_cache_path()`），**不得写进 BOOTH 库**——库是只读资产。
+- **权威库与守护进程契约（BVT 2.0：`vault.redb` + `vault-daemon`）**：
+    - **adb-server 单写者模型**：`vault.redb`（元数据/覆写/合集/排序）与 `http-cache.redb`（HTTP 内容缓存）及 `library-index.json` **均由 `booth vault-daemon`（隐藏入口子命令，不新增二进制）常驻独占**。GUI / CLI / `booth mcp` 启动后一律**先探测、连不上才拉起、握手校验、绝不直开**任何 `.redb` 文件。协议、客户端与 daemon 实现全部收敛在 `engine/src/daemon.rs` 与 `engine/src/vault.rs`，三端只做编排，不得各写 IPC。
+    - **端点与安全**：统一用 `interprocess` 2.4 的 `GenericFilePath`（不用 `GenericNamespaced`）：Windows 为 `\\.\pipe\booth-vault-toolhub-<hex>`（SDDL 仅放当前用户）；Unix 为 `{config_dir}/daemon.sock`（父目录 `0700` + `mode(0o600)`；macOS 不支持 `mode()`，用 `umask(0o077)` 兜底；Linux 与 macOS 共用 `#[cfg(unix)]`）。必须显式 `.reclaim_name(false)` 与 `.try_overwrite(false)`，抢不到端点立即零副作用退出。帧格式为 `u32` 小端长度前缀 + JSON（上限 32 MiB），**严禁传输 Cookie / `dlurl` / token**。
+    - **Windows stdio 兼容**：拉起 daemon 必须 detached 且 stdin/stdout/stderr 全 `Stdio::null()`（Windows 用 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT`，Unix 用 `setsid`），诊断只写 `{config_dir}/daemon.log`（5 MiB 轮转），绝不污染 `booth mcp` 的 JSON-RPC stdout。
+    - **HTTP 缓存归属**：`http-cache.redb` 搬入 daemon（`ExclusiveWriter`，全机一份缓存）；客户端不得再调用 `cache::shared()` / `Cache::open`。`http_v3` 表、`Scope`（只存登录态 SHA-256 前 16 位）、TTL（商品 6h / 页面 10min）与 `--no-cache`（`ttl == 0` 既不读也不写、不经 daemon）语义不变。`booth cache stats|clear` 经 daemon 执行。
+    - **`vault.redb` 绝不自动销毁**：不同于 `cache.rs` 改名 `.corrupt` 重建的先例，`vault.redb` 打开失败必须报错并给可操作提示，**绝不自动删除、改名或重建**（会丢用户覆写与合集）；只有 `booth vault check` 显式诊断确证损坏后，才走「备份原文件 → 用户确认 → 新建空库 → 重新迁移」，并告知覆写与合集不可从磁盘恢复。
+    - **生命周期与备份**：daemon 不设空闲超时，退出 GUI/CLI **不停止** daemon；显式查看/停止走 `booth vault daemon status|stop`。MSI / NSIS 模板通过 `StopVaultDaemon` 在卸载/升级前终止 daemon（**四可选组件契约不变**）。daemon 运行期勿直接拷贝或用同步盘同步 `vault.redb` / `http-cache.redb`；备份请用 `booth vault export` 或先 `daemon stop`。
+    - **`collections.json` 与 `vault.redb` 合集边界**：`engine/src/collections.rs` 的 `collections.json`（个人 `watch` 关注 / `own` 已购清单）与 `vault.redb` 的 `VaultList`（手动/智能合集）是两套独立数据，**不迁移、不覆盖、不合并**。
+    - **结构化查询与 `norm_query`**：`engine/src/query.rs` 三端共用（语法错误直接报错，不静默降级为纯文本子串）。查询归一化走 `norm::norm_query`（先 `unicode-normalization` NFC 再 `norm_wide`），**不改** `norm` / `norm_wide` 既有契约。
+- **库存列表索引降级与遍历契约**：`vault.redb` 是 2.0 唯一权威；`library-index.json`（`audit::list_library_cached`）降级为**迁移源 + 首屏降级读源**，仍以分类目录 `mtime_ns` 为指纹、temp + rename（`write_index_atomic`）写盘，但**写者收敛为 daemon 唯一一个**（GUI 启动预热线程改为请求 daemon 刷新）。
+    - **结果集必须与 `scan_library` 一致**（差分测试 `cached_matches_scan_library` 守着）。以下三处语义**不可为提速而省略**——省掉任何一处都是静默少列，且不报错：递归（丢了会让嵌套商品目录整条消失，而 `audit` / `version_audit` 仍列得出）、`path.is_dir()`（`DirEntry::file_type()` 不跟随重解析点，实测对 Windows junction 返回 `is_dir=false`，把另一块盘的库 junction 进来时该库显示 0 件）、`is_hidden`（否则带隐藏属性的商品目录会被列出）。`audit::{walk_library_dirs, root_key_of, is_hidden}` 为 `pub(crate)`，供 `vault.rs` 直接复用，避免双份遍历。
+    - 提速来源是**不做与结果无关的工作**：三件套 `exists`（封面/图标/ini）与 `extract_version_tag`（已提进 `OnceLock`）。**不得反过来省掉 `is_dir` / 递归 / `is_hidden`**——那三样决定结果集。
+    - 索引条目必须存**真实目录名**（`CachedItem.dir` / `ItemMeta.dir_rel`）：`ID_DIR_RE` 的分隔符类含全角空格、全角连字符、日文长音且可重复，按 `{id}_{name}` 拼出的路径会指向不存在的目录。缺该字段的旧索引会被判为不可解析而整体丢弃（退化成全扫），这是刻意的不兼容。
+    - 索引与库文件一律落在**用户配置目录**（`config::library_cache_path()` / `vault.redb` / `http-cache.redb`），**不得写进 BOOTH 库**——库是只读资产。
+    - **Junction 安全边界**：封面协议（`booth-vault-toolhub-cover://`）与预览图提取拒绝 `..`、NUL、控制字符与逃出库根的符号链接；把另一块盘的库 junction 进库根时视为库内，不得误拦。
     - 已知边界：分类目录**内部**的深层变化不改变该目录 mtime，不会被自动察觉；`force` / `--refresh` 为兜底。换库根时按缓存里的 `root` 字段判定不复用。
+
+### GUI 与桌面交互契约（BVT 2.0）
+
+- **四主题八配色**：`sumo`（素墨/霜白，默认，`mode: 'system'`）、`zhuyin`（朱印）、`liujin`（鎏金）、`guwen`（古纹）× 亮 / 暗；花纹资源在 `gui/public/motifs/{theme}-sidebar[-dark].jpg`。
+- **毛玻璃与平台分流**：`html[data-platform]` 是唯一分流依据（`gui/src/lib/platform.ts` 单一 `platform()`）。Win/Linux 走 CSS `backdrop-filter`；**macOS 显式 `backdrop-filter: none !important`**（不依赖 `@supports`），材质走原生 `tauri-plugin-liquid-glass`。
+- **减弱动画契约**：`prefers-reduced-motion: reduce` 下 `--bvt-anim` 保持 `1`，位移/缩放/模糊归零（`0.01ms`），`opacity` 固定 `80ms linear` 淡入。
+- **拖拽与窗口**：`tauri.conf.json` 保留 `dragDropEnabled: true` 承接系统文件拖放；站内拖拽统一走 `@dnd-kit`（禁用 HTML5 DnD）；BOOTH 链接改走粘贴（`Ctrl+V`）。
+- **可选托盘与本地剪贴板识别（默认全关）**：`tray_enabled` / `close_to_tray` / `clipboard_enabled` 默认均为 `false`。`lib.rs` 的 `CloseRequested` 仅在托盘与关闭到托盘同时开启时 `prevent_close()` + 隐藏主窗；彻底退出一律走 `tray::perform_clean_exit` → `app.exit(0)`（释放单实例锁）。剪贴板监听纯内存解析（Windows `AddClipboardFormatListener` / Unix 轮询），非 BOOTH 链接立刻丢弃、零落盘零联网、忽略应用内自复制（15s），绝不静默自动下载。第二窗口 `toast` 仅获 `capabilities/toast.json` 最小权限集。
+- **扩展资源打包**：`gui/scripts/stage-cli.mjs` 打包 `extension` 至 `gui/src-tauri/binaries/extension`，经 `tauri.conf.json` 的 `bundle.resources` 映射为 `extension`；设置页通过本地回环服务 `extension_server.rs`（`127.0.0.1:0`）提供安装引导、油猴脚本分发与连通性 ping（浏览器扩展上报真实浏览器名与主版本，油猴上报管理器名与版本）。
 
 ### 版本注入契约（CI/发布线）
 
@@ -166,7 +191,7 @@ cd gui && npm run tauri dev # GUI 开发
         - cookie 一律注入 `https://booth.pm/`：早先 Netscape 分支按文件里的 domain 列拼成 `https://.booth.pm/`，存为 host-only cookie（host = `.booth.pm`），**永远匹配不到任何真实请求**——那条路径此前完全不工作。现统一到 `booth.pm`（代价：CDN 子域 `s6.booth.pm` 拿不到 cookie，与 master 行为一致且实测下载 200，非缺陷）。
 14. **移动后属性丢失 → 图标失效**：copy 后重补属性；跨盘移动保留 mtime。
 15. 空目录链清理：跳过隐藏文件（desktop.ini/Thumbs.db/.DS_Store），walk-up 清理 max 6 级，root 不删。
-16. macOS NFD 归一化：去重/比对前 `unicode-normalization` 归一化。
+16. macOS NFD 归一化：查询比对路径落地在 `engine/src/norm.rs` 的 `norm::norm_query`（`unicode-normalization` NFC + `norm_wide`），不改变既有 `norm` / `norm_wide` 行为。
 17. **强制重归档不清空目标**：既有内容就地留档为「旧版本_\<UTC 时间戳\>」子目录（`organize::quarantine_existing`）。`remove_dir_all` 不可逆，用户旧三件套一旦混入新目录即无法恢复；既往留档目录与 desktop.ini/Thumbs.db/.DS_Store 原地保留（防嵌套留档）。留档为**纯人工**回收，不自动清理。
 18. **覆盖既有文件须「确证损坏」**：`package_health` 三态——`Valid` 跳过、`Corrupt`（可解析格式校验失败 / 空文件）才可覆盖、`Indeterminate`（rar/7z 等无解析器）保留并只报警。覆盖不可逆，宁可漏报。
 
@@ -215,7 +240,9 @@ cd gui && npm run tauri dev # GUI 开发
 
 ## 依赖管理
 
-- 大版本锁定：`rmcp = "3"`、`reqwest = "0.13"`、`tauri = "2"`、`image = "0.25"`、`windows = "0.62"`。
+- 大版本锁定：`rmcp = "3"`、`reqwest = "0.13"`、`tauri = "2"`、`image = "0.25"`、`windows = "0.62"`、`redb = "4.4"`（daemon 独占下无需多写者锁，暂不升）。
+- BVT 2.0 新增依赖说明：`interprocess = "2.4"`（跨 Win/Linux/macOS 统一 local socket，**不开 `tokio`**，为 Linux 兼容预留；维护态 passive 且含 Anti-LLM 声明，0BSD/Apache-2.0 可正常依赖）；`unicode-normalization = "0.1"`（`norm::norm_query` NFC 归一化）；`chrono = "0.4"`（`published_at` RFC 3339 解析）。`engine` 不直接依赖 `windows` crate。
+- `gui/src-tauri` 按需启用 `tauri` 的 `tray-icon` feature 与 `windows` 的 `Win32_System_DataExchange` / `Win32_Storage_FileSystem`。
 - 升级依赖前先读官方迁移指南（如 rmcp 3.x 有 breaking 记录）。
 - 新增依赖需说明理由，避免无谓膨胀。
 - **优先用成熟库，不重复造轮子**；对不了解的库/生态/版本，先用 doko 查官方文档实证再决策，不得凭记忆或猜。
@@ -251,7 +278,7 @@ cd gui && npm run tauri dev # GUI 开发
 验收标准：
 - [ ] engine 层在 Windows/macOS/Linux 三平台测试全绿。
 - [ ] 同一输入，CLI/MCP/GUI 三端输出与行为一致（单一事实源）。
-- [ ] 三主题六配色各自成立：朱印印泥 / 鎏金金缮 / 古纹青铜，亮暗可辨（截图对比）。
+- [ ] 四主题八配色各自成立：素墨/霜白（默认）、朱印印泥、鎏金金缮、古纹青铜，亮暗可辨（截图对比）。
 - [ ] 文件夹图标三件套 + Explorer 刷新实机验证通过。
 - [ ] agent 技能切换入口后全流程可用（下载/整理/搜索/巡检）。
 - [ ] 退出码 + JSON 输出可供 MCP 可靠判断成败。

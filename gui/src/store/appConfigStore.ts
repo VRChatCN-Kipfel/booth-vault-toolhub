@@ -16,6 +16,7 @@ interface AppConfigState {
   keepFailedDownloads: boolean;
   descWordBonus: number;
   descMaxWords: number;
+  hydrated: boolean;
   setBoothRoot: (v: string) => void;
   setProxy: (v: boolean) => void;
   setProxyUrl: (v: string) => void;
@@ -62,6 +63,7 @@ export const useAppConfigStore = create<AppConfigState>((set, get) => ({
   keepFailedDownloads: false,
   descWordBonus: 0,
   descMaxWords: 0,
+  hydrated: false,
 
   setBoothRoot: (v) => set({ boothRoot: v }),
   setProxy: (v) => set({ proxy: v }),
@@ -87,7 +89,7 @@ export const useAppConfigStore = create<AppConfigState>((set, get) => ({
     try {
       const cfg = await invoke<TomlSettings>('load_app_config');
       const defaultBoothRoot = cfg.defaultBoothRoot ?? '';
-      set({ defaultBoothRoot });
+      set({ defaultBoothRoot, hydrated: true });
       const empty = !cfg.boothRoot && !cfg.proxyUrl && !cfg.cookie;
       if (!empty) {
         set({
@@ -106,6 +108,7 @@ export const useAppConfigStore = create<AppConfigState>((set, get) => ({
       // 非 Tauri 或命令未就绪
     }
     const legacy = await loadLegacyStore();
+    set({ hydrated: true });
     if (!legacy) return;
     set({
       boothRoot: legacy.boothRoot ?? '',

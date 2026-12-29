@@ -183,6 +183,92 @@ test('packed userscript passes metadata validation and parses in isolated VM san
     assert.ok(appendedStyles[0].textContent.includes('.bvt-split-pill'));
     assert.equal(sandbox.__BVT_CORE__, undefined);
     assert.equal(sandbox.__BVT_CSS__, undefined);
+    assert.equal(sandbox.__BVT_CLIENT__, undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('packed userscript cleans up __BVT_CLIENT__ and triggers ping with GM_info handler', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bvt-us-ping-'));
+  try {
+    const result = packExtension({
+      extensionDir: EXTENSION_DIR,
+      outDir: tmpDir,
+      skipCrx: true,
+      version: '1.5.0',
+    });
+    const content = fs.readFileSync(result.userscriptPath, 'utf8');
+    const nonce = '0123456789abcdef0123456789abcdef';
+    const navigated = [];
+
+    function makeEl(tag) {
+      return {
+        tagName: tag.toUpperCase(),
+        attrs: {},
+        children: [],
+        textContent: '',
+        className: '',
+        setAttribute(k, v) {
+          this.attrs[k] = String(v);
+        },
+        getAttribute(k) {
+          return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+        },
+        appendChild(child) {
+          this.children.push(child);
+          return child;
+        },
+        addEventListener() {},
+      };
+    }
+
+    const body = makeEl('body');
+    const doc = {
+      readyState: 'complete',
+      documentElement: makeEl('html'),
+      head: makeEl('head'),
+      body,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: makeEl,
+      addEventListener: () => {},
+      location: { pathname: '/ja/items/1234567', hash: `#bvt_ping=${nonce}`, search: '' },
+    };
+    doc.documentElement.lang = 'zh-CN';
+
+    const sandbox = {
+      document: doc,
+      window: {
+        location: {
+          hostname: 'booth.pm',
+          pathname: '/ja/items/1234567',
+          hash: `#bvt_ping=${nonce}`,
+          search: '',
+          assign: (url) => navigated.push(url),
+        },
+        history: { replaceState: () => {} },
+      },
+      navigator: { language: 'zh-CN' },
+      URL,
+      URLSearchParams,
+      Date,
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      GM_info: { scriptHandler: 'Tampermonkey', version: '5.3.3', script: { version: '9.9.9' } },
+      GM_xmlhttpRequest: () => ({ abort: () => {} }),
+    };
+
+    vm.runInNewContext(content, sandbox, { filename: 'booth-vault-toolhub-helper.user.js' });
+
+    assert.equal(sandbox.__BVT_CORE__, undefined);
+    assert.equal(sandbox.__BVT_CSS__, undefined);
+    assert.equal(sandbox.__BVT_CLIENT__, undefined);
+    assert.deepEqual(navigated, [
+      `booth-vault-toolhub://ping?nonce=${nonce}&client=userscript&ext_ver=1.5.0&handler=Tampermonkey+5.3.3`,
+    ]);
+    assert.equal(body.children.length, 1);
+    assert.equal(body.children[0].attrs['data-bvt-ping-banner'], '1');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

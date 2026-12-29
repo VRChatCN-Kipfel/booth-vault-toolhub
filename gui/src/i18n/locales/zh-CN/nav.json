@@ -1,0 +1,115 @@
+{
+  "titlebar": {
+    "minimize": "最小化",
+    "maximize": "最大化",
+    "close": "关闭",
+    "updates": "版本与更新",
+    "updateAvailable": "有新版本 {{version}}",
+    "activeDownloadLabel": "查看当前下载传输",
+    "activeDownloadTitle": "{{summary}}（点击查看传输）",
+    "doneDownloadLabel": "下载已完成，点击查看传输",
+    "doneDownloadTitle": "{{filename}} 已完成（点击查看传输）",
+    "completedSingle": "已完成",
+    "completedMultiple": "已完成 {{count}} 项"
+  },
+  "sidebar": {
+    "ariaLabel": "主导航",
+    "expand": "展开侧栏",
+    "collapse": "收起侧栏",
+    "sections": {
+      "vault": "藏品",
+      "categories": "分类",
+      "lists": "合集",
+      "tools": "工具"
+    },
+    "items": {
+      "all": "全部藏品",
+      "allTitle": "全部藏品（{{count}}）",
+      "recent": "最近入库",
+      "updates": "更新提醒",
+      "updatesCountTitle": "更新提醒（{{count}}）",
+      "links": "整理入库",
+      "downloads": "下载管理",
+      "audit": "目录巡检",
+      "settings": "设置"
+    },
+    "emptyCategories": "暂无分类",
+    "emptyLists": "暂无合集",
+    "countTitle": "{{name}}（{{count}}）",
+    "createList": "新建合集",
+    "editList": "编辑合集",
+    "editListLabel": "编辑合集 {{name}}",
+    "deleteList": "删除合集",
+    "deleteListLabel": "删除合集 {{name}}",
+    "deleteListTitle": "删除合集",
+    "deleteListConfirm": "确定删除合集「{{name}}」？\n删除后可通过撤销提示恢复。"
+  },
+  "statusBar": {
+    "runningTasks": "{{count}} 个任务进行中",
+    "retryableTasks": "{{count}} 个任务可重试",
+    "updateAvailable": "{{version}} 可更新",
+    "noRunningTasks": "没有进行中的任务",
+    "openDownloads": "前往下载管理"
+  },
+  "downloads": {
+    "statusAttention": "下载管理 · {{count}} 项待处理",
+    "statusFailed": "下载管理 · {{count}} 个任务失败",
+    "statusRunning": "下载管理 · {{count}} 个任务进行中",
+    "statusDone": "下载管理 · {{count}} 个任务已完成"
+  },
+  "dialogs": {
+    "cancelTaskTitle": "取消任务",
+    "cancelOne": "取消「{{label}}」？",
+    "cancelMany": "取消全部 {{count}} 个进行中的任务？"
+  },
+  "clipboard": {
+    "sourceTag": "剪贴板",
+    "itemNotFound": "本地库未找到商品 {{itemId}}，已填入整理入库",
+    "downloadStarted": "已从剪贴板开始下载：{{input}}"
+  },
+  "onboarding": {
+    "progressSetup": "初始配置 · {{current}} / {{total}}",
+    "progressFeatures": "功能导览 · {{current}} / {{total}}",
+    "doneSetup": "继续功能导览（6 步）",
+    "doneFeatures": "完成",
+    "skip": "跳过引导",
+    "closeLabel": "关闭引导",
+    "notReady": "页面还没加载好，请重试或跳过引导。",
+    "setup": {
+      "archiveRootTitle": "选择归档目录",
+      "archiveRootDesc": "VRChat 素材通常体积较大，建议放在空间充足的非系统盘，或直接指向现有目录。指向已有目录只会建立索引，不会移动或覆盖原文件；修改后自动保存。",
+      "extensionTitle": "安装浏览器扩展（推荐）",
+      "extensionDesc": "装好后在 BOOTH 商品页点击下载，会直接借用浏览器登录态拉取文件并归档，省去手动配置和更新 Cookie。在右侧选一种方式安装，再点「等待扩展连接」检测是否连通。",
+      "optionalTitle": "代理、Cookie 与交互偏好",
+      "optionalDesc": "代理、双击行为、窄屏侧栏以及备选 Cookie 都在这里设置，之后可随时修改。"
+    },
+    "live": {
+      "extConnected": "已连通：{{clients}}",
+      "extConnectedLegacy": "已连通（旧版扩展未上报客户端信息）",
+      "extNotDetected": "未检测到扩展。安装后点击对应行的「等待扩展连接」进行测试。",
+      "nextExtConnected": "下一步（已连通）",
+      "nextExtSkipped": "暂不安装，去配 Cookie",
+      "gateExtension": "扩展已连通，常规免费单文件下载无需 Cookie。整店下载、CLI 或批量补全仍需填写 Cookie。",
+      "gateCookie": "已填写 Cookie，可用于 BOOTH 下载。之后仍可回到上方启用扩展。",
+      "gateNone": "未连通扩展，也未填写 Cookie。你仍可浏览和整理本地库，但无法从 BOOTH 下载。",
+      "gateNoneNext": "返回安装扩展",
+      "goToGallery": "进入画廊",
+      "localOnlyLater": "先用本地库，稍后配置",
+      "laterSeeTour": "稍后配置，先看功能导览"
+    },
+    "features": {
+      "searchTitle": "搜索与筛选语法",
+      "searchDesc": "按 Ctrl+K 或 / 聚焦搜索栏。支持 tag:、shop:、status: 等语法，回车可固定为胶囊；空输入开头按 Backspace 还原上一项，点 (i) 查看语法。",
+      "intakeTitle": "入库入口",
+      "intakeDesc": "点「入库」打开工作台；未聚焦输入框时按 Ctrl+V 可解析剪贴板里的链接，也可以直接把压缩包或文件夹拖进窗口。",
+      "intakeTabsTitle": "入库工作台",
+      "intakeTabsDesc": "「批量链接」粘贴商品或店铺地址；「文件入库」归档本地压缩包与文件夹；「实验检索」处理没有 ID 的文件并支持手动确认匹配。",
+      "galleryTitle": "画廊与资产预览",
+      "galleryDesc": "单击选中，双击打开或预览（可在设置中切换）。按 Space 查看压缩包文件树和贴图预览；空库状态下先入库几件再试。",
+      "inspectorTitle": "详情与传输栏",
+      "inspectorDesc": "在「详情」里覆写分类、标签和 R-18 标记（不改动官方信息）；在「传输」里查看实时下载。顶部标题栏右侧也会显示进行中的下载进度。",
+      "auditTitle": "批量整理与巡检",
+      "auditDesc": "支持多选、拖到左侧分类归类（带 4 秒撤销）。在「目录巡检」里可修复封面/图标三件套、纠正错位，并检查远程版本更新。"
+    }
+  }
+}

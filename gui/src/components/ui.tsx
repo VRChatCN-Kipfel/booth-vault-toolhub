@@ -6,7 +6,7 @@
  */
 
 import styled, { css } from 'styled-components';
-import type { KeyboardEvent, ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 
 /* ── 按钮 ──────────────────────────────────────────────── */
 
@@ -22,7 +22,8 @@ const btnBase = css`
   border-radius: var(--bvt-radius);
   cursor: pointer;
   transition: background-color 0.16s var(--bvt-ease), border-color 0.16s var(--bvt-ease),
-    color 0.16s var(--bvt-ease);
+    color 0.16s var(--bvt-ease), transform 0.16s var(--bvt-ease);
+  &:active:not(:disabled) { transform: scale(0.98); }
   &:disabled {
     opacity: 0.4;
     cursor: not-allowed;
@@ -93,9 +94,11 @@ const fieldBase = css`
   &:hover:not(:disabled) { border-color: color-mix(in srgb, var(--bvt-text3) 55%, var(--bvt-border)); }
   &:focus {
     border-color: var(--bvt-accent);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--bvt-accent) 14%, transparent);
   }
-  &:focus-visible { outline: none; }
+  &:focus-visible {
+    outline: 2px solid var(--bvt-accent);
+    outline-offset: 2px;
+  }
   &:disabled { opacity: 0.5; cursor: not-allowed; }
 `;
 
@@ -131,8 +134,8 @@ export const Checkbox = styled.input.attrs({ type: 'checkbox' })`
     border-color: color-mix(in srgb, var(--bvt-accent) 60%, var(--bvt-border));
   }
   &:focus-visible {
-    outline: none;
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--bvt-accent) 18%, transparent);
+    outline: 2px solid var(--bvt-accent);
+    outline-offset: 2px;
   }
   &:checked {
     background: var(--bvt-accent);
@@ -159,8 +162,8 @@ export const ToggleSwitch = styled.input.attrs({ type: 'checkbox', role: 'switch
   position: relative;
   appearance: none;
   -webkit-appearance: none;
-  width: 34px;
-  height: 18px;
+  width: 36px;
+  height: 20px;
   margin: 0;
   flex: none;
   background: var(--bvt-surface2);
@@ -168,14 +171,14 @@ export const ToggleSwitch = styled.input.attrs({ type: 'checkbox', role: 'switch
   border-radius: var(--bvt-pill);
   cursor: pointer;
   transition: background-color 0.18s var(--bvt-ease), border-color 0.18s var(--bvt-ease),
-    box-shadow 0.16s var(--bvt-ease);
+    transform 0.16s var(--bvt-ease);
   &::after {
     content: '';
     position: absolute;
     top: 2px;
     left: 2px;
-    width: 12px;
-    height: 12px;
+    width: 14px;
+    height: 14px;
     border-radius: 50%;
     background: var(--bvt-text3);
     transition: transform 0.18s var(--bvt-ease), background-color 0.18s var(--bvt-ease);
@@ -183,9 +186,12 @@ export const ToggleSwitch = styled.input.attrs({ type: 'checkbox', role: 'switch
   &:hover:not(:disabled) {
     border-color: color-mix(in srgb, var(--bvt-accent) 55%, var(--bvt-border));
   }
+  &:active:not(:disabled) {
+    transform: scale(0.98);
+  }
   &:focus-visible {
-    outline: none;
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--bvt-accent) 18%, transparent);
+    outline: 2px solid var(--bvt-accent);
+    outline-offset: 2px;
   }
   &:checked {
     background: var(--bvt-accent);
@@ -468,48 +474,90 @@ const SegWrap = styled.div`
   padding: 2px;
   background: var(--bvt-surface2);
   border: 1px solid var(--bvt-border);
-  border-radius: var(--bvt-pill);
+  border-radius: 8px;
 `;
 
-const SegKnob = styled.div<{ $index: number; $accent: string }>`
+const SegKnob = styled.div<{ $accent: string; $left: number; $width: number }>`
   position: absolute;
   top: 2px;
-  left: 2px;
-  width: ${SEG_W}px;
+  left: 0;
+  width: ${({ $width }) => $width}px;
   height: ${SEG_H - 6}px;
   background: ${({ $accent }) => $accent};
-  border-radius: var(--bvt-pill);
-  transform: translateX(${({ $index }) => $index * SEG_W}px);
-  transition: transform calc(0.3s / var(--bvt-anim)) var(--bvt-ease),
+  border-radius: 6px;
+  transform: translateX(${({ $left }) => $left}px);
+  transition:
+    transform calc(0.3s / var(--bvt-anim)) var(--bvt-ease),
+    width calc(0.3s / var(--bvt-anim)) var(--bvt-ease),
     background-color calc(0.35s / var(--bvt-anim));
 `;
 
-const SegItem = styled.button<{ $selected: boolean }>`
+const SegItem = styled.button<{ $selected: boolean; $minWidth: number }>`
   position: relative;
   z-index: 1;
-  width: ${SEG_W}px;
+  min-width: ${({ $minWidth }) => $minWidth}px;
   height: ${SEG_H - 6}px;
+  padding: 0 12px;
   border: none;
   background: transparent;
-  border-radius: var(--bvt-pill);
+  border-radius: 6px;
   font-size: var(--bvt-fz-md);
+  white-space: nowrap;
   cursor: pointer;
   color: ${({ $selected }) => ($selected ? 'var(--bvt-on-accent)' : 'var(--bvt-text2)')};
   font-weight: ${({ $selected }) => ($selected ? 600 : 400)};
-  transition: color 0.25s var(--bvt-ease);
+  transition:
+    color 0.25s var(--bvt-ease),
+    background-color 0.16s var(--bvt-ease),
+    transform 0.16s var(--bvt-ease);
+  &:hover:not(:disabled) {
+    color: ${({ $selected }) => ($selected ? 'var(--bvt-on-accent)' : 'var(--bvt-text)')};
+    background: ${({ $selected }) =>
+      $selected ? 'transparent' : 'color-mix(in srgb, var(--bvt-hover) 70%, transparent)'};
+  }
+  &:active:not(:disabled) {
+    transform: scale(0.98);
+  }
 `;
 
 export function SegSlider({
   options,
   value,
   accent,
+  itemWidth = SEG_W,
   onChange,
 }: {
   options: string[];
   value: number;
   accent: string;
+  itemWidth?: number;
   onChange: (index: number) => void;
 }) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const [knob, setKnob] = useState<{ left: number; width: number }>({
+    left: 2 + value * itemWidth,
+    width: itemWidth,
+  });
+
+  useLayoutEffect(() => {
+    const sync = () => {
+      const el = itemRefs.current[value];
+      if (!el) return;
+      setKnob((prev) =>
+        prev.left === el.offsetLeft && prev.width === el.offsetWidth
+          ? prev
+          : { left: el.offsetLeft, width: el.offsetWidth },
+      );
+    };
+    sync();
+    const wrap = wrapRef.current;
+    if (!wrap || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, [value, options, itemWidth]);
+
   const move = (next: number, el: HTMLElement) => {
     const clamped = Math.max(0, Math.min(options.length - 1, next));
     if (clamped !== value) onChange(clamped);
@@ -525,16 +573,20 @@ export function SegSlider({
     e.preventDefault();
   };
   return (
-    <SegWrap role="radiogroup">
-      <SegKnob $index={value} $accent={accent} />
+    <SegWrap ref={wrapRef} role="radiogroup">
+      <SegKnob $accent={accent} $left={knob.left} $width={knob.width} />
       {options.map((label, i) => (
         <SegItem
           key={label}
+          ref={(el) => {
+            itemRefs.current[i] = el;
+          }}
           type="button"
           role="radio"
           aria-checked={i === value}
           tabIndex={i === value ? 0 : -1}
           $selected={i === value}
+          $minWidth={itemWidth}
           onClick={() => onChange(i)}
           onKeyDown={onKeyDown}
         >

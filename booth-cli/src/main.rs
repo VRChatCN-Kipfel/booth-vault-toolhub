@@ -16,7 +16,7 @@ mod mcp;
 #[derive(Parser)]
 #[command(
     name = "booth",
-    about = "BOOTH 素材统一管理：download / organize / search / audit / version-audit / library"
+    about = "BOOTH 素材统一管理：download / organize / search / audit / version-audit / library / query / vault"
 )]
 struct Cli {
     /// 结构化输出（JSON）。
@@ -195,6 +195,27 @@ enum Command {
         #[arg(long)]
         refresh: bool,
     },
+    /// 本地库结构化检索（支持字段过滤、布尔逻辑与多维排序，经 vault daemon 执行）。
+    Query {
+        /// 查询表达式（如 `shop:foo tag:bar -age:adult`；留空返回全库）。
+        expr: String,
+        /// 归档根目录（默认读配置 download_root，未配置时使用默认目录）。
+        #[arg(long)]
+        base: Option<PathBuf>,
+        /// 排序方式（默认 added_desc）。
+        #[arg(long)]
+        sort: Option<String>,
+        /// 最多返回多少条（0 = 不限）。
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// 本地元数据索引（vault.redb）运维与 daemon 管理。
+    Vault {
+        #[command(subcommand)]
+        command: VaultCmd,
+    },
+    #[command(name = "vault-daemon", hide = true)]
+    VaultDaemon,
     /// 预览压缩包内条目（zip / unitypackage），不联网。
     Preview {
         /// 压缩包路径。
@@ -299,6 +320,47 @@ enum CacheCmd {
     Stats,
     /// 清空全部缓存条目。
     Clear,
+}
+
+#[derive(Subcommand)]
+enum VaultCmd {
+    /// 查看 vault.redb 统计信息。
+    Status,
+    /// 离线扫描归档库并增量迁入 vault.redb。
+    Migrate {
+        /// 归档根目录（默认读配置 download_root，未配置时使用默认目录）。
+        #[arg(long)]
+        base: Option<PathBuf>,
+        /// 单次最多迁移多少条（0 = 不限）。
+        #[arg(long, default_value_t = 0)]
+        limit: usize,
+        /// 强制重扫已入库条目。
+        #[arg(long)]
+        force: bool,
+    },
+    /// 压缩 vault.redb 回收空闲空间。
+    Compact,
+    /// 校验 vault.redb 底层完整性。
+    Check,
+    /// 导出用户覆写与合集备份 JSON。
+    Export {
+        /// 导出目标文件路径（不给则输出到 stdout）。
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// 查看或停止后台常驻 vault daemon。
+    Daemon {
+        #[command(subcommand)]
+        command: VaultDaemonCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum VaultDaemonCmd {
+    /// 探测后台 daemon 运行状态（不会自动拉起）。
+    Status,
+    /// 请求后台 daemon 优雅退出。
+    Stop,
 }
 
 /// 关注/已购清单的全部参数（两个子命令共用）。

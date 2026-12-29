@@ -1,0 +1,73 @@
+{
+  "brand": {
+    "name": "BOOTH Vault",
+    "english": "BOOTH Vault",
+    "full": "BOOTH VAULT"
+  },
+  "actions": {
+    "ok": "OK",
+    "confirm": "Confirm",
+    "cancel": "Cancel",
+    "save": "Save",
+    "saving": "Saving…",
+    "delete": "Delete",
+    "close": "Close",
+    "retry": "Retry",
+    "copy": "Copy",
+    "copied": "Copied",
+    "refresh": "Refresh",
+    "create": "New",
+    "edit": "Edit",
+    "done": "Done",
+    "prev": "Back",
+    "next": "Next",
+    "skip": "Skip",
+    "open": "Open",
+    "folder": "Folder",
+    "openFolder": "Open folder",
+    "openInBrowser": "Open in browser",
+    "add": "Add",
+    "remove": "Remove",
+    "clear": "Clear",
+    "undo": "Undo"
+  },
+  "toast": {
+    "dismissUndo": "Dismiss undo notification",
+    "undoFailed": "Undo failed: {{error}}"
+  },
+  "mode": {
+    "light": "Light",
+    "system": "System",
+    "dark": "Dark",
+    "toggleLabel": "Appearance (Light / System / Dark)"
+  },
+  "theme": {
+    "label": "Theme · {{name}}",
+    "names": {
+      "sumo": "Sumo / Frost",
+      "zhuyin": "Zhuyin",
+      "liujin": "Liujin",
+      "guwen": "Guwen"
+    },
+    "hints": {
+      "sumo": "Ink · Frost · Indigo",
+      "zhuyin": "Seal · Paper · Vermilion",
+      "liujin": "Kintsugi · Wave · Lacquer",
+      "guwen": "Bronze · Motif · Celadon"
+    }
+  },
+  "appIcon": {
+    "default": "Default",
+    "zhuyin": "Zhuyin",
+    "liujin": "Liujin",
+    "guwen": "Guwen"
+  },
+  "status": {
+    "unknown": "Unknown",
+    "unknownShop": "Unknown shop",
+    "uncategorized": "Uncategorized",
+    "allAges": "All ages",
+    "adult": "R-18",
+    "unrated": "Unrated"
+  }
+}

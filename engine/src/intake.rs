@@ -109,14 +109,23 @@ pub enum OnUnknown {
 
 /// 解析 `--on-unknown` 取值。`move` 的目标固定为 `root/UNKNOWN_DIR`。
 pub fn parse_on_unknown(value: &str, root: &Path) -> Result<OnUnknown, String> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "report" => Ok(OnUnknown::Report),
-        "skip" => Ok(OnUnknown::Skip),
-        "move" => Ok(OnUnknown::MoveTo(root.join(UNKNOWN_DIR))),
-        other => Err(format!(
-            "未知的 --on-unknown 取值: {other}（可选 report | move | skip）"
-        )),
-    }
+    let error_msg = match value.trim().to_ascii_lowercase().as_str() {
+        "report" => return Ok(OnUnknown::Report),
+        "skip" => return Ok(OnUnknown::Skip),
+        "move" => return Ok(OnUnknown::MoveTo(root.join(UNKNOWN_DIR))),
+        other => match crate::i18n::current_locale() {
+            crate::i18n::Locale::ZhCn => {
+                format!("未知的 --on-unknown 取值: {other}（可选 report | move | skip）")
+            }
+            crate::i18n::Locale::Ja => {
+                format!("不明な --on-unknown の値: {other}（report | move | skip を指定）")
+            }
+            crate::i18n::Locale::En => {
+                format!("Unknown --on-unknown value: {other} (expected report | move | skip)")
+            }
+        },
+    };
+    Err(error_msg)
 }
 
 /// 检索命中歧义时的策略。
@@ -132,14 +141,23 @@ pub enum AmbiguousPolicy {
 
 /// 解析 `--on-ambiguous` 取值。
 pub fn parse_ambiguous(value: &str) -> Result<AmbiguousPolicy, String> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "ask" => Ok(AmbiguousPolicy::Ask),
-        "skip" => Ok(AmbiguousPolicy::Skip),
-        "force" => Ok(AmbiguousPolicy::Force),
-        other => Err(format!(
-            "未知的 --on-ambiguous 取值: {other}（可选 ask | skip | force）"
-        )),
-    }
+    let error_msg = match value.trim().to_ascii_lowercase().as_str() {
+        "ask" => return Ok(AmbiguousPolicy::Ask),
+        "skip" => return Ok(AmbiguousPolicy::Skip),
+        "force" => return Ok(AmbiguousPolicy::Force),
+        other => match crate::i18n::current_locale() {
+            crate::i18n::Locale::ZhCn => {
+                format!("未知的 --on-ambiguous 取值: {other}（可选 ask | skip | force）")
+            }
+            crate::i18n::Locale::Ja => {
+                format!("不明な --on-ambiguous の値: {other}（ask | skip | force を指定）")
+            }
+            crate::i18n::Locale::En => {
+                format!("Unknown --on-ambiguous value: {other} (expected ask | skip | force)")
+            }
+        },
+    };
+    Err(error_msg)
 }
 
 /// 扫描与执行的共同配置。
@@ -344,14 +362,36 @@ fn classify_file(path: &Path) -> IntakeItem {
     if is_sidecar_name(&name) {
         return IntakeItem {
             kind: IntakeKind::Sidecar,
-            reason: format!("旁路文件 {name}（封面/图标/ini/系统文件），不参与归档"),
+            reason: match crate::i18n::current_locale() {
+                crate::i18n::Locale::ZhCn => {
+                    format!("旁路文件 {name}（封面/图标/ini/系统文件），不参与归档")
+                }
+                crate::i18n::Locale::Ja => {
+                    format!(
+                        "サイドカーファイル {name}（表紙 / アイコン / ini / システムファイル）のため対象外"
+                    )
+                }
+                crate::i18n::Locale::En => {
+                    format!("Sidecar file {name} (cover/icon/ini/system file); skipped")
+                }
+            },
             ..base
         };
     }
     if let Some((id, dir_name)) = ancestor_id_dir(path) {
         return IntakeItem {
             kind: IntakeKind::AlreadyArchived,
-            reason: format!("已位于商品目录 {dir_name}（ID {id}）内，跳过"),
+            reason: match crate::i18n::current_locale() {
+                crate::i18n::Locale::ZhCn => {
+                    format!("已位于商品目录 {dir_name}（ID {id}）内，跳过")
+                }
+                crate::i18n::Locale::Ja => {
+                    format!("商品フォルダ {dir_name}（ID {id}）内のためスキップ")
+                }
+                crate::i18n::Locale::En => {
+                    format!("Already inside item folder {dir_name} (ID {id}); skipped")
+                }
+            },
             id: Some(id),
             ..base
         };
@@ -364,7 +404,11 @@ fn classify_file(path: &Path) -> IntakeItem {
     if !id.is_empty() {
         return IntakeItem {
             kind: IntakeKind::WithId,
-            reason: format!("文件名含 7 位商品 ID {id}"),
+            reason: match crate::i18n::current_locale() {
+                crate::i18n::Locale::ZhCn => format!("文件名含 7 位商品 ID {id}"),
+                crate::i18n::Locale::Ja => format!("ファイル名に 7 桁の商品 ID {id} を含む"),
+                crate::i18n::Locale::En => format!("Filename contains 7-digit item ID {id}"),
+            },
             id: Some(id),
             ..base
         };
@@ -372,12 +416,22 @@ fn classify_file(path: &Path) -> IntakeItem {
     if is_archive(path) {
         return IntakeItem {
             kind: IntakeKind::SearchByName,
-            reason: "无 ID 的压缩包，按名检索 BOOTH".to_string(),
+            reason: crate::i18n::pick(
+                "无 ID 的压缩包，按名检索 BOOTH",
+                "ID なしのアーカイブ。名前で BOOTH を検索",
+                "Archive without ID; search BOOTH by name",
+            )
+            .to_string(),
             ..base
         };
     }
     IntakeItem {
-        reason: "文件名无 7 位 ID 且非压缩包，无法判定".to_string(),
+        reason: crate::i18n::pick(
+            "文件名无 7 位 ID 且非压缩包，无法判定",
+            "ファイル名に 7 桁 ID がなくアーカイブでもないため判定不可",
+            "No 7-digit ID in filename and not an archive",
+        )
+        .to_string(),
         ..base
     }
 }
@@ -448,7 +502,23 @@ fn run_with_id(client: &Client, item: IntakeItem, opts: &IntakeOptions) -> Intak
     let id = item.id.clone().unwrap_or_default();
     if opts.dry_run {
         return IntakeEntry {
-            message: format!("[dry-run] 将按 ID {id} 归档到 {}", opts.out_root.display()),
+            message: match crate::i18n::current_locale() {
+                crate::i18n::Locale::ZhCn => {
+                    format!("[dry-run] 将按 ID {id} 归档到 {}", opts.out_root.display())
+                }
+                crate::i18n::Locale::Ja => {
+                    format!(
+                        "[dry-run] ID {id} で {} に整理予定",
+                        opts.out_root.display()
+                    )
+                }
+                crate::i18n::Locale::En => {
+                    format!(
+                        "[dry-run] Would archive ID {id} to {}",
+                        opts.out_root.display()
+                    )
+                }
+            },
             item,
             status: IntakeStatus::Reported,
             target_dir: PathBuf::new(),
@@ -480,7 +550,12 @@ fn run_with_id(client: &Client, item: IntakeItem, opts: &IntakeOptions) -> Intak
 fn run_by_name(client: &Client, mut item: IntakeItem, opts: &IntakeOptions) -> IntakeEntry {
     if opts.dry_run {
         return IntakeEntry {
-            message: "[dry-run] 将按名检索 BOOTH 后归档".to_string(),
+            message: crate::i18n::pick(
+                "[dry-run] 将按名检索 BOOTH 后归档",
+                "[dry-run] 名前で BOOTH を検索して整理予定",
+                "[dry-run] Would search BOOTH by name and archive",
+            )
+            .to_string(),
             item,
             status: IntakeStatus::Reported,
             target_dir: PathBuf::new(),
@@ -489,8 +564,12 @@ fn run_by_name(client: &Client, mut item: IntakeItem, opts: &IntakeOptions) -> I
     // 未获显式确认：只出判定结论，不联网（判定阶段不联网是 #54 契约）。
     if !opts.confirm {
         return IntakeEntry {
-            message: "无 ID 的压缩包，需按名检索；未确认（--yes / yes=true），本次不联网、未归档"
-                .to_string(),
+            message: crate::i18n::pick(
+                "无 ID 的压缩包，需按名检索；未确认（--yes / yes=true），本次不联网、未归档",
+                "ID なしのアーカイブは名前検索が必要です。未確認（--yes / yes=true）のため通信・整理を行いません",
+                "Archive without ID requires name search; unconfirmed (--yes / yes=true), skipped network lookup",
+            )
+            .to_string(),
             item,
             status: IntakeStatus::Reported,
             target_dir: PathBuf::new(),
@@ -523,16 +602,31 @@ fn run_by_name(client: &Client, mut item: IntakeItem, opts: &IntakeOptions) -> I
             IntakeStatus::Ambiguous
         };
         return IntakeEntry {
-            message: format!(
-                "检索命中歧义（候选 {} 与次优分差 <30），未自动归档；确认后可用 --on-ambiguous force，或改用 booth organize <文件> --id 指定",
-                h.item.id
-            ),
+            message: match crate::i18n::current_locale() {
+                crate::i18n::Locale::ZhCn => format!(
+                    "检索命中歧义（候选 {} 与次优分差 <30），未自动归档；确认后可用 --on-ambiguous force，或改用 booth organize <文件> --id 指定",
+                    h.item.id
+                ),
+                crate::i18n::Locale::Ja => format!(
+                    "検索候補が曖昧です（候補 {} と次点の差 <30）。自動整理しませんでした。確認後に --on-ambiguous force または booth organize <file> --id を使用してください",
+                    h.item.id
+                ),
+                crate::i18n::Locale::En => format!(
+                    "Ambiguous match (candidate {} within 30 pts of runner-up); not archived. Use --on-ambiguous force or booth organize <file> --id.",
+                    h.item.id
+                ),
+            },
             item,
             status,
             target_dir: PathBuf::new(),
         };
     }
-    item.reason = "按名检索无命中，无法判定".to_string();
+    item.reason = crate::i18n::pick(
+        "按名检索无命中，无法判定",
+        "名前検索で一致する商品が見つかりません",
+        "No matching item found by name search",
+    )
+    .to_string();
     handle_unknown(item, opts)
 }
 

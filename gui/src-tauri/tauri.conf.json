@@ -41,7 +41,8 @@
     "active": true,
     "targets": "all",
     "resources": {
-      "binaries/dict/ipadic": "dict/ipadic"
+      "binaries/dict/ipadic": "dict/ipadic",
+      "binaries/extension": "extension"
     },
     "icon": [
       "icons/32x32.png",

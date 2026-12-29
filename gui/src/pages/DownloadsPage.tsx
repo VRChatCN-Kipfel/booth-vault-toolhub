@@ -1,6 +1,8 @@
 import { Fragment, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled, { keyframes } from 'styled-components';
 import { openPath } from '@tauri-apps/plugin-opener';
+import i18n from '../i18n';
 import {
   Badge,
   Card,
@@ -190,10 +192,12 @@ const RecordActions = styled.div`
 `;
 
 const SubItems = styled.div`
-  margin: 0 var(--bvt-s3) var(--bvt-s3) calc(var(--bvt-s3) + var(--bvt-s4));
-  border: 1px solid var(--bvt-border2);
-  border-radius: var(--bvt-radius-sm);
+  padding-left: var(--bvt-s6);
+  border-top: 1px solid var(--bvt-border2);
   background: var(--bvt-bg);
+  & > *:last-child {
+    border-bottom: none;
+  }
 `;
 
 const SummaryStrip = styled(Row)`
@@ -209,17 +213,20 @@ type RecordStatus = {
 
 function recordStatusLabel(task: TaskRecord): RecordStatus {
   if (task.status === 'cancelled') {
-    return { kind: 'wait', label: '已取消', bucket: 'cancelled' };
+    return { kind: 'wait', label: i18n.t('tasks:downloads.statusCancelled'), bucket: 'cancelled' };
   }
   const hasErr = task.failed > 0 || failedItems(task).length > 0;
   if (hasErr) {
-    const label = task.kind === 'download' && task.done > 0 ? '部分失败' : '失败';
+    const label =
+      task.kind === 'download' && task.done > 0
+        ? i18n.t('tasks:downloads.statusPartialFailed')
+        : i18n.t('tasks:downloads.statusFailed');
     return { kind: 'err', label, bucket: 'err' };
   }
   if (task.kind === 'deeplink' && task.items[0]?.status === 'exists') {
-    return { kind: 'warn', label: '已存在', bucket: 'ok' };
+    return { kind: 'warn', label: i18n.t('tasks:downloads.statusExists'), bucket: 'ok' };
   }
-  return { kind: 'ok', label: '已完成', bucket: 'ok' };
+  return { kind: 'ok', label: i18n.t('tasks:downloads.statusDone'), bucket: 'ok' };
 }
 
 function primaryTitle(task: TaskRecord): string {
@@ -231,6 +238,7 @@ function singleItem(task: TaskRecord): TaskItem | undefined {
 }
 
 export function DownloadsPage() {
+  const { t } = useTranslation('tasks');
   const tasks = useTaskStore((s) => s.tasks);
   const clearCompletedDownloads = useTaskStore((s) => s.clearCompletedDownloads);
   const removeTask = useTaskStore((s) => s.removeTask);
@@ -262,7 +270,7 @@ export function DownloadsPage() {
 
   function openFolder(dir: string) {
     void openPath(dir).catch((e) => {
-      setStatus(`打开目录失败：${String(e)}`);
+      setStatus(t('downloads.openFolderFailed', { error: String(e) }));
     });
   }
 
@@ -275,29 +283,29 @@ export function DownloadsPage() {
   return (
     <PageShell>
       <PageTitle
-        title="下载管理"
-        desc="集中查看浏览器深链与批量下载的实时进度、归档位置与本次会话记录。"
+        title={t('downloads.title')}
+        desc={t('downloads.desc')}
       />
 
       <Section>
         <SummaryStrip>
           <Row>
-            <Counter>进行中 {active.length}</Counter>
+            <Counter>{t('downloads.summaryActive', { count: active.length })}</Counter>
             <Muted>·</Muted>
-            <Counter>已完成 {okCount}</Counter>
+            <Counter>{t('downloads.summaryDone', { count: okCount })}</Counter>
             <Muted>·</Muted>
-            <Counter>失败 {errCount}</Counter>
+            <Counter>{t('downloads.summaryFailed', { count: errCount })}</Counter>
           </Row>
           <Row>
             <SecondaryButton type="button" onClick={() => goTo('links')}>
-              前往批量链接
+              {t('downloads.goToLinks')}
             </SecondaryButton>
             <SecondaryButton
               type="button"
               disabled={history.length === 0}
               onClick={clearCompletedDownloads}
             >
-              清空已结束
+              {t('downloads.clearFinished')}
             </SecondaryButton>
           </Row>
         </SummaryStrip>
@@ -305,25 +313,25 @@ export function DownloadsPage() {
 
       {active.length > 0 && (
         <Section>
-          <PanelLabel extra={<Badge kind="run">{active.length} 项进行中</Badge>}>
-            正在下载
+          <PanelLabel extra={<Badge kind="run">{t('downloads.activeCount', { count: active.length })}</Badge>}>
+            {t('downloads.activeSection')}
           </PanelLabel>
           <ActiveList>
-            {active.map(([id, t]) => {
-              const tr = t.transfer;
+            {active.map(([id, tTask]) => {
+              const tr = tTask.transfer;
               const hasTotal = tr?.total !== undefined && tr.total > 0;
               const pct = hasTotal && tr?.total ? Math.min(100, (tr.downloaded / tr.total) * 100) : 0;
               const speed = tr ? formatSpeed(tr.speedBps) : '';
               return (
                 <ActiveCard key={id}>
                   <CardTop>
-                    <Badge kind="run">下载中</Badge>
-                    {t.sourceTag && <SourceTag>{t.sourceTag}</SourceTag>}
-                    <span className="title" title={primaryTitle(t)}>
-                      {primaryTitle(t)}
+                    <Badge kind="run">{t('downloads.downloading')}</Badge>
+                    {tTask.sourceTag && <SourceTag>{tTask.sourceTag}</SourceTag>}
+                    <span className="title" title={primaryTitle(tTask)}>
+                      {primaryTitle(tTask)}
                     </span>
                     <SecondaryButton type="button" onClick={() => void cancelTask(id)}>
-                      取消
+                      {t('downloads.cancel')}
                     </SecondaryButton>
                   </CardTop>
 
@@ -343,18 +351,25 @@ export function DownloadsPage() {
                         <>
                           <span>
                             {hasTotal && tr.total
-                              ? `${formatBytes(tr.downloaded)} / ${formatBytes(tr.total)} (${Math.round(pct)}%)`
-                              : `已下载 ${formatBytes(tr.downloaded)}`}
+                              ? t('downloads.bytesProgress', {
+                                  downloaded: formatBytes(tr.downloaded),
+                                  total: formatBytes(tr.total),
+                                  percent: Math.round(pct),
+                                })
+                              : t('downloads.bytesDownloaded', { downloaded: formatBytes(tr.downloaded) })}
                           </span>
                           {speed && <span>{speed}</span>}
                         </>
                       ) : (
-                        <span>正在获取元数据 / 建立连接…</span>
+                        <span>{t('downloads.connecting')}</span>
                       )}
                     </span>
-                    {t.total > 1 && (
+                    {tTask.total > 1 && (
                       <span>
-                        第 {Math.min(t.done + 1, t.total)}/{t.total} 项
+                        {t('downloads.batchProgress', {
+                          current: Math.min(tTask.done + 1, tTask.total),
+                          total: tTask.total,
+                        })}
                       </span>
                     )}
                   </CardMeta>
@@ -369,8 +384,8 @@ export function DownloadsPage() {
         <FlexSection>
           <ObsPanel style={{ flex: 1 }}>
             <EmptyState
-              title="暂无下载任务"
-              hint="从浏览器 BOOTH 商品页点击「用 Toolhub 下载」，或前往「批量链接」添加下载。"
+              title={t('downloads.emptyTitle')}
+              hint={t('downloads.emptyHint')}
             />
           </ObsPanel>
         </FlexSection>
@@ -381,40 +396,44 @@ export function DownloadsPage() {
               <Row>
                 {(['all', 'ok', 'err'] as HistoryFilter[]).map((k) => (
                   <FilterBtn key={k} type="button" $on={filter === k} onClick={() => setFilter(k)}>
-                    {k === 'all' ? `全部 ${history.length}` : k === 'ok' ? `已完成 ${okCount}` : `失败 ${errCount}`}
+                    {k === 'all'
+                      ? t('downloads.filterAll', { count: history.length })
+                      : k === 'ok'
+                        ? t('downloads.filterOk', { count: okCount })
+                        : t('downloads.filterErr', { count: errCount })}
                   </FilterBtn>
                 ))}
               </Row>
             }
           >
-            下载记录
+            {t('downloads.historySection')}
           </PanelLabel>
           <HistoryPanel>
             {filteredHistory.length === 0 && (
-              <EmptyState title="当前筛选下没有记录" />
+              <EmptyState title={t('downloads.filterEmpty')} />
             )}
-            {filteredHistory.map(([id, t]) => {
-              const st = recordStatusLabel(t);
-              const ts = formatClock(t.finishedAt ?? t.startedAt);
-              const errs = failedItems(t);
-              if (t.kind === 'deeplink') {
-                const item = singleItem(t);
+            {filteredHistory.map(([id, tTask]) => {
+              const st = recordStatusLabel(tTask);
+              const ts = formatClock(tTask.finishedAt ?? tTask.startedAt);
+              const errs = failedItems(tTask);
+              if (tTask.kind === 'deeplink') {
+                const item = singleItem(tTask);
                 const dir = item?.path;
-                const itemId = t.meta?.itemId || item?.id || '';
+                const itemId = tTask.meta?.itemId || item?.id || '';
                 const sizeText =
-                  t.transfer?.total && t.transfer.total > 0
-                    ? formatBytes(t.transfer.total)
-                    : t.transfer?.downloaded
-                      ? formatBytes(t.transfer.downloaded)
+                  tTask.transfer?.total && tTask.transfer.total > 0
+                    ? formatBytes(tTask.transfer.total)
+                    : tTask.transfer?.downloaded
+                      ? formatBytes(tTask.transfer.downloaded)
                       : '';
-                const title = t.meta?.filename || item?.message || t.transfer?.filename || t.label;
+                const title = tTask.meta?.filename || item?.message || tTask.transfer?.filename || tTask.label;
                 return (
                   <RecordBlock key={id}>
                     <RecordMain>
                       <Badge kind={st.kind}>{st.label}</Badge>
                       <RecordBody>
                         <RecordTitleLine>
-                          {t.sourceTag && <SourceTag>{t.sourceTag}</SourceTag>}
+                          {tTask.sourceTag && <SourceTag>{tTask.sourceTag}</SourceTag>}
                           <span className="name" title={title}>{title}</span>
                         </RecordTitleLine>
                         <RecordSub>
@@ -431,12 +450,12 @@ export function DownloadsPage() {
                       <RecordActions>
                         {dir && (
                           <TextButton type="button" onClick={() => openFolder(dir)}>
-                            打开目录
+                            {t('downloads.openFolder')}
                           </TextButton>
                         )}
                         {itemId && <QueueActions id={itemId} />}
                         <TextButton type="button" onClick={() => removeTask(id)}>
-                          移除
+                          {t('downloads.remove')}
                         </TextButton>
                       </RecordActions>
                     </RecordMain>
@@ -451,34 +470,38 @@ export function DownloadsPage() {
                     <Badge kind={st.kind}>{st.label}</Badge>
                     <RecordBody>
                       <RecordTitleLine>
-                        {t.sourceTag && <SourceTag>{t.sourceTag}</SourceTag>}
-                        <span className="name" title={t.label}>{t.label}</span>
+                        {tTask.sourceTag && <SourceTag>{tTask.sourceTag}</SourceTag>}
+                        <span className="name" title={tTask.label}>{tTask.label}</span>
                       </RecordTitleLine>
                       <RecordSub>
                         <span>{ts}</span>
-                        <span>完成 {t.done}/{t.total}</span>
-                        {t.failed > 0 && <span className="err">失败 {t.failed}</span>}
+                        <span>{t('downloads.batchDoneSummary', { done: tTask.done, total: tTask.total })}</span>
+                        {tTask.failed > 0 && (
+                          <span className="err">{t('downloads.batchFailedCount', { count: tTask.failed })}</span>
+                        )}
                       </RecordSub>
                     </RecordBody>
                     <RecordActions>
-                      {t.status === 'done' && errs.length > 0 && (
+                      {tTask.status === 'done' && errs.length > 0 && (
                         <TextButton type="button" onClick={() => void retryFailed(id)}>
-                          重试失败
+                          {t('downloads.retryFailed')}
                         </TextButton>
                       )}
-                      {t.items.length > 0 && (
+                      {tTask.items.length > 0 && (
                         <TextButton type="button" onClick={() => toggleExpand(id)}>
-                          {isOpen ? '收起明细' : `展开明细 (${t.items.length})`}
+                          {isOpen
+                            ? t('downloads.collapseItems')
+                            : t('downloads.expandItems', { count: tTask.items.length })}
                         </TextButton>
                       )}
                       <TextButton type="button" onClick={() => removeTask(id)}>
-                        移除
+                        {t('downloads.remove')}
                       </TextButton>
                     </RecordActions>
                   </RecordMain>
-                  {isOpen && t.items.length > 0 && (
+                  {isOpen && tTask.items.length > 0 && (
                     <SubItems>
-                      {t.items.map((it, idx) => (
+                      {tTask.items.map((it, idx) => (
                         <Fragment key={`${it.id}-${idx}`}>
                           <ListRow>
                             <Badge kind={badgeKind(it.status)}>{badgeLabel(it.status)}</Badge>
@@ -489,7 +512,7 @@ export function DownloadsPage() {
                                 type="button"
                                 onClick={() => openFolder(it.path!)}
                               >
-                                打开目录
+                                {t('downloads.openFolder')}
                               </TextButton>
                             )}
                             <QueueActions id={it.id} />

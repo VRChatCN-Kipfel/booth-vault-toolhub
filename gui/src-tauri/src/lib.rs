@@ -1,29 +1,56 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 
+pub mod clipboard_monitor;
 mod commands;
+pub mod cover_proto;
 pub mod deeplink;
+pub mod extension_policy;
+pub mod extension_server;
 pub mod portable;
 pub mod protocol_reg;
+pub mod tray;
 
 use commands::{
     TaskRegistry, audit, backfill_free, cancel_task, check_cookie, confirm_deeplink_download,
-    dismiss_deeplink, download, fix_mismatch, get_protocol_status, intake, intake_scan,
-    list_library, load_app_config, mismatch_audit, organize, preview_archives, preview_dir,
-    save_app_config, search, set_app_icon, set_official_protocol_takeover,
-    set_portable_protocol_registration, take_pending_deeplinks, update_check, version_audit,
+    dismiss_clipboard_toast, dismiss_deeplink, download, extract_archive_preview_image,
+    extract_nested_archive_preview_image, fix_mismatch, get_clipboard_toast, get_disk_free_space,
+    get_extension_policy_status, get_protocol_status, get_userscript_install_url,
+    inspect_intake_paste, intake, intake_scan, list_item_files, list_library, load_app_config,
+    mark_clipboard_self_copy, mismatch_audit, open_browser_extensions_page,
+    open_extension_install_guide, organize, preview_archive_tree, preview_archives, preview_dir,
+    preview_nested_archive_tree, read_archive_text_preview, read_item_file_preview,
+    remove_extension_allowlist, repair_icons, save_app_config, search, set_app_icon,
+    set_desktop_prefs, set_locale, set_official_protocol_takeover,
+    set_portable_protocol_registration, start_extension_ping, take_pending_deeplinks,
+    toast_open_in_app, toast_start_download, update_check, vault_cancel_job, vault_check,
+    vault_compact, vault_daemon_status, vault_delete_list, vault_export_backup, vault_get_item,
+    vault_import_backup, vault_job_status, vault_list_items, vault_list_lists, vault_migrate_batch,
+    vault_set_overrides, vault_start_enrich, vault_stats, vault_suggest_completions,
+    vault_upsert_list, version_audit, write_extension_allowlist,
 };
-use deeplink::PendingDeeplinks;
+use deeplink::{PendingDeeplinks, PendingPings};
 use tauri::Manager;
 use tauri_plugin_deep_link::DeepLinkExt;
-use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+use tauri_plugin_window_state::StateFlags;
+use tray::DesktopPrefsState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // 顺序契约：`single-instance` 必须是第一个插件（早于 deep-link 及全部其余插件），
     // 确保二次实例在任何窗口/副作用初始化前移交参数并退出。
+    let pending_pings = PendingPings::default();
     let builder = tauri::Builder::default()
         .manage(TaskRegistry::default())
         .manage(PendingDeeplinks::default())
+        .manage(pending_pings.clone())
+        .manage(extension_server::ExtensionLoopbackServer::new(
+            pending_pings,
+        ))
+        .manage(DesktopPrefsState::default())
+        .register_asynchronous_uri_scheme_protocol(
+            cover_proto::COVER_SCHEME,
+            cover_proto::handle_protocol,
+        )
         .plugin(
             tauri_plugin_single_instance::Builder::new()
                 .callback(|app, args, _cwd| {
@@ -74,11 +101,52 @@ pub fn run() {
             save_app_config,
             set_app_icon,
             take_pending_deeplinks,
+            inspect_intake_paste,
+            repair_icons,
             confirm_deeplink_download,
             dismiss_deeplink,
             get_protocol_status,
             set_official_protocol_takeover,
             set_portable_protocol_registration,
+            get_extension_policy_status,
+            write_extension_allowlist,
+            remove_extension_allowlist,
+            open_browser_extensions_page,
+            get_userscript_install_url,
+            open_extension_install_guide,
+            start_extension_ping,
+            get_disk_free_space,
+            vault_daemon_status,
+            vault_list_items,
+            vault_get_item,
+            vault_suggest_completions,
+            vault_migrate_batch,
+            vault_set_overrides,
+            vault_list_lists,
+            vault_upsert_list,
+            vault_delete_list,
+            vault_start_enrich,
+            vault_job_status,
+            vault_cancel_job,
+            vault_stats,
+            vault_check,
+            vault_compact,
+            vault_export_backup,
+            vault_import_backup,
+            list_item_files,
+            preview_archive_tree,
+            extract_archive_preview_image,
+            preview_nested_archive_tree,
+            extract_nested_archive_preview_image,
+            read_archive_text_preview,
+            read_item_file_preview,
+            set_desktop_prefs,
+            set_locale,
+            mark_clipboard_self_copy,
+            get_clipboard_toast,
+            dismiss_clipboard_toast,
+            toast_open_in_app,
+            toast_start_download,
         ])
         .setup(|app| {
             // 仅主实例到达 setup：避免被 single-instance 拦截的二次实例重复写环境变量/LaunchAgent。
@@ -104,8 +172,7 @@ pub fn run() {
                 deeplink::handle_incoming_urls(app.handle(), raw);
             }
 
-            // 启动预热：后台把库存索引刷一遍，用户切到库存页时直接命中缓存。
-            // 独立线程，不阻塞窗口创建；未配根目录/目录不存在时静默跳过。
+            // 启动预热：确保 daemon 已就绪并由 daemon 刷新库存索引（GUI 进程绝不直接写 library-index.json）。
             std::thread::spawn(|| {
                 let config = engine::config::load_config();
                 let Some(resolved) = engine::config::resolve_download_root(&config, None) else {
@@ -114,10 +181,9 @@ pub fn run() {
                 if !resolved.path.is_dir() {
                     return;
                 }
-                engine::audit::refresh_library_cache(
-                    &resolved.path,
-                    engine::config::library_cache_path().as_deref(),
-                );
+                if let Ok(mut client) = engine::daemon::DaemonClient::connect_or_spawn() {
+                    let _ = client.refresh_library_cache(&resolved.path);
+                }
             });
             if app.handle().get_webview_window("main").is_some() {
                 return Ok(());
@@ -171,17 +237,16 @@ pub fn run() {
             if window.label() != "main" {
                 return;
             }
-            if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
-                if let Some(reg) = window.try_state::<TaskRegistry>() {
-                    reg.cancel_all();
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let hide_to_tray = window
+                    .try_state::<DesktopPrefsState>()
+                    .is_some_and(|prefs| prefs.should_close_to_tray());
+                if hide_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
                 }
-                let flags = StateFlags::SIZE
-                    | StateFlags::POSITION
-                    | StateFlags::MAXIMIZED
-                    | StateFlags::FULLSCREEN;
-                let _ = window.app_handle().save_window_state(flags);
-                // 必须走 app.exit(0) 触发 cleanup_before_exit 释放单实例锁，严禁改 std::process::exit。
-                window.app_handle().exit(0);
+                tray::perform_clean_exit(window.app_handle());
             }
         })
         .run(tauri::generate_context!())

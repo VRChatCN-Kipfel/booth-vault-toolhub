@@ -8,5 +8,9 @@ fn main() {
     if !dict_dir.exists() {
         std::fs::create_dir_all(dict_dir).expect("create placeholder ipadic resource dir");
     }
+    let ext_dir = Path::new("binaries/extension");
+    if !ext_dir.exists() {
+        std::fs::create_dir_all(ext_dir).expect("create placeholder extension resource dir");
+    }
     tauri_build::build()
 }

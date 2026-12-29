@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import i18n from '../i18n';
 import { AccentButton, SecondaryButton } from './ui';
 import { error } from './Dialog';
 import {
@@ -12,6 +14,8 @@ import {
 } from '../store/deeplinkStore';
 import { useAppConfigStore } from '../store/appConfigStore';
 import { useUiStore } from '../store/uiStore';
+import { useVaultStore } from '../store/vaultStore';
+import { formatExtensionClient } from '../store/preferences';
 import { failedItems, useLatestTask } from '../store/taskStore';
 import { runTask } from '../lib/task';
 
@@ -80,18 +84,19 @@ const Buttons = styled.div`
 
 let coldStartDrained = false;
 
-function kindLabel(kind: DeeplinkKind): string {
+function kindLabel(kind: DeeplinkKind, t: (key: 'tasks:deeplink.kind.toolScheme' | 'tasks:deeplink.kind.officialHandoff' | 'tasks:deeplink.kind.httpsDeeplink') => string): string {
   switch (kind) {
     case 'tool_scheme':
-      return '自建协议 (booth-vault-toolhub://)';
+      return t('tasks:deeplink.kind.toolScheme');
     case 'official_handoff':
-      return '官方协议接管 (booth-library-manager://)';
+      return t('tasks:deeplink.kind.officialHandoff');
     case 'https_deeplink':
-      return 'BOOTH HTTPS 深链';
+      return t('tasks:deeplink.kind.httpsDeeplink');
   }
 }
 
 export function DeeplinkDialog() {
+  const { t } = useTranslation(['tasks', 'common']);
   const queue = useDeeplinkStore((s) => s.queue);
   const enqueue = useDeeplinkStore((s) => s.enqueue);
   const shift = useDeeplinkStore((s) => s.shift);
@@ -144,15 +149,15 @@ export function DeeplinkDialog() {
     if (reportedTaskRef.current === id) return;
     reportedTaskRef.current = id;
     if (task.status === 'cancelled') {
-      setStatus('已取消深链下载');
+      setStatus(i18n.t('tasks:deeplink.status.cancelled'));
       return;
     }
     const errs = failedItems(task);
     if (errs.length > 0) {
-      setStatus(`深链下载失败：${errs[0].message}`);
-      void error('深链下载失败', errs[0].message);
+      setStatus(i18n.t('tasks:deeplink.status.failed', { message: errs[0].message }));
+      void error(i18n.t('tasks:deeplink.error.failedTitle'), errs[0].message);
     } else if (task.items.length > 0) {
-      setStatus(`深链下载完成：${task.items[0].message}`);
+      setStatus(i18n.t('tasks:deeplink.status.done', { message: task.items[0].message }));
     }
   }, [latestDeeplink, setStatus]);
 
@@ -161,12 +166,12 @@ export function DeeplinkDialog() {
 
   if (current.type === 'rejected') {
     return createPortal(
-      <Overlay>
+      <Overlay data-bvt-modal="true">
         <Panel role="dialog" aria-modal="true" aria-labelledby="bvt-deeplink-title">
-          <Title id="bvt-deeplink-title">已拒绝外部协议链接</Title>
+          <Title id="bvt-deeplink-title">{t('tasks:deeplink.rejectedTitle')}</Title>
           <Note>{current.message}</Note>
           <Buttons>
-            <AccentButton onClick={() => shift()}>确定</AccentButton>
+            <AccentButton onClick={() => shift()}>{t('tasks:deeplink.confirm')}</AccentButton>
           </Buttons>
         </Panel>
       </Overlay>,
@@ -192,10 +197,10 @@ export function DeeplinkDialog() {
     setBusy(true);
     const sourceTag =
       summary.kind === 'official_handoff'
-        ? '官方协议 · 免 Cookie'
+        ? t('tasks:deeplink.sourceTag.official')
         : !summary.requiresCookie && summary.kind === 'tool_scheme'
-          ? '深链 · 免 Cookie'
-          : '深链';
+          ? t('tasks:deeplink.sourceTag.schemeNoCookie')
+          : t('tasks:deeplink.sourceTag.default');
     try {
       await runTask(
         'confirm_deeplink_download',
@@ -207,7 +212,13 @@ export function DeeplinkDialog() {
         },
         {
           kind: 'deeplink',
-          label: `深链下载 · ${summary.filename || summary.downloadableId || summary.itemId || '文件'}`,
+          label: t('tasks:deeplink.taskLabel', {
+            target:
+              summary.filename ||
+              summary.downloadableId ||
+              summary.itemId ||
+              t('tasks:deeplink.taskTargetFallback'),
+          }),
           sourceTag,
           meta: {
             itemId: summary.itemId ?? undefined,
@@ -215,12 +226,12 @@ export function DeeplinkDialog() {
           },
         },
       );
-      setStatus(`已开始深链下载：${summary.label}`);
-      useUiStore.getState().goTo('downloads');
+      setStatus(t('tasks:deeplink.status.started', { label: summary.label }));
+      useVaultStore.getState().openInspector('transfers');
       shift();
     } catch (e) {
       const msg = String(e);
-      void error('无法开始深链下载', msg);
+      void error(t('tasks:deeplink.error.startTitle'), msg);
       if (!msg.includes('未指定输出目录')) {
         shift();
       }
@@ -230,53 +241,59 @@ export function DeeplinkDialog() {
   }
 
   return createPortal(
-    <Overlay>
+    <Overlay data-bvt-modal="true">
       <Panel role="dialog" aria-modal="true" aria-labelledby="bvt-deeplink-title">
-        <Title id="bvt-deeplink-title">确认深链下载</Title>
+        <Title id="bvt-deeplink-title">{t('tasks:deeplink.title')}</Title>
         <MetaList>
-          <dt>协议来源</dt>
-          <dd>{kindLabel(summary.kind)}</dd>
-          <dt>脱敏标识</dt>
+          <dt>{t('tasks:deeplink.label.kind')}</dt>
+          <dd>{kindLabel(summary.kind, t)}</dd>
+          {summary.client && (
+            <>
+              <dt>{t('tasks:deeplink.label.client')}</dt>
+              <dd>{formatExtensionClient(summary.client)}</dd>
+            </>
+          )}
+          <dt>{t('tasks:deeplink.label.id')}</dt>
           <dd>{summary.label}</dd>
           {summary.itemId && (
             <>
-              <dt>商品 ID</dt>
+              <dt>{t('tasks:deeplink.label.itemId')}</dt>
               <dd>{summary.itemId}</dd>
             </>
           )}
           {summary.downloadableId && (
             <>
-              <dt>下载项 ID</dt>
+              <dt>{t('tasks:deeplink.label.downloadableId')}</dt>
               <dd>{summary.downloadableId}</dd>
             </>
           )}
           {summary.variationId && (
             <>
-              <dt>变体 ID</dt>
+              <dt>{t('tasks:deeplink.label.variationId')}</dt>
               <dd>{summary.variationId}</dd>
             </>
           )}
           {summary.filename && (
             <>
-              <dt>文件名</dt>
+              <dt>{t('tasks:deeplink.label.filename')}</dt>
               <dd>{summary.filename}</dd>
             </>
           )}
         </MetaList>
         <Note>
           {summary.requiresCookie
-            ? '将使用本地配置的 BOOTH Cookie 兑换预签名直链并归档到当前库目录。'
+            ? t('tasks:deeplink.note.withCookie')
             : summary.kind === 'official_handoff'
-              ? '将使用官方协议传入的预签名直链直接下载（免应用 Cookie；若已过期请回浏览器重按）。'
-              : '将使用浏览器扩展兑换的预签名直链直接下载（免应用 Cookie；若已过期请回浏览器重按）。'}
-          {queue.length > 1 ? `\n另有 ${queue.length - 1} 条待确认请求。` : ''}
+              ? t('tasks:deeplink.note.official')
+              : t('tasks:deeplink.note.extension')}
+          {queue.length > 1 ? `\n${t('tasks:deeplink.note.morePending', { count: queue.length - 1 })}` : ''}
         </Note>
         <Buttons>
           <SecondaryButton disabled={busy} onClick={() => void onDismiss()}>
-            取消
+            {t('tasks:deeplink.cancel')}
           </SecondaryButton>
           <AccentButton disabled={busy} onClick={() => void onConfirm()}>
-            {busy ? '启动中…' : '开始下载'}
+            {busy ? t('tasks:deeplink.starting') : t('tasks:deeplink.start')}
           </AccentButton>
         </Buttons>
       </Panel>

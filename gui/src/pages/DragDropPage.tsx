@@ -1,20 +1,16 @@
-/**
- * 拖拽分类页：文件拖入或点选 → 提取 ID → 归档队列。
- */
-
 import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { open } from '@tauri-apps/plugin-dialog';
-import { getCurrentWebview } from '@tauri-apps/api/webview';
+import i18n from '../i18n';
 import {
   AccentButton, SecondaryButton, ObsPanel, ProgressBar, Badge, PanelLabel, PageShell,
   Section, FlexSection, Row, ListRow, EmptyState, Counter, Checkbox, CheckLabel,
 } from '../components/ui';
 import { information } from '../components/Dialog';
 import { QueueActions } from '../components/QueueActions';
-import { PageTitle } from '../components/PageTitle';
 import { useAppConfigStore } from '../store/appConfigStore';
-import { useUiStore } from '../store/uiStore';
+import { useUiStore, type IntakeScanRow, type PendingIntakePaths } from '../store/uiStore';
 import { failedItems, useLatestTask } from '../store/taskStore';
 import { cancelTask, retryFailed, runTask } from '../lib/task';
 import { useThemeStore, resolveMode } from '../store/themeStore';
@@ -22,12 +18,6 @@ import { THEMES } from '../theme/themes';
 import { dropTile } from '../theme/motifs';
 import { badgeKind, badgeLabel } from '../lib/booth';
 import { invoke } from '@tauri-apps/api/core';
-
-const DROP_KIND: Record<string, 'zhuyin' | 'liujin' | 'guwen'> = {
-  zhuyin: 'zhuyin',
-  liujin: 'liujin',
-  guwen: 'guwen',
-};
 
 const DropZone = styled.div<{ dragging: boolean }>`
   position: relative;
@@ -74,148 +64,157 @@ const QueueList = styled(ObsPanel)`
   flex: 1;
 `;
 
-/** engine 判定项（`intake_scan` 的返回行）。 */
-type ScanRow = { path: string; kind: string; id: string; reason: string };
-
-/** 可执行归档的判定类别（sidecar / already-archived 只是跳过）。 */
 function actionable(kind: string): boolean {
   return kind === 'with-id' || kind === 'search-by-name';
 }
 
-/**
- * 回推交给 engine 的根路径：文件取自身，目录取**第一级祖先**。
- *
- * 判定项是展开后的文件，而 `intake` 要的是「从哪开始扫」。用户拖进来的是
- * 目录时取它本身；拖进来的是散落文件时取它所在目录——两者的分界只能是
- * 「这个路径是不是用户直接给的」，故在入队时就把根记下来。
- */
-function rootOf(path: string): string {
-  const sep = path.includes('\\') ? '\\' : '/';
-  const idx = path.lastIndexOf(sep);
-  return idx > 0 ? path.slice(0, idx) : path;
+function samePaths(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((path, index) => path === b[index]);
 }
 
-/** 按判定类别分组（顺序即渲染顺序：带 ID → 按名检索 → 已在库 → 旁路文件 → 无法判定）。 */
-function groupRows(rows: ScanRow[]): Record<string, ScanRow[]> {
-  const out: Record<string, ScanRow[]> = {};
-  for (const r of rows) {
-    (out[r.kind] ??= []).push(r);
-  }
-  return out;
-}
-
-const KIND_LABEL: Record<string, string> = {
-  'with-id': '带 ID',
-  'search-by-name': '按名检索',
-  'already-archived': '已在库',
-  sidecar: '旁路文件',
-  unknown: '无法判定',
-};
-
-/**
- * 交给 engine 判定，不在前端用正则猜。
- *
- * 此前这里只做 `hasFileProductId` 字符串匹配：路径含 7 位数字就当**一个条目**，
- * 目录名无 ID 就整包丢进「缺少 ID」，里面有什么文件完全没看（#54 现状第 3 条）。
- * 现在判定只有 engine 一份，前端按 `kind` 分组渲染。
- */
-async function scan(paths: string[], out: string): Promise<ScanRow[]> {
-  const res = await invoke<{ items: ScanRow[] }>('intake_scan', { dirs: paths, out: out || null });
+async function scan(paths: string[], out: string): Promise<IntakeScanRow[]> {
+  const res = await invoke<{ items: IntakeScanRow[] }>('intake_scan', {
+    dirs: paths,
+    out: out || null,
+  });
   return res.items ?? [];
 }
 
+function kindLabel(kind: string): string {
+  switch (kind) {
+    case 'with-id':
+      return i18n.t('tasks:drag.kind.withId');
+    case 'search-by-name':
+      return i18n.t('tasks:drag.kind.searchByName');
+    case 'already-archived':
+      return i18n.t('tasks:drag.kind.alreadyArchived');
+    case 'sidecar':
+      return i18n.t('tasks:drag.kind.sidecar');
+    case 'unknown':
+      return i18n.t('tasks:drag.kind.unknown');
+    default:
+      return kind;
+  }
+}
+
 export function DragDropPage() {
+  const { t } = useTranslation('tasks');
   const boothRoot = useAppConfigStore((s) => s.boothRoot);
   const cookie = useAppConfigStore((s) => s.cookie);
   const [onUnknown, setOnUnknown] = useState('report');
   const [onAmbiguous, setOnAmbiguous] = useState('ask');
   const [yes, setYes] = useState(false);
   const sendToSearch = useUiStore((s) => s.sendToSearch);
+  const consumeIntakePaths = useUiStore((s) => s.consumeIntakePaths);
+  const pendingIntakePaths = useUiStore((s) => s.pendingIntakePaths);
   const { theme, mode, systemTheme } = useThemeStore();
   const resolved = resolveMode(mode, systemTheme);
   const pal = THEMES[theme][resolved];
   const latest = useLatestTask('intake');
   const task = latest?.task;
-  const [dragging, setDragging] = useState(false);
-  const [rows, setRows] = useState<ScanRow[]>([]);
+  const [paths, setPaths] = useState<string[]>([]);
+  const [rows, setRows] = useState<IntakeScanRow[]>([]);
   const [starting, setStarting] = useState(false);
   const [scanning, setScanning] = useState(false);
   const summarized = useRef<string | null>(null);
+  const pathsRef = useRef<string[]>([]);
+  const scanningCount = useRef(0);
+  const clearGeneration = useRef(0);
+  const scanRevisions = useRef(new Map<string, number>());
 
-  const groups = groupRows(rows);
-  const actionableCount = rows.filter((r) => actionable(r.kind)).length;
+  const groups: Record<string, IntakeScanRow[]> = {};
+  for (const row of rows) (groups[row.kind] ??= []).push(row);
+  const actionableCount = rows.filter((row) => actionable(row.kind)).length;
   const unknownRows = groups.unknown ?? [];
-
   const running = starting || task?.status === 'running';
   const queue = task?.items ?? [];
   const total = task?.total ?? 0;
   const failed = task ? failedItems(task) : [];
 
   useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    const setup = async () => {
-      unlisten = await getCurrentWebview().onDragDropEvent((event) => {
-        const t = event.payload.type;
-        if (t === 'over') setDragging(true);
-        else if (t === 'leave') setDragging(false);
-        else if (t === 'drop') {
-          setDragging(false);
-          addPaths(event.payload.paths ?? []);
-        }
-      });
-    };
-    void setup();
-    return () => {
-      if (unlisten) unlisten();
-    };
-  }, []);
-
-  useEffect(() => {
     if (!latest || !task || task.status !== 'done') return;
     if (summarized.current === latest.id) return;
     summarized.current = latest.id;
-    const exists = task.items.filter((i) => i.status === 'exists');
-    const mismatch = task.items.filter((i) => i.status === 'mismatch');
+    const exists = task.items.filter((item) => item.status === 'exists');
+    const mismatch = task.items.filter((item) => item.status === 'mismatch');
     if (exists.length === 0 && mismatch.length === 0) return;
+    const idSep = i18n.resolvedLanguage?.startsWith('en') ? ', ' : '、';
     const lines = [
-      exists.length ? `已存在 ${exists.length} 件：${exists.map((i) => i.id).join('、')}` : '',
-      mismatch.length ? `错位 ${mismatch.length} 件：${mismatch.map((i) => i.id).join('、')}` : '',
+      exists.length
+        ? t('drag.summaryExists', { count: exists.length, ids: exists.map((item) => item.id).join(idSep) })
+        : '',
+      mismatch.length
+        ? t('drag.summaryMismatch', { count: mismatch.length, ids: mismatch.map((item) => item.id).join(idSep) })
+        : '',
     ].filter(Boolean);
-    void information('归档汇总', lines.join('\n'));
-  }, [latest, task]);
+    void information(t('drag.summaryTitle'), lines.join('\n'));
+  }, [latest, task, t]);
 
-  async function addPaths(paths: string[]) {
-    if (paths.length === 0) return;
+  async function addPaths(incoming: string[], cached?: PendingIntakePaths['scanned']) {
+    const additions = incoming.filter((path) => path && !pathsRef.current.includes(path));
+    if (additions.length === 0) return;
+    const nextPaths = [...pathsRef.current, ...additions];
+    const clearVersion = clearGeneration.current;
+    const additionsVersion = new Map(
+      additions.map((path) => [path, (scanRevisions.current.get(path) ?? 0) + 1]),
+    );
+    for (const [path, version] of additionsVersion) scanRevisions.current.set(path, version);
+    pathsRef.current = nextPaths;
+    setPaths(nextPaths);
+
+    if (cached && samePaths(cached.paths, incoming)) {
+      setRows((current) => {
+        const seen = new Set(current.map((row) => row.path));
+        return [...current, ...cached.rows.filter((row) => !seen.has(row.path))];
+      });
+      return;
+    }
+
+    scanningCount.current += 1;
     setScanning(true);
     try {
-      const got = await scan(paths, boothRoot);
-      setRows((prev) => {
-        const seen = new Set(prev.map((r) => r.path));
-        return [...prev, ...got.filter((r) => !seen.has(r.path))];
+      const got = await scan(additions, boothRoot);
+      const activePaths = new Set(pathsRef.current);
+      const accepted = got.filter((row) => {
+        const revision = scanRevisions.current.get(row.path);
+        return (
+          clearGeneration.current === clearVersion &&
+          activePaths.has(row.path) &&
+          revision === additionsVersion.get(row.path)
+        );
       });
-    } catch (e) {
-      void information('判定失败', String(e));
+      setRows((current) => {
+        const seen = new Set(current.map((row) => row.path));
+        return [...current, ...accepted.filter((row) => !seen.has(row.path))];
+      });
+    } catch (error) {
+      if (clearGeneration.current === clearVersion) void information(t('drag.scanFailed'), String(error));
     } finally {
-      setScanning(false);
+      scanningCount.current = Math.max(0, scanningCount.current - 1);
+      setScanning(scanningCount.current > 0);
     }
   }
 
+  useEffect(() => {
+    if (!pendingIntakePaths) return;
+    consumeIntakePaths();
+    void addPaths(pendingIntakePaths.paths, pendingIntakePaths.scanned);
+  }, [pendingIntakePaths, consumeIntakePaths]);
+
   async function pickFiles() {
-    const selected = await open({ multiple: true, title: '选择要归档的文件' });
+    const selected = await open({ multiple: true, title: t('drag.pickFilesTitle') });
     if (!selected) return;
-    addPaths(Array.isArray(selected) ? selected : [selected]);
+    await addPaths(Array.isArray(selected) ? selected : [selected]);
   }
 
-  /** 交给 engine 执行：扫描 → 判定 → 归档一次完成（#54「一步到位」）。 */
   async function start() {
-    const roots = [...new Set(rows.filter((r) => actionable(r.kind)).map((r) => rootOf(r.path)))];
-    if (roots.length === 0) return;
+    if (paths.length === 0) return;
     setStarting(true);
     try {
       await runTask(
         'intake',
         {
-          dirs: roots,
+          dirs: paths,
           out: boothRoot || null,
           dryRun: false,
           onUnknown: onUnknown || null,
@@ -225,50 +224,55 @@ export function DragDropPage() {
         },
         { kind: 'intake' },
       );
+      pathsRef.current = [];
+      setPaths([]);
       setRows([]);
-    } catch (e) {
-      void information('入库失败', String(e));
+      scanRevisions.current.clear();
+      clearGeneration.current += 1;
+    } catch (error) {
+      void information(t('drag.intakeFailed'), String(error));
     } finally {
       setStarting(false);
     }
   }
 
   function clearAll() {
+    clearGeneration.current += 1;
+    pathsRef.current = [];
+    scanRevisions.current.clear();
+    setPaths([]);
     setRows([]);
+    setScanning(false);
   }
 
   return (
     <PageShell>
-      <PageTitle
-        title="拖拽分类"
-        desc="把混乱目录或散落压缩包拖进来：逐个判定身份后归档，无法判定的单独列出。"
-      />
-
       <Section>
-        <DropZone dragging={dragging} role="region" aria-label="拖入待入库的目录或文件">
+        <DropZone
+          dragging={scanning}
+          role="region"
+          aria-label={t('drag.regionLabel')}
+          data-tour="intake-files"
+        >
           <Motif
-            style={{ opacity: dragging ? 0.3 : 0.14 }}
-            dangerouslySetInnerHTML={{ __html: dropTile(DROP_KIND[theme], pal.accent) }}
+            style={{ opacity: scanning ? 0.3 : 0.14 }}
+            dangerouslySetInnerHTML={{ __html: dropTile(theme, pal.accent) }}
           />
-          <div>拖入待入库的目录或压缩包</div>
-          <div className="hint">
-            目录会被递归展开并逐个判定（带 ID / 无 ID 压缩包 / 已在库 / 旁路文件 / 无法判定）
-          </div>
+          <div>{scanning ? t('drag.dropScanning') : t('drag.dropIdle')}</div>
+          <div className="hint">{t('drag.dropHint')}</div>
         </DropZone>
-
-        {scanning && <Counter>判定中…</Counter>}
 
         {Object.entries(groups)
           .filter(([kind]) => kind !== 'unknown')
           .map(([kind, list]) => (
             <div key={kind}>
               <PanelLabel>
-                {KIND_LABEL[kind] ?? kind}（{list.length}）
+                {t('drag.groupCount', { label: kindLabel(kind), count: list.length })}
               </PanelLabel>
               <NoList>
-                {list.map((r) => (
-                  <div className="path" key={r.path}>
-                    {r.path} · {r.reason}
+                {list.map((row) => (
+                  <div className="path" key={row.path}>
+                    {row.path} · {row.reason}
                   </div>
                 ))}
               </NoList>
@@ -279,17 +283,17 @@ export function DragDropPage() {
           <>
             <PanelLabel
               extra={
-                <SecondaryButton onClick={() => sendToSearch(unknownRows.map((r) => r.path))}>
-                  去实验检索
+                <SecondaryButton onClick={() => sendToSearch(unknownRows.map((row) => row.path))}>
+                  {t('drag.goToSearch')}
                 </SecondaryButton>
               }
             >
-              无法判定（{unknownRows.length}）
+              {t('drag.groupCount', { label: t('drag.kind.unknown'), count: unknownRows.length })}
             </PanelLabel>
             <NoList>
-              {unknownRows.map((r) => (
-                <div className="path" key={r.path}>
-                  {r.path} · {r.reason}
+              {unknownRows.map((row) => (
+                <div className="path" key={row.path}>
+                  {row.path} · {row.reason}
                 </div>
               ))}
             </NoList>
@@ -299,23 +303,31 @@ export function DragDropPage() {
 
       <Section>
         <Row>
-          <SecondaryButton onClick={() => void pickFiles()} disabled={running}>
-            选择文件
+          <SecondaryButton onClick={() => void pickFiles()} disabled={running || scanning}>
+            {t('drag.pickFiles')}
           </SecondaryButton>
-          <AccentButton onClick={() => void start()} disabled={running || actionableCount === 0}>
-            开始入库（{actionableCount}）
+          <AccentButton
+            onClick={() => void start()}
+            disabled={running || scanning || actionableCount === 0}
+          >
+            {t('drag.start', { count: actionableCount })}
           </AccentButton>
           <SecondaryButton onClick={clearAll} disabled={running}>
-            清空
+            {t('drag.clear')}
           </SecondaryButton>
           {running && latest && (
-            <SecondaryButton onClick={() => void cancelTask(latest.id)}>取消</SecondaryButton>
+            <SecondaryButton onClick={() => void cancelTask(latest.id)}>{t('drag.cancel')}</SecondaryButton>
           )}
           {latest && task?.status === 'done' && failed.length > 0 && (
-            <SecondaryButton onClick={() => void retryFailed(latest.id)}>重试失败（{failed.length}）</SecondaryButton>
+            <SecondaryButton onClick={() => void retryFailed(latest.id)}>
+              {t('drag.retryFailed', { count: failed.length })}
+            </SecondaryButton>
           )}
           <Counter>
-            待处理 {actionableCount} · 完成 {queue.filter((x) => x.status === 'ok').length}
+            {t('drag.counter', {
+              pending: actionableCount,
+              done: queue.filter((item) => item.status === 'ok').length,
+            })}
           </Counter>
         </Row>
         <Row>
@@ -323,21 +335,25 @@ export function DragDropPage() {
             <Checkbox
               type="checkbox"
               checked={yes}
-              onChange={(e) => setYes(e.currentTarget.checked)}
+              onChange={(event) => setYes(event.currentTarget.checked)}
             />
-            已确认（按名检索需确认后才联网）
+            {t('drag.confirmSearch')}
           </CheckLabel>
           <SecondaryButton
             onClick={() => setOnUnknown(onUnknown === 'report' ? 'move' : 'report')}
             disabled={running}
           >
-            无法判定：{onUnknown === 'move' ? '移入 _待处理' : '仅报告'}
+            {t('drag.onUnknownLabel', {
+              action: onUnknown === 'move' ? t('drag.onUnknownMove') : t('drag.onUnknownReport'),
+            })}
           </SecondaryButton>
           <SecondaryButton
             onClick={() => setOnAmbiguous(onAmbiguous === 'ask' ? 'force' : 'ask')}
             disabled={running}
           >
-            歧义：{onAmbiguous === 'ask' ? '不自动归档' : '强制归档'}
+            {t('drag.onAmbiguousLabel', {
+              action: onAmbiguous === 'ask' ? t('drag.onAmbiguousAsk') : t('drag.onAmbiguousForce'),
+            })}
           </SecondaryButton>
         </Row>
         <ProgressBar>
@@ -346,18 +362,18 @@ export function DragDropPage() {
       </Section>
 
       <FlexSection>
-        <PanelLabel>入库队列</PanelLabel>
+        <PanelLabel>{t('drag.queueLabel')}</PanelLabel>
         <QueueList>
-          {queue.map((it, i) => (
-            <ListRow key={`${it.id}-${i}`}>
-              <Badge kind={badgeKind(it.status)}>{badgeLabel(it.status)}</Badge>
-              <span>{it.id}</span>
-              <span className="msg">{it.message}</span>
-              <QueueActions id={it.id} path={it.path} />
+          {queue.map((item, index) => (
+            <ListRow key={`${item.id}-${index}`}>
+              <Badge kind={badgeKind(item.status)}>{badgeLabel(item.status)}</Badge>
+              <span>{item.id}</span>
+              <span className="msg">{item.message}</span>
+              <QueueActions id={item.id} path={item.path} />
             </ListRow>
           ))}
           {queue.length === 0 && (
-            <EmptyState title="队列是空的" hint="拖入目录或文件，或点「选择文件」" />
+            <EmptyState title={t('drag.emptyTitle')} hint={t('drag.emptyHint')} />
           )}
         </QueueList>
       </FlexSection>

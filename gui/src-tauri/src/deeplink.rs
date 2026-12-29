@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -21,16 +21,24 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use engine::config::{allow_official_protocol_takeover, load_config};
 use engine::deeplink::{
-    DeeplinkInput, DeeplinkKind, DeeplinkTarget, OFFICIAL_HANDOFF_SCHEME, TOOL_SCHEME,
-    parse_official_handoff, parse_tool_scheme,
+    DeeplinkInput, DeeplinkKind, DeeplinkTarget, ExtensionClientInfo, OFFICIAL_HANDOFF_SCHEME,
+    PingPayload, TOOL_SCHEME, generate_ping_nonce, is_tool_ping_url, parse_official_handoff,
+    parse_tool_ping, parse_tool_scheme,
 };
 
 pub const DEEPLINK_NOTICE_EVENT: &str = "deeplink://notice";
+pub const EXTENSION_PING_EVENT: &str = "extension://ping-ok";
 
 const DEDUP_WINDOW: Duration = Duration::from_secs(3);
 const TOKEN_TTL: Duration = Duration::from_secs(300);
 const MAX_PENDING_TOKENS: usize = 32;
 const MAX_PENDING_NOTICES: usize = 32;
+
+const PING_NONCE_TTL: Duration = Duration::from_secs(60);
+const PING_POST_HIT_GRACE: Duration = Duration::from_secs(3);
+const PING_STATUS_RETENTION: Duration = Duration::from_secs(120);
+const MAX_ACTIVE_PINGS: usize = 16;
+const MAX_CLIENTS_PER_PING: usize = 8;
 
 static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -45,10 +53,12 @@ pub struct DeeplinkSummary {
     pub downloadable_id: Option<String>,
     pub filename: Option<String>,
     pub requires_cookie: bool,
+    pub source: Option<String>,
+    pub client: Option<Box<ExtensionClientInfo>>,
 }
 
 impl DeeplinkSummary {
-    fn from_input(token: String, input: &DeeplinkInput) -> Self {
+    fn from_input(token: String, input: &DeeplinkInput, source: Option<String>) -> Self {
         match &input.target {
             DeeplinkTarget::Https(link) => Self {
                 token,
@@ -59,6 +69,8 @@ impl DeeplinkSummary {
                 downloadable_id: Some(link.downloadable_id.clone()),
                 filename: None,
                 requires_cookie: true,
+                source: Some("deeplink".to_string()),
+                client: None,
             },
             DeeplinkTarget::Handoff(payload) => Self {
                 token,
@@ -69,8 +81,164 @@ impl DeeplinkSummary {
                 downloadable_id: payload.downloadable_id.clone(),
                 filename: payload.downloadable_filename.clone(),
                 requires_cookie: false,
+                source,
+                client: payload.client.clone().map(Box::new),
             },
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionPingResult {
+    pub nonce: String,
+    pub client: ExtensionClientInfo,
+    pub elapsed_ms: u64,
+    pub received_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PingPollStatus {
+    pub matched: bool,
+    pub clients: Vec<ExtensionClientInfo>,
+    pub elapsed_ms: Option<u64>,
+}
+
+struct PendingPingEntry {
+    issued_at: Instant,
+    first_hit_at: Option<Instant>,
+    first_hit_elapsed_ms: Option<u64>,
+    seen_clients: Vec<ExtensionClientInfo>,
+}
+
+#[derive(Default)]
+struct PendingPingsInner {
+    entries: HashMap<String, PendingPingEntry>,
+    order: VecDeque<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct PendingPings(Arc<Mutex<PendingPingsInner>>);
+
+impl PendingPings {
+    fn lock(&self) -> MutexGuard<'_, PendingPingsInner> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn issue_nonce(&self) -> String {
+        self.issue_nonce_at(Instant::now())
+    }
+
+    pub fn issue_nonce_at(&self, now: Instant) -> String {
+        let mut inner = self.lock();
+        prune_pings(&mut inner, now);
+        while inner.entries.len() >= MAX_ACTIVE_PINGS {
+            if let Some(oldest) = inner.order.pop_front() {
+                inner.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        let mut nonce = generate_ping_nonce();
+        while inner.entries.contains_key(&nonce) {
+            nonce = generate_ping_nonce();
+        }
+        inner.entries.insert(
+            nonce.clone(),
+            PendingPingEntry {
+                issued_at: now,
+                first_hit_at: None,
+                first_hit_elapsed_ms: None,
+                seen_clients: Vec::new(),
+            },
+        );
+        inner.order.push_back(nonce.clone());
+        nonce
+    }
+
+    pub fn verify_ping(&self, payload: PingPayload) -> Option<ExtensionPingResult> {
+        self.verify_ping_at(payload, Instant::now())
+    }
+
+    pub fn verify_ping_at(
+        &self,
+        payload: PingPayload,
+        now: Instant,
+    ) -> Option<ExtensionPingResult> {
+        let mut inner = self.lock();
+        prune_pings(&mut inner, now);
+        let entry = inner.entries.get_mut(&payload.nonce)?;
+        if now.saturating_duration_since(entry.issued_at) >= PING_NONCE_TTL {
+            return None;
+        }
+        if let Some(first_hit) = entry.first_hit_at
+            && now.saturating_duration_since(first_hit) >= PING_POST_HIT_GRACE
+        {
+            return None;
+        }
+        if entry.seen_clients.contains(&payload.client) {
+            return None;
+        }
+        if entry.seen_clients.len() >= MAX_CLIENTS_PER_PING {
+            return None;
+        }
+        let elapsed_ms = now.saturating_duration_since(entry.issued_at).as_millis() as u64;
+        if entry.first_hit_at.is_none() {
+            entry.first_hit_at = Some(now);
+            entry.first_hit_elapsed_ms = Some(elapsed_ms);
+        }
+        entry.seen_clients.push(payload.client.clone());
+        let received_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        Some(ExtensionPingResult {
+            nonce: payload.nonce,
+            client: payload.client,
+            elapsed_ms,
+            received_at,
+        })
+    }
+
+    pub fn poll_status(&self, nonce: &str) -> PingPollStatus {
+        self.poll_status_at(nonce, Instant::now())
+    }
+
+    pub fn poll_status_at(&self, nonce: &str, now: Instant) -> PingPollStatus {
+        let mut inner = self.lock();
+        prune_pings(&mut inner, now);
+        match inner.entries.get(nonce) {
+            Some(entry) if !entry.seen_clients.is_empty() => PingPollStatus {
+                matched: true,
+                clients: entry.seen_clients.clone(),
+                elapsed_ms: entry.first_hit_elapsed_ms,
+            },
+            _ => PingPollStatus {
+                matched: false,
+                clients: Vec::new(),
+                elapsed_ms: None,
+            },
+        }
+    }
+}
+
+fn prune_pings(inner: &mut PendingPingsInner, now: Instant) {
+    let expired: Vec<String> = inner
+        .entries
+        .iter()
+        .filter(|(_, entry)| match entry.first_hit_at {
+            // Retain hit entries so browser polling observes matched status while verify_ping enforces the 3s grace.
+            Some(t) => now.saturating_duration_since(t) >= PING_STATUS_RETENTION,
+            None => now.saturating_duration_since(entry.issued_at) >= PING_NONCE_TTL,
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+    if !expired.is_empty() {
+        for key in &expired {
+            inner.entries.remove(key);
+        }
+        inner.order.retain(|k| inner.entries.contains_key(k));
     }
 }
 
@@ -139,7 +307,14 @@ impl PendingDeeplinks {
             ExternalArgVerdict::Ignored => return IngestOutcome::Ignored,
             ExternalArgVerdict::Accepted(input) => {
                 let token = next_opaque_token();
-                let summary = DeeplinkSummary::from_input(token.clone(), &input);
+                let source = tauri::Url::parse(raw).ok().and_then(|url| {
+                    (url.scheme().eq_ignore_ascii_case(TOOL_SCHEME)
+                        && url
+                            .host_str()
+                            .is_some_and(|host| host.eq_ignore_ascii_case("handoff")))
+                    .then(|| "handoff".to_string())
+                });
+                let summary = DeeplinkSummary::from_input(token.clone(), &input, source);
                 while inner.tokens.len() >= MAX_PENDING_TOKENS {
                     if let Some(oldest) = inner.token_order.pop_front() {
                         inner.tokens.remove(&oldest);
@@ -202,6 +377,14 @@ impl PendingDeeplinks {
         let removed = inner.tokens.remove(token).is_some();
         inner.token_order.retain(|t| t != token);
         removed
+    }
+
+    pub fn ingest_validated(
+        &self,
+        link: engine::download_input::ValidatedDeeplink,
+        allow_official: bool,
+    ) -> IngestOutcome {
+        self.ingest(&link.into_raw(), allow_official)
     }
 }
 
@@ -361,11 +544,23 @@ pub fn classify_external_arg(raw: &str, allow_official: bool) -> ExternalArgVerd
         || contains_encoded_control_or_traversal(raw)
     {
         return ExternalArgVerdict::Rejected(
-            "已拒绝外部链接：包含非法控制字符、空白或路径穿越片段".to_string(),
+            engine::i18n::pick(
+                "已拒绝外部链接：包含非法控制字符、空白或路径穿越片段",
+                "外部リンクを拒否しました：不正な制御文字、空白、またはパストラバーサルが含まれています",
+                "External link rejected: contains invalid control characters, whitespace, or path traversal",
+            )
+            .to_string(),
         );
     }
     let Some((scheme, _)) = raw.split_once(':') else {
-        return ExternalArgVerdict::Rejected("已拒绝格式无效的外部协议链接".to_string());
+        return ExternalArgVerdict::Rejected(
+            engine::i18n::pick(
+                "已拒绝格式无效的外部协议链接",
+                "形式が無効な外部プロトコルリンクを拒否しました",
+                "Rejected malformed external protocol URL",
+            )
+            .to_string(),
+        );
     };
     if scheme.eq_ignore_ascii_case(TOOL_SCHEME) {
         return match parse_tool_scheme(raw) {
@@ -376,8 +571,12 @@ pub fn classify_external_arg(raw: &str, allow_official: bool) -> ExternalArgVerd
     if scheme.eq_ignore_ascii_case(OFFICIAL_HANDOFF_SCHEME) {
         if !allow_official {
             return ExternalArgVerdict::Rejected(
-                "已拒绝 booth-library-manager:// 链接：默认未开启官方协议接管，如需使用请先在「设置 → 协议关联」中主动启用"
-                    .to_string(),
+                engine::i18n::pick(
+                    "已拒绝 booth-library-manager:// 链接：默认未开启官方协议接管，如需使用请先在「设置 → 协议关联」中主动启用",
+                    "booth-library-manager:// リンクを拒否しました：公式プロトコル連携は既定でオフです。「設定 → プロトコル関連付け」で有効にしてください",
+                    "Rejected booth-library-manager:// link: official protocol takeover is disabled by default. Enable it in Settings → Protocol Associations.",
+                )
+                .to_string(),
             );
         }
         return match parse_official_handoff(raw) {
@@ -386,8 +585,12 @@ pub fn classify_external_arg(raw: &str, allow_official: bool) -> ExternalArgVerd
         };
     }
     ExternalArgVerdict::Rejected(
-        "已拒绝不支持的外部协议链接：仅允许 booth-vault-toolhub://（开启官方接管后允许 booth-library-manager://）"
-            .to_string(),
+        engine::i18n::pick(
+            "已拒绝不支持的外部协议链接：仅允许 booth-vault-toolhub://（开启官方接管后允许 booth-library-manager://）",
+            "未対応の外部プロトコルリンクを拒否しました：booth-vault-toolhub:// のみ許可されます（公式連携有効時は booth-library-manager:// も許可）",
+            "Rejected unsupported external protocol URL: only booth-vault-toolhub:// is allowed (and booth-library-manager:// when official takeover is enabled)",
+        )
+        .to_string(),
     )
 }
 
@@ -405,9 +608,20 @@ pub fn handle_incoming_urls<R: Runtime, S: AsRef<str>, I: IntoIterator<Item = S>
 ) {
     let allow_official = allow_official_protocol_takeover(&load_config());
     let pending = app.state::<PendingDeeplinks>();
+    let pending_pings = app.state::<PendingPings>();
     let mut should_focus = false;
     for raw in urls {
-        match pending.ingest(raw.as_ref(), allow_official) {
+        let raw_str = raw.as_ref();
+        if is_tool_ping_url(raw_str) {
+            if let Ok(payload) = parse_tool_ping(raw_str)
+                && let Some(result) = pending_pings.verify_ping(payload)
+            {
+                should_focus = true;
+                let _ = app.emit(EXTENSION_PING_EVENT, &result);
+            }
+            continue;
+        }
+        match pending.ingest(raw_str, allow_official) {
             IngestOutcome::Ignored | IngestOutcome::Duplicate => {}
             IngestOutcome::Queued => {
                 should_focus = true;
@@ -726,5 +940,188 @@ mod tests {
         assert_eq!(summary.downloadable_id.as_deref(), Some("12345678"));
         assert_eq!(summary.variation_id.as_deref(), Some("9988"));
         assert_eq!(summary.filename.as_deref(), Some("avatar_v1.zip"));
+    }
+
+    #[test]
+    fn pending_pings_round_trip_grace_window_dedup_and_expiry() {
+        let pings = PendingPings::default();
+        let t0 = Instant::now();
+        let nonce = pings.issue_nonce_at(t0);
+
+        let chromium = ExtensionClientInfo {
+            kind: engine::deeplink::ExtensionClientKind::Chromium,
+            version: Some("0.1.0".to_string()),
+            handler: Some("Edge".to_string()),
+        };
+        let userscript = ExtensionClientInfo {
+            kind: engine::deeplink::ExtensionClientKind::Userscript,
+            version: Some("1.5.0".to_string()),
+            handler: Some("Tampermonkey".to_string()),
+        };
+
+        let first = pings
+            .verify_ping_at(
+                PingPayload {
+                    nonce: nonce.clone(),
+                    client: chromium.clone(),
+                },
+                t0 + Duration::from_millis(250),
+            )
+            .expect("first valid ping should succeed");
+        assert_eq!(first.nonce, nonce);
+        assert_eq!(first.client, chromium);
+        assert_eq!(first.elapsed_ms, 250);
+
+        assert!(
+            pings
+                .verify_ping_at(
+                    PingPayload {
+                        nonce: nonce.clone(),
+                        client: chromium.clone(),
+                    },
+                    t0 + Duration::from_millis(500),
+                )
+                .is_none(),
+            "duplicate client for same nonce must be ignored"
+        );
+
+        let second = pings
+            .verify_ping_at(
+                PingPayload {
+                    nonce: nonce.clone(),
+                    client: userscript.clone(),
+                },
+                t0 + Duration::from_millis(800),
+            )
+            .expect("second distinct client within grace window should succeed");
+        assert_eq!(second.client, userscript);
+        assert_eq!(second.elapsed_ms, 800);
+
+        let firefox = ExtensionClientInfo {
+            kind: engine::deeplink::ExtensionClientKind::Firefox,
+            version: Some("0.1.0".to_string()),
+            handler: Some("Firefox".to_string()),
+        };
+        assert!(
+            pings
+                .verify_ping_at(
+                    PingPayload {
+                        nonce: nonce.clone(),
+                        client: firefox,
+                    },
+                    t0 + Duration::from_millis(250) + PING_POST_HIT_GRACE,
+                )
+                .is_none(),
+            "client after grace window must be rejected"
+        );
+
+        let expired_nonce = pings.issue_nonce_at(t0);
+        assert!(
+            pings
+                .verify_ping_at(
+                    PingPayload {
+                        nonce: expired_nonce,
+                        client: chromium.clone(),
+                    },
+                    t0 + PING_NONCE_TTL,
+                )
+                .is_none()
+        );
+        assert!(
+            pings
+                .verify_ping_at(
+                    PingPayload {
+                        nonce: "deadbeefdeadbeefdeadbeefdeadbeef".to_string(),
+                        client: chromium,
+                    },
+                    t0,
+                )
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn deeplink_summary_preserves_client_identity_for_handoff() {
+        let dl = "https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Favatar_v1.zip%3FX-Amz-Date%3D20261225T120000Z%26X-Amz-Expires%3D180%26X-Amz-Signature%3DSENSITIVE_SIG_VALUE";
+        let raw = format!(
+            "booth-vault-toolhub://handoff?dlurl={dl}&item_id=7437723&bvt_client=chromium&bvt_ver=0.1.0&bvt_handler=Edge"
+        );
+        let store = PendingDeeplinks::default();
+        let t0 = Instant::now();
+        let _ = store.take_pending_notices_at(t0);
+
+        let IngestOutcome::Emit(DeeplinkNotice::Pending { summary }) =
+            store.ingest_at(&raw, false, t0)
+        else {
+            panic!("expected pending notice");
+        };
+        assert_eq!(
+            summary.client.as_deref(),
+            Some(&ExtensionClientInfo {
+                kind: engine::deeplink::ExtensionClientKind::Chromium,
+                version: Some("0.1.0".to_string()),
+                handler: Some("Edge".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn poll_status_retains_matched_for_120s_while_verify_rejects_after_grace() {
+        let pings = PendingPings::default();
+        let t0 = Instant::now();
+        let nonce = pings.issue_nonce_at(t0);
+
+        let initial = pings.poll_status_at(&nonce, t0);
+        assert!(!initial.matched);
+        assert!(initial.clients.is_empty());
+        assert_eq!(initial.elapsed_ms, None);
+
+        let chromium = ExtensionClientInfo {
+            kind: engine::deeplink::ExtensionClientKind::Chromium,
+            version: Some("0.2.0".to_string()),
+            handler: Some("Edge".to_string()),
+        };
+        let hit_at = t0 + Duration::from_millis(420);
+        assert!(
+            pings
+                .verify_ping_at(
+                    PingPayload {
+                        nonce: nonce.clone(),
+                        client: chromium.clone(),
+                    },
+                    hit_at,
+                )
+                .is_some()
+        );
+
+        let status_mid = pings.poll_status_at(&nonce, hit_at + Duration::from_secs(60));
+        assert!(status_mid.matched);
+        assert_eq!(status_mid.clients, vec![chromium]);
+        assert_eq!(status_mid.elapsed_ms, Some(420));
+
+        let firefox = ExtensionClientInfo {
+            kind: engine::deeplink::ExtensionClientKind::Firefox,
+            version: Some("0.2.0".to_string()),
+            handler: Some("Firefox".to_string()),
+        };
+        assert!(
+            pings
+                .verify_ping_at(
+                    PingPayload {
+                        nonce: nonce.clone(),
+                        client: firefox,
+                    },
+                    hit_at + PING_POST_HIT_GRACE,
+                )
+                .is_none()
+        );
+
+        let status_late = pings.poll_status_at(&nonce, hit_at + Duration::from_secs(119));
+        assert!(status_late.matched);
+
+        let status_expired = pings.poll_status_at(&nonce, hit_at + PING_STATUS_RETENTION);
+        assert!(!status_expired.matched);
+        assert!(status_expired.clients.is_empty());
+        assert_eq!(status_expired.elapsed_ms, None);
     }
 }

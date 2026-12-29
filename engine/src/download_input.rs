@@ -52,6 +52,14 @@ pub struct DownloadRequest {
 
 pub const EMPTY_TARGET_MESSAGE: &str = "提供店铺 URL/子域名，或用 items 提供商品链接/ID/deeplink";
 
+pub fn empty_target_message() -> &'static str {
+    crate::i18n::pick(
+        EMPTY_TARGET_MESSAGE,
+        "ショップ URL / サブドメインを指定するか、items に商品リンク / ID / deeplink を指定してください",
+        "Provide a shop URL/subdomain, or pass item links/IDs/deeplinks in items",
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveError {
     Invalid(Vec<InputError>),
@@ -116,6 +124,84 @@ pub fn parse_download_input(text: &str) -> DownloadInput {
     }
 }
 
+pub struct ValidatedDeeplink {
+    pub(crate) raw: String,
+}
+
+impl ValidatedDeeplink {
+    pub fn into_raw(self) -> String {
+        self.raw
+    }
+}
+
+pub fn validated_paste_deeplinks(text: &str) -> Vec<ValidatedDeeplink> {
+    let mut links = Vec::new();
+    for (start, end) in url_spans(text) {
+        let raw = &text[start..end];
+        if matches!(classify_span(raw), Outcome::Deeplink(_))
+            && !links.iter().any(|link: &ValidatedDeeplink| link.raw == raw)
+        {
+            links.push(ValidatedDeeplink {
+                raw: raw.to_string(),
+            });
+        }
+    }
+    links
+}
+
+pub fn parse_booth_shop_url(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let candidate = if let Some((scheme, has_slashes)) = leading_scheme(trimmed) {
+        if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") || !has_slashes {
+            return None;
+        }
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let parsed = Url::parse(&candidate).ok();
+    let host = parsed
+        .as_ref()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .or_else(|| {
+            let rest = candidate
+                .split_once("://")
+                .map_or(candidate.as_str(), |(_, rest)| rest);
+            fallback_host(rest)
+        })?;
+    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if !is_booth_host(&host_lower) {
+        return None;
+    }
+    let sub = host_lower.strip_suffix(".booth.pm")?;
+    if sub.is_empty() || sub.contains('.') || sub == "www" {
+        return None;
+    }
+    if let Some(url) = parsed.as_ref() {
+        let path = url.path();
+        if path
+            .split('/')
+            .any(|seg| seg.eq_ignore_ascii_case("downloadables"))
+        {
+            return None;
+        }
+        let segments: Vec<&str> = path.split('/').filter(|seg| !seg.is_empty()).collect();
+        if let Some(idx) = segments
+            .iter()
+            .position(|seg| seg.eq_ignore_ascii_case("items"))
+            && segments.get(idx + 1).is_some()
+        {
+            return None;
+        }
+    }
+    let normalized = format!("https://{host_lower}");
+    let shop = shop_subdomain(&normalized);
+    (!shop.is_empty()).then_some(shop)
+}
+
 pub fn resolve_download_request(items: &[String], shop: Option<&str>) -> DownloadRequest {
     let mut item_ids = Vec::new();
     let mut deeplinks = Vec::new();
@@ -164,7 +250,7 @@ pub fn format_input_errors(errors: &[InputError]) -> String {
         .iter()
         .map(|error| error.message.as_str())
         .collect::<Vec<_>>()
-        .join("；")
+        .join(crate::i18n::pick("；", "；", "; "))
 }
 
 pub fn resolve_non_empty(
@@ -184,7 +270,7 @@ pub fn resolve_non_empty(
 pub fn resolve_or_message(items: &[String], shop: Option<&str>) -> Result<DownloadRequest, String> {
     resolve_non_empty(items, shop).map_err(|error| match error {
         ResolveError::Invalid(errors) => format_input_errors(&errors),
-        ResolveError::EmptyTarget => EMPTY_TARGET_MESSAGE.to_string(),
+        ResolveError::EmptyTarget => empty_target_message().to_string(),
     })
 }
 
@@ -273,9 +359,11 @@ fn classify_span(raw: &str) -> Outcome {
         if lower == OFFICIAL_HANDOFF_SCHEME {
             if !has_slashes {
                 return map_deeplink_err(
-                    DeeplinkError::InvalidUrl(
+                    DeeplinkError::InvalidUrl(crate::i18n::pick(
                         "handoff 链接必须使用 booth-library-manager://item-import 形式",
-                    ),
+                        "handoff リンクは booth-library-manager://item-import 形式である必要があります",
+                        "Handoff link must use booth-library-manager://item-import format",
+                    )),
                     InputErrorKind::InvalidHandoff,
                 );
             }
@@ -287,9 +375,11 @@ fn classify_span(raw: &str) -> Outcome {
         if lower == TOOL_SCHEME {
             if !has_slashes {
                 return map_deeplink_err(
-                    DeeplinkError::InvalidUrl(
+                    DeeplinkError::InvalidUrl(crate::i18n::pick(
                         "booth-vault-toolhub 链接必须使用 booth-vault-toolhub://deeplink?url=... 形式",
-                    ),
+                        "booth-vault-toolhub リンクは booth-vault-toolhub://deeplink?url=... 形式である必要があります",
+                        "booth-vault-toolhub link must use booth-vault-toolhub://deeplink?url=... format",
+                    )),
                     InputErrorKind::InvalidDeeplink,
                 );
             }
@@ -404,7 +494,12 @@ fn analyze_path_with_raw(path: &str, raw_with_scheme: Option<&str>) -> Outcome {
                 return Outcome::Error(
                     InputErrorKind::InvalidDeeplink,
                     Some(
-                        "无效的 BOOTH deeplink 链接：deeplink 仅允许完整 https:// 链接".to_string(),
+                        crate::i18n::pick(
+                            "无效的 BOOTH deeplink 链接：deeplink 仅允许完整 https:// 链接",
+                            "無効な BOOTH deeplink リンク：完全な https:// URL のみ許可されます",
+                            "Invalid BOOTH deeplink: only full https:// URLs are allowed",
+                        )
+                        .to_string(),
                     ),
                 );
             };
@@ -486,23 +581,49 @@ fn push_bare_run(run: &str, ids: &mut Vec<String>) {
 
 fn error_for(kind: InputErrorKind, custom: Option<String>, raw: &str) -> InputError {
     let token = sanitize_token(raw);
+    let sep = crate::i18n::pick("：", "：", ": ");
     let message = match (kind, custom) {
-        (_, Some(reason)) => format!("{reason}：{token}"),
-        (InputErrorKind::InvalidDeeplink, None) => {
-            format!("无效的 BOOTH deeplink 下载链接：{token}")
-        }
-        (InputErrorKind::InvalidHandoff, None) => {
-            format!("无效的 BOOTH Library Manager 协议链接：{token}")
-        }
-        (InputErrorKind::PaidUnsupported, None) => {
-            format!("暂不支持通过 deeplink 下载付费或已购商品：{token}")
-        }
-        (InputErrorKind::InvalidItemUrl, None) => {
-            format!("BOOTH 商品链接缺少有效商品 ID，请使用 /items/<id> 形式：{token}")
-        }
-        (InputErrorKind::UnsupportedUrl, None) => {
-            format!("暂不支持该 BOOTH 下载链接，请改用商品页链接或裸 ID：{token}")
-        }
+        (_, Some(reason)) => format!("{reason}{sep}{token}"),
+        (InputErrorKind::InvalidDeeplink, None) => format!(
+            "{}{sep}{token}",
+            crate::i18n::pick(
+                "无效的 BOOTH deeplink 下载链接",
+                "無効な BOOTH deeplink ダウンロードリンク",
+                "Invalid BOOTH deeplink download URL",
+            )
+        ),
+        (InputErrorKind::InvalidHandoff, None) => format!(
+            "{}{sep}{token}",
+            crate::i18n::pick(
+                "无效的 BOOTH Library Manager 协议链接",
+                "無効な BOOTH Library Manager プロトコルリンク",
+                "Invalid BOOTH Library Manager protocol URL",
+            )
+        ),
+        (InputErrorKind::PaidUnsupported, None) => format!(
+            "{}{sep}{token}",
+            crate::i18n::pick(
+                "暂不支持通过 deeplink 下载付费或已购商品",
+                "deeplink 経由の有料・購入済み商品のダウンロードは未対応です",
+                "Paid or purchased items cannot be downloaded via deeplink",
+            )
+        ),
+        (InputErrorKind::InvalidItemUrl, None) => format!(
+            "{}{sep}{token}",
+            crate::i18n::pick(
+                "BOOTH 商品链接缺少有效商品 ID，请使用 /items/<id> 形式",
+                "BOOTH 商品リンクに有効な商品 ID がありません。/items/<id> 形式を使用してください",
+                "BOOTH item URL is missing a valid item ID; use /items/<id>",
+            )
+        ),
+        (InputErrorKind::UnsupportedUrl, None) => format!(
+            "{}{sep}{token}",
+            crate::i18n::pick(
+                "暂不支持该 BOOTH 下载链接，请改用商品页链接或裸 ID",
+                "この BOOTH ダウンロードリンクは未対応です。商品ページ URL または商品 ID を使用してください",
+                "Unsupported BOOTH download URL; use an item page URL or bare ID",
+            )
+        ),
     };
     InputError {
         token,
@@ -1502,6 +1623,54 @@ mod tests {
             assert!(got_bad.targets.is_empty());
             assert!(got_bad.deeplinks.is_empty());
             assert!(got_bad.errors.is_empty());
+        }
+    }
+
+    #[test]
+    fn parse_booth_shop_url_accepts_only_explicit_shop_hosts() {
+        let accepted = [
+            ("https://myshop.booth.pm", "myshop"),
+            ("https://myshop.booth.pm/", "myshop"),
+            ("https://myshop.booth.pm/items", "myshop"),
+            ("https://myshop.booth.pm/items?page=2", "myshop"),
+            ("https://myshop.booth.pm/ja/items", "myshop"),
+            ("http://my_shop.booth.pm", "my_shop"),
+            ("myshop.booth.pm", "myshop"),
+            ("myshop.booth.pm/items", "myshop"),
+            ("  https://MYSHOP.BOOTH.PM/items  ", "myshop"),
+        ];
+        for (input, expected) in accepted {
+            assert_eq!(
+                parse_booth_shop_url(input).as_deref(),
+                Some(expected),
+                "应识别店铺链接：{input}"
+            );
+        }
+
+        let rejected = [
+            "",
+            "   ",
+            "hello world",
+            "今天天气不错",
+            "foo",
+            "muffin",
+            "https://example.com",
+            "https://example.com/items",
+            "https://booth.pm",
+            "https://booth.pm/",
+            "https://www.booth.pm",
+            "booth.pm",
+            "www.booth.pm",
+            "https://a.b.booth.pm",
+            "https://myshop.booth.pm/items/7437723",
+            "https://myshop.booth.pm/downloadables/12345",
+            "https://-.booth.pm",
+            "https://booth.pm.evil.com",
+            "file:///myshop.booth.pm",
+            "myshop.booth.pm extra",
+        ];
+        for input in rejected {
+            assert_eq!(parse_booth_shop_url(input), None, "不应误识别：{input}");
         }
     }
 }

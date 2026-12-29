@@ -3,6 +3,7 @@
  */
 
 import { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import {
   AccentButton, SecondaryButton, ObsPanel, ProgressBar, Badge, PageShell, PanelLabel,
@@ -40,6 +41,7 @@ const ScanList = styled(ObsPanel)`
 type Filter = 'all' | 'missing' | 'updateable' | 'mismatch';
 
 export function AuditPage() {
+  const { t } = useTranslation('tasks');
   const boothRoot = useAppConfigStore((s) => s.boothRoot);
   const defaultBoothRoot = useAppConfigStore((s) => s.defaultBoothRoot);
   const effectiveRoot = boothRoot || defaultBoothRoot;
@@ -107,15 +109,21 @@ export function AuditPage() {
   const scanView = filter === 'missing' ? missingItems : scanItems;
 
   return (
-    <PageShell>
+    <PageShell data-tour="audit-shell">
       <PageTitle
-        title="目录巡检"
-        desc="封面、图标、目录名，一次扫完再决定修不修。"
+        title={t('audit.title')}
+        desc={t('audit.desc')}
         actions={
           <Row>
             {(['all', 'missing', 'updateable', 'mismatch'] as Filter[]).map((k) => (
               <FilterBtn key={k} type="button" $on={filter === k} onClick={() => setFilter(k)}>
-                {k === 'all' ? '全部' : k === 'missing' ? `缺失 ${missing}` : k === 'updateable' ? `可更新 ${verItems.length}` : `错位 ${misTask?.failed ?? misItems.length}`}
+                {k === 'all'
+                  ? t('audit.filterAll')
+                  : k === 'missing'
+                    ? t('audit.filterMissing', { count: missing })
+                    : k === 'updateable'
+                      ? t('audit.filterUpdateable', { count: verItems.length })
+                      : t('audit.filterMismatch', { count: misTask?.failed ?? misItems.length })}
               </FilterBtn>
             ))}
           </Row>
@@ -127,56 +135,65 @@ export function AuditPage() {
           <PanelLabel
             extra={
               <Row>
-                <Badge kind="ok">完整 {full}</Badge>
-                <Badge kind="warn">缺失 {missing}</Badge>
+                <Badge kind="ok">{t('audit.scan.fullBadge', { count: full })}</Badge>
+                <Badge kind="warn">{t('audit.scan.missingBadge', { count: missing })}</Badge>
               </Row>
             }
           >
-            三件套完整性
+            {t('audit.scan.title')}
           </PanelLabel>
           <Row>
             <AccentButton
               onClick={() => void launch('audit', 'audit', { base: boothRoot || null, dryRun: true, noFix: true })}
               disabled={scanning || !effectiveRoot}
             >
-              {scanning ? '巡检中…' : '开始巡检'}
+              {scanning ? t('audit.scan.running') : t('audit.scan.start')}
             </AccentButton>
             {scanning && scan && (
-              <SecondaryButton onClick={() => void cancelTask(scan.id)}>取消</SecondaryButton>
+              <SecondaryButton onClick={() => void cancelTask(scan.id)}>{t('audit.cancel')}</SecondaryButton>
             )}
             {!linux && (
               <>
                 <SecondaryButton
-                  onClick={() => void launch('audit_fix', 'audit', { base: boothRoot || null, dryRun: false, noFix: false }, '修复三件套')}
+                  onClick={() =>
+                    void launch(
+                      'audit_fix',
+                      'audit',
+                      { base: boothRoot || null, dryRun: false, noFix: false },
+                      t('audit.scan.fixLabel'),
+                    )
+                  }
                   disabled={fixing || missing === 0}
                 >
-                  修复缺失三件套
+                  {t('audit.scan.fixAll')}
                 </SecondaryButton>
                 {fixing && fix && (
-                  <SecondaryButton onClick={() => void cancelTask(fix.id)}>取消</SecondaryButton>
+                  <SecondaryButton onClick={() => void cancelTask(fix.id)}>{t('audit.cancel')}</SecondaryButton>
                 )}
               </>
             )}
-            {linux && <Muted>当前系统无文件夹图标三件套，修复已隐藏。</Muted>}
+            {linux && <Muted>{t('audit.scan.linuxHint')}</Muted>}
             <Muted>
               {scanTask?.status === 'done'
-                ? `共 ${scanItems.length} 件，${missing} 件缺失三件套`
+                ? t('audit.scan.summary', { total: scanItems.length, missing })
                 : scanning
-                  ? '巡检中…'
+                  ? t('audit.scan.running')
                   : ''}
             </Muted>
           </Row>
           <ScanList>
             {scanView.map((it, i) => (
               <ListRow key={`${it.id}-${i}`}>
-                <Badge kind={badgeKind(it.status)}>{it.status === 'ok' ? '完整' : '缺失'}</Badge>
+                <Badge kind={badgeKind(it.status)}>
+                  {it.status === 'ok' ? t('audit.scan.rowOk') : t('audit.scan.rowMissing')}
+                </Badge>
                 <span>{it.id}</span>
                 <span className="msg">{it.message}</span>
                 <QueueActions id={it.id} path={it.path} />
               </ListRow>
             ))}
             {scanView.length === 0 && (
-              <EmptyState title="还没有巡检结果" hint="点「开始巡检」扫描归档根目录" />
+              <EmptyState title={t('audit.scan.emptyTitle')} hint={t('audit.scan.emptyHint')} />
             )}
           </ScanList>
         </Section>
@@ -184,19 +201,19 @@ export function AuditPage() {
 
       {showMis && (
         <Section>
-          <PanelLabel>错位纠正</PanelLabel>
-          <Muted>联网比对官方分类。可勾选后只纠正选中项；不选则全量。</Muted>
+          <PanelLabel>{t('audit.mismatch.title')}</PanelLabel>
+          <Muted>{t('audit.mismatch.desc')}</Muted>
           <Row>
             <AccentButton
               onClick={() => void launch('mismatch_audit', 'mismatch_audit', { base: boothRoot || null })}
               disabled={scanning || mismatching || !effectiveRoot}
             >
-              {mismatching ? '检测中…' : '检测错位'}
+              {mismatching ? t('audit.mismatch.detecting') : t('audit.mismatch.detect')}
             </AccentButton>
             {mismatching && mismatch && (
-              <SecondaryButton onClick={() => void cancelTask(mismatch.id)}>取消</SecondaryButton>
+              <SecondaryButton onClick={() => void cancelTask(mismatch.id)}>{t('audit.cancel')}</SecondaryButton>
             )}
-            <AccentButton
+            <SecondaryButton
               onClick={() =>
                 void launch('fix_mismatch', 'fix_mismatch', {
                   base: boothRoot || null,
@@ -205,18 +222,22 @@ export function AuditPage() {
               }
               disabled={fixingMismatch || !effectiveRoot}
             >
-              {fixingMismatch ? '纠正中…' : picked.length ? `纠正选中（${picked.length}）` : '一键纠正错位'}
-            </AccentButton>
+              {fixingMismatch
+                ? t('audit.mismatch.fixing')
+                : picked.length
+                  ? t('audit.mismatch.fixSelected', { count: picked.length })
+                  : t('audit.mismatch.fixAll')}
+            </SecondaryButton>
             {fixingMismatch && fixingMis && (
-              <SecondaryButton onClick={() => void cancelTask(fixingMis.id)}>取消</SecondaryButton>
+              <SecondaryButton onClick={() => void cancelTask(fixingMis.id)}>{t('audit.cancel')}</SecondaryButton>
             )}
             <Muted>
               {fixMisTask?.status === 'done'
-                ? `纠正完成：${fixMisTask.done} 件`
+                ? t('audit.mismatch.fixDone', { count: fixMisTask.done })
                 : misTask?.status === 'done'
                   ? misTask.failed > 0
-                    ? `检测到 ${misTask.failed} 件错位`
-                    : '无错位'
+                    ? t('audit.mismatch.found', { count: misTask.failed })
+                    : t('audit.mismatch.none')
                   : ''}
             </Muted>
           </Row>
@@ -229,10 +250,12 @@ export function AuditPage() {
                     <Checkbox
                       checked={picked.includes(id)}
                       onChange={() => togglePick(id)}
-                      aria-label={`选中 ${id}`}
+                      aria-label={t('audit.mismatch.selectAria', { id })}
                     />
                   )}
-                  <Badge kind={badgeKind(it.status || 'warn')}>{it.status === 'ok' ? '已纠正' : badgeLabel(it.status || 'warn')}</Badge>
+                  <Badge kind={badgeKind(it.status || 'warn')}>
+                    {it.status === 'ok' ? t('audit.mismatch.rowFixed') : badgeLabel(it.status || 'warn')}
+                  </Badge>
                   <span>{it.id}</span>
                   <span className="msg">{it.message}</span>
                   <QueueActions id={it.id} path={it.path} />
@@ -240,7 +263,7 @@ export function AuditPage() {
               );
             })}
             {misItems.length === 0 && (
-              <EmptyState title="还没有检测错位" hint="点「检测错位」比对官方分类" />
+              <EmptyState title={t('audit.mismatch.emptyTitle')} hint={t('audit.mismatch.emptyHint')} />
             )}
           </ScanList>
         </Section>
@@ -248,24 +271,24 @@ export function AuditPage() {
 
       {showVer && (
         <Section>
-          <PanelLabel>版本巡检</PanelLabel>
-          <Muted>比对远程免费文件名与本地文件名版本。付费无免费文件不进入结果，不自动下。</Muted>
+          <PanelLabel>{t('audit.version.title')}</PanelLabel>
+          <Muted>{t('audit.version.desc')}</Muted>
           <Row>
             <AccentButton
               onClick={() => void launch('version_audit', 'version_audit', { base: boothRoot || null })}
               disabled={versioning || !effectiveRoot}
             >
-              {versioning ? '版本巡检中…' : '开始版本巡检'}
+              {versioning ? t('audit.version.running') : t('audit.version.start')}
             </AccentButton>
             {versioning && version && (
-              <SecondaryButton onClick={() => void cancelTask(version.id)}>取消</SecondaryButton>
+              <SecondaryButton onClick={() => void cancelTask(version.id)}>{t('audit.cancel')}</SecondaryButton>
             )}
-            <AccentButton
+            <SecondaryButton
               onClick={() => {
                 const folders = verItems.map((i) => i.path).filter((p): p is string => Boolean(p));
                 if (folders.length === 0) return;
                 if (!cookie.trim()) {
-                  void information('需要 Cookie', '免费文件补全需要登录 Cookie，请到设置页填写。');
+                  void information(t('audit.cookieRequiredTitle'), t('audit.cookieRequiredBody'));
                   return;
                 }
                 void launch('backfill_free', 'backfill_free', {
@@ -275,18 +298,20 @@ export function AuditPage() {
               }}
               disabled={backfilling || verItems.length === 0}
             >
-              {backfilling ? '补全中…' : `补免费文件（${verItems.length}）`}
-            </AccentButton>
+              {backfilling
+                ? t('audit.version.backfilling')
+                : t('audit.version.backfillAll', { count: verItems.length })}
+            </SecondaryButton>
             {backfilling && backfill && (
-              <SecondaryButton onClick={() => void cancelTask(backfill.id)}>取消</SecondaryButton>
+              <SecondaryButton onClick={() => void cancelTask(backfill.id)}>{t('audit.cancel')}</SecondaryButton>
             )}
             <Muted>
               {verTask?.status === 'done'
                 ? (verTask.updateable || verItems.length) > 0
-                  ? `发现 ${verTask.updateable || verItems.length} 件可更新`
-                  : '未检测到更高版本'
+                  ? t('audit.version.found', { count: verTask.updateable || verItems.length })
+                  : t('audit.version.none')
                 : versioning
-                  ? '版本巡检中…'
+                  ? t('audit.version.running')
                   : ''}
             </Muted>
           </Row>
@@ -296,7 +321,7 @@ export function AuditPage() {
           <ScanList>
             {verItems.map((it, i) => (
               <ListRow key={`${it.id}-${i}`}>
-                <Badge kind="warn">可更新</Badge>
+                <Badge kind="warn">{t('audit.version.badgeUpdateable')}</Badge>
                 <span>{it.id}</span>
                 <span className="msg">{it.message}</span>
                 <QueueActions id={it.id} path={it.path} />
@@ -304,7 +329,7 @@ export function AuditPage() {
                   <SecondaryButton
                     onClick={() => {
                       if (!cookie.trim()) {
-                        void information('需要 Cookie', '免费文件补全需要登录 Cookie，请到设置页填写。');
+                        void information(t('audit.cookieRequiredTitle'), t('audit.cookieRequiredBody'));
                         return;
                       }
                       void launch('backfill_free', 'backfill_free', {
@@ -314,13 +339,13 @@ export function AuditPage() {
                     }}
                     disabled={backfilling}
                   >
-                    补免费文件
+                    {t('audit.version.backfillOne')}
                   </SecondaryButton>
                 )}
               </ListRow>
             ))}
             {verItems.length === 0 && (
-              <EmptyState title="还没有版本巡检结果" hint="点「开始版本巡检」比对本地与远程免费文件名版本" />
+              <EmptyState title={t('audit.version.emptyTitle')} hint={t('audit.version.emptyHint')} />
             )}
           </ScanList>
         </Section>

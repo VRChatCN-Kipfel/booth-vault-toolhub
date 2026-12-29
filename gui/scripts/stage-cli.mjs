@@ -1,6 +1,7 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { packExtension } from "../../extension/scripts/pack.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const root = resolve(scriptDir, "..", "..");
@@ -71,6 +72,19 @@ const dictDest = join(scriptDir, "..", "src-tauri", "binaries", "dict", "ipadic"
 rmSync(dictDest, { recursive: true, force: true });
 cpSync(dictSrc, dictDest, { recursive: true });
 console.log("[stage-cli] ipadic dictionary -> " + dictSrc);
+
+const extDest = join(scriptDir, "..", "src-tauri", "binaries", "extension");
+rmSync(extDest, { recursive: true, force: true });
+mkdirSync(extDest, { recursive: true });
+const extResult = packExtension({
+  outDir: extDest,
+  skipCrx: !process.env.EXTENSION_CRX_KEY_PATH,
+});
+rmSync(join(extDest, "firefox-unpacked"), { recursive: true, force: true });
+rmSync(join(extDest, "booth-vault-toolhub-extension-chromium-unpacked.zip"), { force: true });
+console.log(
+  `[stage-cli] extension -> ${extDest} (v${extResult.version}${extResult.chromiumCrxPath ? ", with CRX" : ", no CRX"})`
+);
 
 if (!isWin) {
   const macCliDir = join(scriptDir, "..", "src-tauri", "binaries");

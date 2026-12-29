@@ -7,6 +7,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { createPortal } from 'react-dom';
 import { AccentButton, SecondaryButton } from './ui';
@@ -109,6 +110,7 @@ const Buttons = styled.div`
 
 /** 弹窗宿主（App 挂载一次）。 */
 export function DialogHost() {
+  const { t } = useTranslation('common');
   const [state, setState] = useState<ThemeDialogState | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
@@ -170,18 +172,18 @@ export function DialogHost() {
   const isAsk = state.kind === 'ask';
 
   return createPortal(
-    <Overlay onMouseDown={(e) => { if (e.target === e.currentTarget) dismiss(null); }}>
+    <Overlay data-bvt-modal="true" onMouseDown={(e) => { if (e.target === e.currentTarget) dismiss(null); }}>
       <Dialog ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="bvt-dialog-title">
         <Title id="bvt-dialog-title">{state.title}</Title>
         <Body>{state.body}</Body>
         <Buttons>
           {isAsk ? (
             <>
-              <SecondaryButton onClick={() => dismiss('取消')}>取消</SecondaryButton>
-              <AccentButton onClick={() => dismiss('确定')}>确定</AccentButton>
+              <SecondaryButton onClick={() => dismiss('取消')}>{t('actions.cancel')}</SecondaryButton>
+              <AccentButton onClick={() => dismiss('确定')}>{t('actions.ok')}</AccentButton>
             </>
           ) : (
-            <AccentButton onClick={() => dismiss('OK')}>确定</AccentButton>
+            <AccentButton onClick={() => dismiss('OK')}>{t('actions.ok')}</AccentButton>
           )}
         </Buttons>
       </Dialog>

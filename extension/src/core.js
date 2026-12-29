@@ -12,8 +12,12 @@
   const SCHEME = 'booth-vault-toolhub';
   const SCHEME_PREFIX = 'booth-vault-toolhub://deeplink?url=';
   const HANDOFF_PREFIX = 'booth-vault-toolhub://handoff?';
+  const PING_PREFIX = 'booth-vault-toolhub://ping?';
+  const PING_PARAM = 'bvt_ping';
+  const PING_BANNER_ATTR = 'data-bvt-ping-banner';
   const MAX_SCHEME_URL_LENGTH = 2048;
   const MAX_HANDOFF_URL_LENGTH = 4096;
+  const MAX_PING_URL_LENGTH = 512;
   const REQUIRED_CLIENT = 'booth-library-manager';
   const DROPDOWN_SELECTOR = '[data-dropdown-items]';
   const ACTION_BAR_ATTR = 'data-bvt-action-bar';
@@ -22,6 +26,11 @@
   const LAUNCH_DEBOUNCE_MS = 1500;
   const COPY_FEEDBACK_MS = 1800;
   const COPY_ERROR_FEEDBACK_MS = 2500;
+  const PING_CLEAN_URL_DELAY_MS = 1500;
+  const CLIENT_VERSION_RE = /^\d+(\.\d+){0,3}$/;
+  const CLIENT_HANDLER_RE = /^[A-Za-z0-9 ._-]{1,32}$/;
+  const PING_NONCE_RE = /^[0-9a-f]{16,64}$/;
+  const VALID_CLIENT_KINDS = ['chromium', 'firefox', 'userscript'];
 
   const MESSAGES = {
     zh: {
@@ -39,6 +48,13 @@
       copyAriaLabel: '复制 deeplink 链接',
       copied: '已复制',
       copyError: '复制失败，请检查剪贴板权限',
+      pingTitle: 'BOOTH Vault Toolhub 连通测试',
+      pingTriggerBtn: '重新唤起桌面端',
+      pingNote: '已向桌面端发送连通测试；若浏览器未自动弹窗，请点击上方按钮。确认后可关闭此页。',
+      pingCloseAria: '关闭连通测试提示',
+      clientChromium: 'Chromium 扩展',
+      clientFirefox: 'Firefox 扩展',
+      clientUserscript: '油猴脚本',
     },
     ja: {
       splitMain: 'BOOTH Vault Toolhub',
@@ -55,6 +71,13 @@
       copyAriaLabel: 'deeplink リンクをコピー',
       copied: 'コピー済み',
       copyError: 'コピー失敗：クリップボード権限を確認してください',
+      pingTitle: 'BOOTH Vault Toolhub 接続テスト',
+      pingTriggerBtn: 'デスクトップを再起動',
+      pingNote: 'デスクトップアプリへ接続テストを送信しました。自動で確認ダイアログが出ない場合は上のボタンを押してください。確認後はこのタブを閉じて構いません。',
+      pingCloseAria: '接続テスト通知を閉じる',
+      clientChromium: 'Chromium 拡張機能',
+      clientFirefox: 'Firefox 拡張機能',
+      clientUserscript: 'ユーザースクリプト',
     },
     en: {
       splitMain: 'BOOTH Vault Toolhub',
@@ -71,6 +94,13 @@
       copyAriaLabel: 'Copy deeplink URL',
       copied: 'Copied',
       copyError: 'Copy failed — check clipboard permission',
+      pingTitle: 'BOOTH Vault Toolhub Connectivity Test',
+      pingTriggerBtn: 'Launch Desktop App',
+      pingNote: 'Connectivity test sent to the desktop app. If your browser did not prompt automatically, click the button above. You may close this tab once confirmed.',
+      pingCloseAria: 'Dismiss connectivity test banner',
+      clientChromium: 'Chromium Extension',
+      clientFirefox: 'Firefox Extension',
+      clientUserscript: 'Userscript',
     },
   };
 
@@ -469,6 +499,418 @@
     return results;
   }
 
+  function sanitizeClientVersion(raw) {
+    if (typeof raw !== 'string') {
+      return null;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 32 || !CLIENT_VERSION_RE.test(trimmed)) {
+      return null;
+    }
+    const parts = trimmed.split('.');
+    for (let i = 0; i < parts.length; i += 1) {
+      const value = Number(parts[i]);
+      if (!Number.isInteger(value) || value < 0 || value > 65535) {
+        return null;
+      }
+    }
+    return trimmed;
+  }
+
+  function sanitizeClientHandler(raw) {
+    if (typeof raw !== 'string') {
+      return null;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || !CLIENT_HANDLER_RE.test(trimmed)) {
+      return null;
+    }
+    return trimmed;
+  }
+
+  function normalizeClientIdentity(info) {
+    if (!info || typeof info !== 'object') {
+      return null;
+    }
+    const rawKind = typeof info.kind === 'string' ? info.kind.trim().toLowerCase() : '';
+    if (VALID_CLIENT_KINDS.indexOf(rawKind) === -1) {
+      return null;
+    }
+    return {
+      kind: rawKind,
+      version: sanitizeClientVersion(info.version),
+      handler: sanitizeClientHandler(info.handler),
+    };
+  }
+
+  function detectBrowserHandler(userAgent, userAgentData) {
+    if (userAgentData && Array.isArray(userAgentData.brands)) {
+      var brandRules = [
+        { re: /microsoft\s+edge/i, name: 'Edge' },
+        { re: /^opera$/i, name: 'Opera' },
+        { re: /^vivaldi$/i, name: 'Vivaldi' },
+        { re: /google\s+chrome/i, name: 'Chrome' },
+      ];
+      for (let r = 0; r < brandRules.length; r += 1) {
+        for (let i = 0; i < userAgentData.brands.length; i += 1) {
+          const entry = userAgentData.brands[i];
+          const brand = entry && typeof entry.brand === 'string' ? entry.brand : '';
+          if (brandRules[r].re.test(brand)) {
+            const rawVer = entry && typeof entry.version === 'string' ? entry.version.trim() : '';
+            const major = /^\d+/.exec(rawVer);
+            return major ? brandRules[r].name + ' ' + major[0] : brandRules[r].name;
+          }
+        }
+      }
+    }
+    if (typeof userAgent !== 'string' || !userAgent) {
+      return null;
+    }
+    var uaRules = [
+      { re: /\bEdg(?:A|iOS)?\/(\d+)/, name: 'Edge' },
+      { re: /\bOPR\/(\d+)/, name: 'Opera' },
+      { re: /\bVivaldi\/(\d+)/, name: 'Vivaldi' },
+      { re: /\bFirefox\/(\d+)/, name: 'Firefox' },
+      { re: /\bChrome\/(\d+)/, name: 'Chrome' },
+    ];
+    for (let i = 0; i < uaRules.length; i += 1) {
+      const m = uaRules[i].re.exec(userAgent);
+      if (m) {
+        return uaRules[i].name + ' ' + m[1];
+      }
+    }
+    return null;
+  }
+
+  function formatClientIdentity(clientInfo, messages) {
+    const normalized = normalizeClientIdentity(clientInfo);
+    if (!normalized) {
+      return '';
+    }
+    const msg = messages || MESSAGES.zh;
+    const kindLabel =
+      normalized.kind === 'firefox'
+        ? msg.clientFirefox
+        : normalized.kind === 'userscript'
+        ? msg.clientUserscript
+        : msg.clientChromium;
+    const primary = normalized.handler || kindLabel;
+    return normalized.version ? primary + ' · 助手 v' + normalized.version : primary;
+  }
+
+  function extractPingNonce(locationLike) {
+    if (!locationLike || typeof locationLike !== 'object') {
+      return null;
+    }
+    const hash = typeof locationLike.hash === 'string' ? locationLike.hash : '';
+    if (hash) {
+      const rawHash = hash.charAt(0) === '#' ? hash.slice(1) : hash;
+      try {
+        const hashParams = new URLSearchParams(rawHash);
+        const hashNonce = hashParams.get(PING_PARAM);
+        if (typeof hashNonce === 'string' && PING_NONCE_RE.test(hashNonce)) {
+          return hashNonce;
+        }
+      } catch (_) {
+        // Ignore malformed hash fragments.
+      }
+    }
+    const search = typeof locationLike.search === 'string' ? locationLike.search : '';
+    if (search) {
+      try {
+        const searchParams = new URLSearchParams(search);
+        const searchNonce = searchParams.get(PING_PARAM);
+        if (typeof searchNonce === 'string' && PING_NONCE_RE.test(searchNonce)) {
+          return searchNonce;
+        }
+      } catch (_) {
+        // Ignore malformed query strings.
+      }
+    }
+    return null;
+  }
+
+  function buildPingUrl(nonce, clientInfo) {
+    if (typeof nonce !== 'string' || !PING_NONCE_RE.test(nonce)) {
+      return { ok: false, reason: 'invalid_nonce' };
+    }
+    const client = normalizeClientIdentity(clientInfo);
+    if (!client) {
+      return { ok: false, reason: 'invalid_client' };
+    }
+    const params = new URLSearchParams();
+    params.set('nonce', nonce);
+    params.set('client', client.kind);
+    if (client.version) {
+      params.set('ext_ver', client.version);
+    }
+    if (client.handler) {
+      params.set('handler', client.handler);
+    }
+    const pingUrl = PING_PREFIX + params.toString();
+    if (pingUrl.length > MAX_PING_URL_LENGTH || CONTROL_OR_WHITESPACE_RE.test(pingUrl)) {
+      return { ok: false, reason: 'exceeds_max_length' };
+    }
+    return {
+      ok: true,
+      pingUrl: pingUrl,
+      nonce: nonce,
+      client: client,
+    };
+  }
+
+  function appendClientIdentityToHandoff(handoffUrl, clientInfo) {
+    if (typeof handoffUrl !== 'string' || !handoffUrl.startsWith(HANDOFF_PREFIX)) {
+      return handoffUrl;
+    }
+    const client = normalizeClientIdentity(clientInfo);
+    if (!client) {
+      return handoffUrl;
+    }
+    const query = handoffUrl.slice(HANDOFF_PREFIX.length);
+    const params = new URLSearchParams(query);
+    params.set('bvt_client', client.kind);
+    if (client.version) {
+      params.set('bvt_ver', client.version);
+    } else {
+      params.delete('bvt_ver');
+    }
+    if (client.handler) {
+      params.set('bvt_handler', client.handler);
+    } else {
+      params.delete('bvt_handler');
+    }
+    const nextUrl = HANDOFF_PREFIX + params.toString();
+    if (nextUrl.length > MAX_HANDOFF_URL_LENGTH || CONTROL_OR_WHITESPACE_RE.test(nextUrl)) {
+      return handoffUrl;
+    }
+    return nextUrl;
+  }
+
+  function findPingBanner(doc) {
+    if (doc && typeof doc.querySelector === 'function') {
+      const found = doc.querySelector('[' + PING_BANNER_ATTR + '="1"]');
+      if (found) {
+        return found;
+      }
+    }
+    const mount = (doc && (doc.body || doc.documentElement)) || null;
+    const children = (mount && mount.children) || [];
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i];
+      if (
+        child &&
+        typeof child.getAttribute === 'function' &&
+        child.getAttribute(PING_BANNER_ATTR) === '1'
+      ) {
+        return child;
+      }
+    }
+    return null;
+  }
+
+  function stripPingFromHistory(historyObj, locationObj) {
+    if (!historyObj || typeof historyObj.replaceState !== 'function' || !locationObj) {
+      return;
+    }
+    const pathname = typeof locationObj.pathname === 'string' ? locationObj.pathname : '/';
+    let nextSearch = typeof locationObj.search === 'string' ? locationObj.search : '';
+    let nextHash = typeof locationObj.hash === 'string' ? locationObj.hash : '';
+    let changed = false;
+
+    if (nextHash) {
+      const rawHash = nextHash.charAt(0) === '#' ? nextHash.slice(1) : nextHash;
+      try {
+        const hashParams = new URLSearchParams(rawHash);
+        if (hashParams.has(PING_PARAM)) {
+          hashParams.delete(PING_PARAM);
+          const rest = hashParams.toString();
+          nextHash = rest ? '#' + rest : '';
+          changed = true;
+        }
+      } catch (_) {
+        // Leave malformed hash untouched.
+      }
+    }
+
+    if (nextSearch) {
+      try {
+        const searchParams = new URLSearchParams(nextSearch);
+        if (searchParams.has(PING_PARAM)) {
+          searchParams.delete(PING_PARAM);
+          const rest = searchParams.toString();
+          nextSearch = rest ? '?' + rest : '';
+          changed = true;
+        }
+      } catch (_) {
+        // Leave malformed search untouched.
+      }
+    }
+
+    if (!changed) {
+      return;
+    }
+    try {
+      historyObj.replaceState(null, '', pathname + nextSearch + nextHash);
+    } catch (_) {
+      // Best-effort URL cleanup.
+    }
+  }
+
+  function handlePingPage(doc, options) {
+    const opts = options || {};
+    const loc =
+      opts.location ||
+      (doc && doc.location) ||
+      (typeof window !== 'undefined' && window.location ? window.location : null);
+    const nonce = extractPingNonce(loc);
+    if (!nonce) {
+      return { triggered: false };
+    }
+    const built = buildPingUrl(nonce, opts.clientInfo);
+    if (!built.ok) {
+      return { triggered: false };
+    }
+
+    const messages = getMessages(doc, opts);
+    const clientKey =
+      built.client.kind +
+      ':' +
+      (built.client.handler || '') +
+      ':' +
+      (built.client.version || '');
+    const clientText = formatClientIdentity(built.client, messages);
+    const mount = (doc && (doc.body || doc.documentElement)) || null;
+
+    if (mount && typeof doc.createElement === 'function' && typeof mount.appendChild === 'function') {
+      let banner = findPingBanner(doc);
+      if (!banner) {
+        banner = doc.createElement('div');
+        banner.className = 'bvt-ping-banner';
+        banner.setAttribute(PING_BANNER_ATTR, '1');
+        banner.setAttribute('role', 'status');
+        banner.setAttribute('aria-live', 'polite');
+
+        const header = doc.createElement('div');
+        header.className = 'bvt-ping-header';
+
+        const titleWrap = doc.createElement('div');
+        titleWrap.className = 'bvt-ping-title-wrap';
+
+        const badge = doc.createElement('span');
+        badge.className = 'bvt-badge';
+        badge.setAttribute('aria-hidden', 'true');
+        badge.textContent = 'BVT';
+
+        const title = doc.createElement('span');
+        title.className = 'bvt-ping-title';
+        title.textContent = messages.pingTitle;
+
+        titleWrap.appendChild(badge);
+        titleWrap.appendChild(title);
+
+        const closeBtn = doc.createElement('button');
+        closeBtn.className = 'bvt-ping-close';
+        closeBtn.setAttribute('type', 'button');
+        closeBtn.setAttribute('aria-label', messages.pingCloseAria);
+        closeBtn.textContent = '×';
+        closeBtn.addEventListener('click', function () {
+          removeNode(banner);
+        });
+
+        header.appendChild(titleWrap);
+        header.appendChild(closeBtn);
+        banner.appendChild(header);
+
+        const rows = doc.createElement('div');
+        rows.className = 'bvt-ping-rows';
+        banner.appendChild(rows);
+
+        const note = doc.createElement('div');
+        note.className = 'bvt-ping-note';
+        note.textContent = messages.pingNote;
+        banner.appendChild(note);
+
+        mount.appendChild(banner);
+      }
+
+      const rowsContainer =
+        (typeof banner.querySelector === 'function' && banner.querySelector('.bvt-ping-rows')) ||
+        findChildByPredicate(banner, function (child) {
+          return hasClass(child, 'bvt-ping-rows');
+        }) ||
+        banner;
+
+      const existingRow = findChildByPredicate(rowsContainer, function (child) {
+        return (
+          child &&
+          typeof child.getAttribute === 'function' &&
+          child.getAttribute('data-bvt-client-key') === clientKey
+        );
+      });
+
+      if (!existingRow) {
+        const row = doc.createElement('div');
+        row.className = 'bvt-ping-row';
+        row.setAttribute('data-bvt-client-key', clientKey);
+
+        const identity = doc.createElement('span');
+        identity.className = 'bvt-ping-identity';
+        identity.textContent = clientText;
+
+        const btn = doc.createElement('a');
+        btn.className = 'bvt-ping-btn';
+        btn.setAttribute('href', built.pingUrl);
+        btn.setAttribute('rel', 'noopener noreferrer');
+        btn.textContent = messages.pingTriggerBtn;
+
+        row.appendChild(identity);
+        row.appendChild(btn);
+        rowsContainer.appendChild(row);
+      }
+    }
+
+    const navigateFn =
+      typeof opts.navigate === 'function'
+        ? opts.navigate
+        : function (url) {
+            if (
+              typeof window !== 'undefined' &&
+              window.location &&
+              typeof window.location.assign === 'function'
+            ) {
+              window.location.assign(url);
+            }
+          };
+    try {
+      navigateFn(built.pingUrl);
+    } catch (_) {
+      // Best-effort auto launch; native <a> button stays clickable.
+    }
+
+    const setTimeoutFn = typeof opts.setTimeout === 'function' ? opts.setTimeout : setTimeout;
+    const delayMs =
+      typeof opts.cleanUrlDelayMs === 'number' ? opts.cleanUrlDelayMs : PING_CLEAN_URL_DELAY_MS;
+    const historyObj =
+      opts.history !== undefined
+        ? opts.history
+        : typeof window !== 'undefined'
+        ? window.history
+        : null;
+    if (historyObj && typeof setTimeoutFn === 'function') {
+      setTimeoutFn(function () {
+        stripPingFromHistory(historyObj, loc);
+      }, delayMs);
+    }
+
+    return {
+      triggered: true,
+      pingUrl: built.pingUrl,
+      nonce: built.nonce,
+      client: built.client,
+    };
+  }
+
   function redactDeeplinkForLog(rawUrl) {
     const validated = validateBoothDeeplinkUrl(rawUrl);
     if (!validated.ok) {
@@ -588,7 +1030,7 @@
             }
             labelEl.textContent = messages.launching;
             if (res && res.status === 'handoff' && typeof res.handoffUrl === 'string') {
-              navigateFn(res.handoffUrl);
+              navigateFn(appendClientIdentityToHandoff(res.handoffUrl, opts.clientInfo));
             } else {
               navigateFn(entry.schemeUrl);
             }
@@ -1031,8 +1473,12 @@
     SCHEME: SCHEME,
     SCHEME_PREFIX: SCHEME_PREFIX,
     HANDOFF_PREFIX: HANDOFF_PREFIX,
+    PING_PREFIX: PING_PREFIX,
+    PING_PARAM: PING_PARAM,
+    PING_BANNER_ATTR: PING_BANNER_ATTR,
     MAX_SCHEME_URL_LENGTH: MAX_SCHEME_URL_LENGTH,
     MAX_HANDOFF_URL_LENGTH: MAX_HANDOFF_URL_LENGTH,
+    MAX_PING_URL_LENGTH: MAX_PING_URL_LENGTH,
     REQUIRED_CLIENT: REQUIRED_CLIENT,
     DROPDOWN_SELECTOR: DROPDOWN_SELECTOR,
     ACTION_BAR_ATTR: ACTION_BAR_ATTR,
@@ -1050,6 +1496,13 @@
     validateBoothDeeplinkUrl: validateBoothDeeplinkUrl,
     buildSchemeUrl: buildSchemeUrl,
     buildToolHandoffFromLocation: buildToolHandoffFromLocation,
+    normalizeClientIdentity: normalizeClientIdentity,
+    detectBrowserHandler: detectBrowserHandler,
+    formatClientIdentity: formatClientIdentity,
+    extractPingNonce: extractPingNonce,
+    buildPingUrl: buildPingUrl,
+    appendClientIdentityToHandoff: appendClientIdentityToHandoff,
+    handlePingPage: handlePingPage,
     parseSchemeUrl: parseSchemeUrl,
     extractValidDeeplinks: extractValidDeeplinks,
     redactDeeplinkForLog: redactDeeplinkForLog,

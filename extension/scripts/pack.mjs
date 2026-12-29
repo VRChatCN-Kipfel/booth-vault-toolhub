@@ -672,7 +672,7 @@ export function buildUserscriptBundle({ version, cssText, coreJsText, userscript
   const body = [
     '(function () {',
     "  'use strict';",
-    `  const __bvtRoot = { __BVT_CSS__: ${JSON.stringify(cssText)} };`,
+    `  const __bvtRoot = { __BVT_CSS__: ${JSON.stringify(cssText)}, __BVT_CLIENT__: { kind: 'userscript', version: ${JSON.stringify(safeVersion)} } };`,
     '  const globalThis = __bvtRoot;',
     '  const module = undefined;',
     '  // --- core.js ---',

@@ -1,6 +1,8 @@
 import { create } from 'zustand';
+import i18n from '../i18n';
 import { useAppConfigStore } from './appConfigStore';
 import { useLibraryStore } from './libraryStore';
+import { showUndo } from './undoStore';
 
 export type TaskKind =
   | 'download'
@@ -98,6 +100,10 @@ type TaskState = {
   applyEvent: (taskId: string, evt: ProgressEvt) => void;
   clearCompletedDownloads: () => void;
   removeTask: (taskId: string) => void;
+  restoreTasks: (snapshot: {
+    tasks: Record<string, TaskRecord>;
+    latestByKind: Partial<Record<TaskKind, string>>;
+  }) => void;
 };
 
 /**
@@ -273,10 +279,12 @@ export const useTaskStore = create<TaskState>((set) => ({
   clearCompletedDownloads: () =>
     set((s) => {
       const removed = new Set<string>();
+      const removedTasks: Record<string, TaskRecord> = {};
       const tasks: Record<string, TaskRecord> = {};
       for (const [id, t] of Object.entries(s.tasks)) {
         if (isDownloadKind(t.kind) && t.status !== 'running') {
           removed.add(id);
+          removedTasks[id] = t;
         } else {
           tasks[id] = t;
         }
@@ -286,6 +294,16 @@ export const useTaskStore = create<TaskState>((set) => ({
       for (const [kind, id] of Object.entries(latestByKind) as [TaskKind, string | undefined][]) {
         if (id && removed.has(id)) delete latestByKind[kind];
       }
+      const snapshot = {
+        tasks: removedTasks,
+        latestByKind: {} as Partial<Record<TaskKind, string>>,
+      };
+      for (const [kind, id] of Object.entries(s.latestByKind) as [TaskKind, string | undefined][]) {
+        if (id && removed.has(id)) snapshot.latestByKind[kind] = id;
+      }
+      showUndo(i18n.t('tasks:task.clearedDownloads', { count: removed.size }), () => {
+        useTaskStore.getState().restoreTasks(snapshot);
+      });
       return { tasks, latestByKind };
     }),
 
@@ -293,11 +311,30 @@ export const useTaskStore = create<TaskState>((set) => ({
     set((s) => {
       const t = s.tasks[taskId];
       if (!t || t.status === 'running') return s;
+      showUndo(i18n.t('tasks:task.removedTask', { label: t.label }), () => {
+        useTaskStore.getState().restoreTasks({
+          tasks: { [taskId]: t },
+          latestByKind: { [t.kind]: taskId },
+        });
+      });
       const tasks = { ...s.tasks };
       delete tasks[taskId];
       const latestByKind = { ...s.latestByKind };
       for (const [kind, id] of Object.entries(latestByKind) as [TaskKind, string | undefined][]) {
         if (id === taskId) delete latestByKind[kind];
+      }
+      return { tasks, latestByKind };
+    }),
+
+  restoreTasks: (snapshot) =>
+    set((s) => {
+      const tasks = { ...s.tasks };
+      for (const [id, task] of Object.entries(snapshot.tasks)) {
+        if (!tasks[id]) tasks[id] = task;
+      }
+      const latestByKind = { ...s.latestByKind };
+      for (const [kind, id] of Object.entries(snapshot.latestByKind) as [TaskKind, string | undefined][]) {
+        if (id && !latestByKind[kind]) latestByKind[kind] = id;
       }
       return { tasks, latestByKind };
     }),
@@ -313,7 +350,7 @@ export function useLatestTask(kind: TaskKind): { id: string; task: TaskRecord } 
 const ABORT_MSG = '任务异常终止';
 
 function isAbortItem(i: TaskItem): boolean {
-  return i.message === ABORT_MSG;
+  return i.message === ABORT_MSG || i.message === i18n.t('tasks:task.abortMessage');
 }
 
 export function failedItems(task: TaskRecord): TaskItem[] {

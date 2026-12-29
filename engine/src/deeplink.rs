@@ -8,15 +8,18 @@
 //!     （#118 E1-4 实测），模型 B 最多自动重取 1 次，无 Cookie handoff 不重取；
 //!   - 付费/已购路径在 #118 E1-6 核验前保持 fail-closed（`order_id` 非空、元数据不可得或非确定免费即拒）。
 
+use std::collections::hash_map::RandomState;
 use std::fmt;
+use std::hash::{BuildHasher, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::Url;
 use reqwest::blocking::{Client, Response};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::clean::sanitize_filename;
 use crate::config::AppConfig;
@@ -37,9 +40,12 @@ pub const TOOL_SCHEME: &str = "booth-vault-toolhub";
 pub const OFFICIAL_HANDOFF_SCHEME: &str = "booth-library-manager";
 pub const MAX_DEEPLINK_URL_LEN: usize = 2048;
 pub const MAX_HANDOFF_URL_LEN: usize = 4096;
+pub const MAX_PING_URL_LEN: usize = 512;
 pub const DEFAULT_TTL_SECS: u64 = 180;
 pub const TTL_SAFETY_MARGIN_SECS: u64 = 10;
 pub const MAX_EXCHANGE_RETRIES_ON_EXPIRED: usize = 1;
+
+static PING_NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const MAX_DIAG_BODY_BYTES: usize = 8192;
 
@@ -90,6 +96,47 @@ pub struct HttpsDeeplink {
     pub display_label: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionClientKind {
+    Chromium,
+    Firefox,
+    Userscript,
+}
+
+impl ExtensionClientKind {
+    pub fn parse_client_kind(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "chromium" => Some(Self::Chromium),
+            "firefox" => Some(Self::Firefox),
+            "userscript" => Some(Self::Userscript),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Chromium => "chromium",
+            Self::Firefox => "firefox",
+            Self::Userscript => "userscript",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionClientInfo {
+    pub kind: ExtensionClientKind,
+    pub version: Option<String>,
+    pub handler: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PingPayload {
+    pub nonce: String,
+    pub client: ExtensionClientInfo,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandoffPayload {
     pub dlurl: SecretUrl,
@@ -97,6 +144,7 @@ pub struct HandoffPayload {
     pub item_id: Option<String>,
     pub variation_id: Option<String>,
     pub downloadable_id: Option<String>,
+    pub client: Option<ExtensionClientInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,50 +247,119 @@ pub enum DeeplinkError {
 
 impl DeeplinkError {
     pub fn user_message(&self) -> String {
+        use crate::i18n::{Locale, current_locale, pick};
         match self {
-            Self::InvalidUrl(reason) => format!("无效的 BOOTH deeplink 链接：{reason}"),
-            Self::MissingClient => {
-                "BOOTH deeplink 缺少必需的 client 参数，请从商品页重新复制完整链接".to_string()
-            }
-            Self::InvalidFilename => {
-                "BOOTH handoff 文件名包含非法路径字符，已拒绝下载".to_string()
-            }
-            Self::PaidUnsupported => {
-                "暂不支持通过 deeplink 下载付费或已购商品，请在浏览器或官方 BOOTH Library Manager 下载"
-                    .to_string()
-            }
-            Self::MetadataMissing => {
-                "缺少商品元数据（item_id），无法确认是否免费或已购，已按安全策略拒绝下载；请在浏览器或官方 BOOTH Library Manager 下载"
-                    .to_string()
-            }
-            Self::MetadataFetchFailed(detail) => {
-                format!(
-                    "无法获取商品元数据以确认免费/已购属性，已拒绝下载（{detail}）"
+            Self::InvalidUrl(reason) => format!(
+                "{}{reason}",
+                pick(
+                    "无效的 BOOTH deeplink 链接：",
+                    "無効な BOOTH deeplink リンク：",
+                    "Invalid BOOTH deeplink URL: ",
                 )
-            }
-            Self::SessionInvalid => {
-                "BOOTH 登录态无效或已过期，请到设置页更新 Cookie（CLI/MCP 用 --cookie）"
-                    .to_string()
-            }
-            Self::Blocked { status, cf: true } => {
-                format!("触发 Cloudflare 风控拦截（HTTP {status}），已立即停止，请稍后再试")
-            }
-            Self::Blocked { status, cf: false } => {
-                format!("BOOTH 拒绝了请求或触发限流（HTTP {status}），已立即停止，请稍后再试")
-            }
-            Self::Expired { can_retry: true } => {
-                "预签名下载链接已过期，正在尝试重新获取".to_string()
-            }
-            Self::Expired { can_retry: false } => {
-                "预签名下载链接已过期，请回到浏览器商品页重新点击下载按钮".to_string()
-            }
-            Self::UnexpectedResponse { status, reason } => {
-                format!("BOOTH 返回了非预期响应（HTTP {status}）：{reason}")
-            }
-            Self::Network(detail) => format!("网络请求失败（请检查网络或代理）：{detail}"),
-            Self::Io(detail) => format!("本地文件操作失败：{detail}"),
+            ),
+            Self::MissingClient => pick(
+                "BOOTH deeplink 缺少必需的 client 参数，请从商品页重新复制完整链接",
+                "BOOTH deeplink に必須の client パラメータがありません。商品ページから完全なリンクをコピーしてください",
+                "BOOTH deeplink is missing the required client parameter. Copy the full link from the item page.",
+            )
+            .to_string(),
+            Self::InvalidFilename => pick(
+                "BOOTH handoff 文件名包含非法路径字符，已拒绝下载",
+                "BOOTH handoff のファイル名に不正なパス文字が含まれているため拒否しました",
+                "BOOTH handoff filename contains invalid path characters; download rejected",
+            )
+            .to_string(),
+            Self::PaidUnsupported => pick(
+                "暂不支持通过 deeplink 下载付费或已购商品，请在浏览器或官方 BOOTH Library Manager 下载",
+                "deeplink 経由の有料・購入済み商品のダウンロードは未対応です。ブラウザまたは公式 BOOTH Library Manager を使用してください",
+                "Paid or purchased items cannot be downloaded via deeplink. Use your browser or the official BOOTH Library Manager.",
+            )
+            .to_string(),
+            Self::MetadataMissing => pick(
+                "缺少商品元数据（item_id），无法确认是否免费或已购，已按安全策略拒绝下载；请在浏览器或官方 BOOTH Library Manager 下载",
+                "商品メタデータ（item_id）がないため無料・購入済みを判定できず、安全のため拒否しました。ブラウザまたは公式 BOOTH Library Manager を使用してください",
+                "Missing item metadata (item_id); cannot verify free/purchased status. Download rejected for safety. Use your browser or the official BOOTH Library Manager.",
+            )
+            .to_string(),
+            Self::MetadataFetchFailed(detail) => match current_locale() {
+                Locale::ZhCn => {
+                    format!("无法获取商品元数据以确认免费/已购属性，已拒绝下载（{detail}）")
+                }
+                Locale::Ja => format!(
+                    "商品メタデータを取得できず無料・購入済みを判定できないため拒否しました（{detail}）"
+                ),
+                Locale::En => format!(
+                    "Failed to fetch item metadata to verify free/purchased status; download rejected ({detail})"
+                ),
+            },
+            Self::SessionInvalid => pick(
+                "BOOTH 登录态无效或已过期，请到设置页更新 Cookie（CLI/MCP 用 --cookie）",
+                "BOOTH のログイン状態が無効または期限切れです。設定画面で Cookie を更新してください（CLI/MCP は --cookie）",
+                "BOOTH session is invalid or expired. Update your Cookie in Settings (or use --cookie in CLI/MCP).",
+            )
+            .to_string(),
+            Self::Blocked { status, cf: true } => match current_locale() {
+                Locale::ZhCn => {
+                    format!("触发 Cloudflare 风控拦截（HTTP {status}），已立即停止，请稍后再试")
+                }
+                Locale::Ja => format!(
+                    "Cloudflare による保護が発動しました（HTTP {status}）。処理を停止しました。時間をおいて再試行してください"
+                ),
+                Locale::En => format!(
+                    "Blocked by Cloudflare protection (HTTP {status}). Stopped immediately; try again later."
+                ),
+            },
+            Self::Blocked { status, cf: false } => match current_locale() {
+                Locale::ZhCn => {
+                    format!("BOOTH 拒绝了请求或触发限流（HTTP {status}），已立即停止，请稍后再试")
+                }
+                Locale::Ja => format!(
+                    "BOOTH がリクエストを拒否またはレート制限しました（HTTP {status}）。処理を停止しました。時間をおいて再試行してください"
+                ),
+                Locale::En => format!(
+                    "BOOTH rejected or rate-limited the request (HTTP {status}). Stopped immediately; try again later."
+                ),
+            },
+            Self::Expired { can_retry: true } => pick(
+                "预签名下载链接已过期，正在尝试重新获取",
+                "署名付きダウンロードリンクの期限が切れました。再取得を試みています",
+                "Presigned download URL expired; attempting to refresh",
+            )
+            .to_string(),
+            Self::Expired { can_retry: false } => pick(
+                "预签名下载链接已过期，请回到浏览器商品页重新点击下载按钮",
+                "署名付きダウンロードリンクの期限が切れました。ブラウザの商品ページでダウンロードボタンをもう一度押してください",
+                "Presigned download URL expired. Click Download again on the BOOTH item page in your browser.",
+            )
+            .to_string(),
+            Self::UnexpectedResponse { status, reason } => match current_locale() {
+                Locale::ZhCn => format!("BOOTH 返回了非预期响应（HTTP {status}）：{reason}"),
+                Locale::Ja => format!("BOOTH から予期しない応答が返されました（HTTP {status}）：{reason}"),
+                Locale::En => format!("Unexpected response from BOOTH (HTTP {status}): {reason}"),
+            },
+            Self::Network(detail) => format!(
+                "{}{detail}",
+                pick(
+                    "网络请求失败（请检查网络或代理）：",
+                    "ネットワークリクエストに失敗しました（接続またはプロキシを確認してください）：",
+                    "Network request failed (check your connection or proxy): ",
+                )
+            ),
+            Self::Io(detail) => format!(
+                "{}{detail}",
+                pick(
+                    "本地文件操作失败：",
+                    "ローカルファイル操作に失敗しました：",
+                    "Local file operation failed: ",
+                )
+            ),
             Self::CorruptDownload(detail) => detail.clone(),
-            Self::Cancelled => "已取消下载".to_string(),
+            Self::Cancelled => pick(
+                "已取消下载",
+                "ダウンロードをキャンセルしました",
+                "Download canceled",
+            )
+            .to_string(),
         }
     }
 }
@@ -337,31 +454,62 @@ fn extract_domain(url: &Url) -> Option<String> {
 }
 
 pub fn validate_download_url(raw: &str) -> Result<SecretUrl, DeeplinkError> {
+    use crate::i18n::pick;
     if raw.is_empty() || raw.len() > MAX_HANDOFF_URL_LEN || has_control_or_whitespace(raw) {
-        return Err(DeeplinkError::InvalidUrl(
+        return Err(DeeplinkError::InvalidUrl(pick(
             "下载直链为空、超长或包含非法字符",
-        ));
+            "ダウンロード URL が空、長すぎる、または不正な文字を含んでいます",
+            "Download URL is empty, too long, or contains invalid characters",
+        )));
     }
-    let url = Url::parse(raw).map_err(|_| DeeplinkError::InvalidUrl("下载直链格式无效"))?;
+    let url = Url::parse(raw).map_err(|_| {
+        DeeplinkError::InvalidUrl(pick(
+            "下载直链格式无效",
+            "ダウンロード URL の形式が無効です",
+            "Download URL format is invalid",
+        ))
+    })?;
     if url.scheme() != "https" {
-        return Err(DeeplinkError::InvalidUrl("下载直链仅允许 https 协议"));
+        return Err(DeeplinkError::InvalidUrl(pick(
+            "下载直链仅允许 https 协议",
+            "ダウンロード URL は https のみ許可されます",
+            "Download URL must use https",
+        )));
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err(DeeplinkError::InvalidUrl("下载直链不允许携带认证信息"));
+        return Err(DeeplinkError::InvalidUrl(pick(
+            "下载直链不允许携带认证信息",
+            "ダウンロード URL に認証情報は含められません",
+            "Download URL must not include credentials",
+        )));
     }
     if url.port().is_some_and(|p| p != 443) {
-        return Err(DeeplinkError::InvalidUrl("下载直链不允许非标准端口"));
+        return Err(DeeplinkError::InvalidUrl(pick(
+            "下载直链不允许非标准端口",
+            "ダウンロード URL に非標準ポートは指定できません",
+            "Download URL must not use a non-standard port",
+        )));
     }
     let Some(lower) = extract_domain(&url) else {
-        return Err(DeeplinkError::InvalidUrl("下载直链不允许 IP 地址或空主机"));
+        return Err(DeeplinkError::InvalidUrl(pick(
+            "下载直链不允许 IP 地址或空主机",
+            "ダウンロード URL に IP アドレスや空ホストは指定できません",
+            "Download URL must not use an IP address or empty host",
+        )));
     };
     if lower == "localhost" || lower.ends_with(".localhost") || lower.ends_with(".local") {
-        return Err(DeeplinkError::InvalidUrl("下载直链不允许本地主机地址"));
+        return Err(DeeplinkError::InvalidUrl(pick(
+            "下载直链不允许本地主机地址",
+            "ダウンロード URL にローカルホストは指定できません",
+            "Download URL must not point to localhost",
+        )));
     }
     if !is_download_cdn_host(&lower) {
-        return Err(DeeplinkError::InvalidUrl(
+        return Err(DeeplinkError::InvalidUrl(pick(
             "下载直链域名不在 *.booth.pm 白名单内",
-        ));
+            "ダウンロード URL のドメインが *.booth.pm 許可リスト外です",
+            "Download URL host is not within *.booth.pm",
+        )));
     }
     Ok(SecretUrl::new(raw.to_string()))
 }
@@ -464,11 +612,167 @@ fn format_handoff_label(prefix: &str, payload: &HandoffPayload) -> String {
     }
 }
 
+fn sanitize_client_version(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 32 {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    for part in parts {
+        if !is_ascii_digits(part) || part.parse::<u16>().is_err() {
+            return None;
+        }
+    }
+    Some(trimmed.to_string())
+}
+
+fn sanitize_client_handler(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 32 {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'.' | b'_' | b'-'))
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+pub fn is_valid_ping_nonce(raw: &str) -> bool {
+    (16..=64).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub fn generate_ping_nonce() -> String {
+    let mut hasher = Sha256::new();
+    for _ in 0..4 {
+        hasher.update(RandomState::new().build_hasher().finish().to_le_bytes());
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    hasher.update(nanos.to_le_bytes());
+    hasher.update(PING_NONCE_SEQ.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    let digest = hasher.finalize();
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(32);
+    for b in &digest[..16] {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
+pub fn is_tool_ping_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case(TOOL_SCHEME) || rest.is_empty() {
+        return false;
+    }
+    Url::parse(trimmed).ok().is_some_and(|url| {
+        url.host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("ping"))
+    })
+}
+
+pub fn parse_tool_ping(raw: &str) -> Result<PingPayload, DeeplinkError> {
+    if raw.is_empty() || raw.len() > MAX_PING_URL_LEN || has_control_or_whitespace(raw) {
+        return Err(DeeplinkError::InvalidUrl(
+            "ping 链接为空、超过 512 字符上限或包含非法字符",
+        ));
+    }
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        return Err(DeeplinkError::InvalidUrl(
+            "ping 链接必须使用 booth-vault-toolhub://ping?nonce=...&client=... 形式",
+        ));
+    };
+    if !scheme.eq_ignore_ascii_case(TOOL_SCHEME) || rest.is_empty() {
+        return Err(DeeplinkError::InvalidUrl("非 booth-vault-toolhub 协议"));
+    }
+    let url = Url::parse(raw).map_err(|_| DeeplinkError::InvalidUrl("ping 链接格式无效"))?;
+    if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+        return Err(DeeplinkError::InvalidUrl("ping 链接不允许认证信息或端口"));
+    }
+    if !url
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("ping"))
+    {
+        return Err(DeeplinkError::InvalidUrl("ping 链接主机必须为 ping"));
+    }
+    if !url.path().is_empty() && url.path() != "/" {
+        return Err(DeeplinkError::InvalidUrl("ping 链接不允许子路径"));
+    }
+
+    let mut nonce: Option<String> = None;
+    let mut kind: Option<ExtensionClientKind> = None;
+    let mut version: Option<String> = None;
+    let mut handler: Option<String> = None;
+
+    for (k, v) in url.query_pairs() {
+        match k.as_ref() {
+            "nonce" => {
+                if !is_valid_ping_nonce(&v) {
+                    return Err(DeeplinkError::InvalidUrl("ping nonce 格式无效"));
+                }
+                if nonce.is_some() {
+                    return Err(DeeplinkError::InvalidUrl("ping 链接重复包含 nonce 参数"));
+                }
+                nonce = Some(v.into_owned());
+            }
+            "client" => {
+                let Some(parsed_kind) = ExtensionClientKind::parse_client_kind(&v) else {
+                    return Err(DeeplinkError::InvalidUrl("ping client 类型无效"));
+                };
+                if kind.is_some() {
+                    return Err(DeeplinkError::InvalidUrl("ping 链接重复包含 client 参数"));
+                }
+                kind = Some(parsed_kind);
+            }
+            "ext_ver" => {
+                version = sanitize_client_version(&v);
+            }
+            "handler" => {
+                handler = sanitize_client_handler(&v);
+            }
+            _ => {}
+        }
+    }
+
+    let Some(nonce) = nonce else {
+        return Err(DeeplinkError::InvalidUrl("ping 链接缺少 nonce 参数"));
+    };
+    let Some(kind) = kind else {
+        return Err(DeeplinkError::InvalidUrl("ping 链接缺少 client 参数"));
+    };
+
+    Ok(PingPayload {
+        nonce,
+        client: ExtensionClientInfo {
+            kind,
+            version,
+            handler,
+        },
+    })
+}
+
 fn parse_handoff_query(url: &Url) -> Result<HandoffPayload, DeeplinkError> {
     let mut dlurl: Option<SecretUrl> = None;
     let mut downloadable_filename: Option<String> = None;
     let mut item_id: Option<String> = None;
     let mut variation_id: Option<String> = None;
+    let mut bvt_client: Option<ExtensionClientKind> = None;
+    let mut bvt_ver: Option<String> = None;
+    let mut bvt_handler: Option<String> = None;
 
     for (k, v) in url.query_pairs() {
         match k.as_ref() {
@@ -507,6 +811,15 @@ fn parse_handoff_query(url: &Url) -> Result<HandoffPayload, DeeplinkError> {
                     variation_id = Some(val.to_string());
                 }
             }
+            "bvt_client" => {
+                bvt_client = ExtensionClientKind::parse_client_kind(&v);
+            }
+            "bvt_ver" => {
+                bvt_ver = sanitize_client_version(&v);
+            }
+            "bvt_handler" => {
+                bvt_handler = sanitize_client_handler(&v);
+            }
             _ => {}
         }
     }
@@ -515,12 +828,18 @@ fn parse_handoff_query(url: &Url) -> Result<HandoffPayload, DeeplinkError> {
         return Err(DeeplinkError::InvalidUrl("handoff 缺少 dlurl 参数"));
     };
     let downloadable_id = extract_downloadable_id_from_dlurl(dlurl.expose());
+    let client = bvt_client.map(|kind| ExtensionClientInfo {
+        kind,
+        version: bvt_ver,
+        handler: bvt_handler,
+    });
     Ok(HandoffPayload {
         dlurl,
         downloadable_filename,
         item_id,
         variation_id,
         downloadable_id,
+        client,
     })
 }
 
@@ -733,11 +1052,16 @@ pub fn classify_exchange_response(
     diag_headers: &str,
     body: &[u8],
 ) -> Result<ExchangeOutcome, DeeplinkError> {
+    use crate::i18n::pick;
     if (300..400).contains(&status) {
         let Some(loc) = location.map(str::trim).filter(|s| !s.is_empty()) else {
             return Err(DeeplinkError::UnexpectedResponse {
                 status,
-                reason: "重定向缺少 Location 响应头",
+                reason: pick(
+                    "重定向缺少 Location 响应头",
+                    "リダイレクトに Location ヘッダーがありません",
+                    "Redirect is missing Location header",
+                ),
             });
         };
         if is_login_redirect(loc) {
@@ -756,12 +1080,20 @@ pub fn classify_exchange_response(
         if is_downloadables_expiry_redirect(loc) {
             return Err(DeeplinkError::UnexpectedResponse {
                 status,
-                reason: "BOOTH 重定向回下载页，未下发有效下载直链",
+                reason: pick(
+                    "BOOTH 重定向回下载页，未下发有效下载直链",
+                    "BOOTH がダウンロードページへリダイレクトし、有効な URL を返しませんでした",
+                    "BOOTH redirected back to the download page without issuing a download URL",
+                ),
             });
         }
         return Err(DeeplinkError::UnexpectedResponse {
             status,
-            reason: "重定向目标不在允许的白名单内",
+            reason: pick(
+                "重定向目标不在允许的白名单内",
+                "リダイレクト先が許可リスト外です",
+                "Redirect target is outside the allowlist",
+            ),
         });
     }
     if status == 401 {
@@ -774,13 +1106,21 @@ pub fn classify_exchange_response(
     if status == 400 {
         return Err(DeeplinkError::UnexpectedResponse {
             status,
-            reason: "BOOTH 拒绝了 deeplink 参数（请确认链接完整且保留了 client 参数）",
+            reason: pick(
+                "BOOTH 拒绝了 deeplink 参数（请确认链接完整且保留了 client 参数）",
+                "BOOTH が deeplink パラメータを拒否しました（client パラメータを含む完全なリンクか確認してください）",
+                "BOOTH rejected the deeplink parameters (ensure the link is complete and keeps client)",
+            ),
         });
     }
     if status == 404 {
         return Err(DeeplinkError::UnexpectedResponse {
             status,
-            reason: "目标下载文件不存在或无权访问",
+            reason: pick(
+                "目标下载文件不存在或无权访问",
+                "対象ファイルが存在しないか、アクセス権がありません",
+                "Download file does not exist or access is denied",
+            ),
         });
     }
     if (200..300).contains(&status) {
@@ -789,12 +1129,20 @@ pub fn classify_exchange_response(
         }
         return Err(DeeplinkError::UnexpectedResponse {
             status,
-            reason: "BOOTH 返回了非预期内容（未收到下载重定向）",
+            reason: pick(
+                "BOOTH 返回了非预期内容（未收到下载重定向）",
+                "BOOTH から予期しない応答が返されました（リダイレクトなし）",
+                "BOOTH returned unexpected content (no download redirect)",
+            ),
         });
     }
     Err(DeeplinkError::UnexpectedResponse {
         status,
-        reason: "BOOTH 服务端返回异常状态码",
+        reason: pick(
+            "BOOTH 服务端返回异常状态码",
+            "BOOTH サーバーが異常なステータスコードを返しました",
+            "BOOTH server returned an unexpected status code",
+        ),
     })
 }
 
@@ -805,6 +1153,7 @@ pub fn classify_download_status(
     body: &[u8],
     can_retry: bool,
 ) -> Result<(), DeeplinkError> {
+    use crate::i18n::pick;
     if (200..300).contains(&status) {
         return Ok(());
     }
@@ -812,7 +1161,11 @@ pub fn classify_download_status(
         let Some(loc) = location.map(str::trim).filter(|s| !s.is_empty()) else {
             return Err(DeeplinkError::UnexpectedResponse {
                 status,
-                reason: "下载直链重定向缺少 Location 头",
+                reason: pick(
+                    "下载直链重定向缺少 Location 头",
+                    "ダウンロード URL のリダイレクトに Location ヘッダーがありません",
+                    "Download redirect is missing Location header",
+                ),
             });
         };
         if is_downloadables_expiry_redirect(loc) {
@@ -823,7 +1176,11 @@ pub fn classify_download_status(
         }
         return Err(DeeplinkError::UnexpectedResponse {
             status,
-            reason: "下载直链返回了不允许的重定向目标",
+            reason: pick(
+                "下载直链返回了不允许的重定向目标",
+                "ダウンロード URL が許可されていないリダイレクト先を返しました",
+                "Download URL returned a disallowed redirect target",
+            ),
         });
     }
     let body_text = String::from_utf8_lossy(body);
@@ -839,7 +1196,11 @@ pub fn classify_download_status(
     }
     Err(DeeplinkError::UnexpectedResponse {
         status,
-        reason: "下载直链返回异常状态码",
+        reason: pick(
+            "下载直链返回异常状态码",
+            "ダウンロード URL が異常なステータスコードを返しました",
+            "Download URL returned an unexpected status code",
+        ),
     })
 }
 
@@ -1185,6 +1546,7 @@ fn resolve_from_exchange(link: &HttpsDeeplink, outcome: ExchangeOutcome) -> Hand
             item_id: None,
             variation_id: link.variation_id.clone(),
             downloadable_id: Some(link.downloadable_id.clone()),
+            client: None,
         },
     }
 }
@@ -1297,7 +1659,15 @@ fn download_presigned_at_with(
         return Err(DeeplinkError::CorruptDownload(download::fail(
             &tmp,
             keep_failed,
-            format!("下载内容损坏，未落盘：{}", dest.display()),
+            format!(
+                "{}{}",
+                crate::i18n::pick(
+                    "下载内容损坏，未落盘：",
+                    "ダウンロード内容が破損しているため保存しませんでした：",
+                    "Downloaded content is corrupt and was not saved: ",
+                ),
+                dest.display()
+            ),
         )));
     }
 
@@ -1309,7 +1679,11 @@ fn download_presigned_at_with(
         return Err(DeeplinkError::Io(download::fail(
             &tmp,
             keep_failed,
-            format!("落盘失败 {}: {e}", dest.display()),
+            format!(
+                "{}{}: {e}",
+                crate::i18n::pick("落盘失败 ", "保存に失敗しました ", "Failed to save "),
+                dest.display()
+            ),
         )));
     }
     Ok(())
@@ -1853,6 +2227,7 @@ mod tests {
                     item_id: Some("7437723".to_string()),
                     variation_id: Some("7654321".to_string()),
                     downloadable_id: Some("12345678".to_string()),
+                    client: None,
                 }))
             },
             |_, dest, can_retry| {
@@ -1928,6 +2303,7 @@ mod tests {
                     item_id: Some("7437723".to_string()),
                     variation_id: Some("7654321".to_string()),
                     downloadable_id: Some("12345678".to_string()),
+                    client: None,
                 }))
             },
             |_, _, _| panic!("已存在有效文件时应幂等跳过，不得重新下载"),
@@ -1980,6 +2356,7 @@ mod tests {
                     item_id: Some("7437723".to_string()),
                     variation_id: Some("7654321".to_string()),
                     downloadable_id: Some("12345678".to_string()),
+                    client: None,
                 }))
             },
             |_, dest, can_retry| {
@@ -2427,5 +2804,137 @@ mod tests {
         assert!(!dest.exists());
         assert!(!part_path(&dest).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generate_ping_nonce_is_lowercase_hex_and_unique() {
+        let a = generate_ping_nonce();
+        let b = generate_ping_nonce();
+        assert_eq!(a.len(), 32);
+        assert_eq!(b.len(), 32);
+        assert!(is_valid_ping_nonce(&a));
+        assert!(is_valid_ping_nonce(&b));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn parse_tool_ping_accepts_all_client_kinds_and_sanitizes_optionals() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        for (raw_kind, expected_kind, ver, handler) in [
+            ("chromium", ExtensionClientKind::Chromium, "0.1.0", "Edge"),
+            ("firefox", ExtensionClientKind::Firefox, "1.2.3", "Firefox"),
+            (
+                "userscript",
+                ExtensionClientKind::Userscript,
+                "1.5.0.0",
+                "Tampermonkey",
+            ),
+        ] {
+            let url = format!(
+                "booth-vault-toolhub://ping?nonce={nonce}&client={raw_kind}&ext_ver={ver}&handler={handler}"
+            );
+            assert!(is_tool_ping_url(&url));
+            let parsed = parse_tool_ping(&url).unwrap();
+            assert_eq!(parsed.nonce, nonce);
+            assert_eq!(parsed.client.kind, expected_kind);
+            assert_eq!(parsed.client.kind.as_str(), raw_kind);
+            assert_eq!(parsed.client.version.as_deref(), Some(ver));
+            assert_eq!(parsed.client.handler.as_deref(), Some(handler));
+        }
+
+        let upper = format!("BOOTH-VAULT-TOOLHUB://PING/?nonce={nonce}&client=CHROMIUM");
+        assert!(is_tool_ping_url(&upper));
+        let parsed_upper = parse_tool_ping(&upper).unwrap();
+        assert_eq!(parsed_upper.client.kind, ExtensionClientKind::Chromium);
+        assert_eq!(parsed_upper.client.version, None);
+        assert_eq!(parsed_upper.client.handler, None);
+
+        let bad_opt = format!(
+            "booth-vault-toolhub://ping?nonce={nonce}&client=userscript&ext_ver=1.0.0-beta&handler=Bad%3Cscript%3E"
+        );
+        let degraded = parse_tool_ping(&bad_opt).unwrap();
+        assert_eq!(degraded.client.kind, ExtensionClientKind::Userscript);
+        assert_eq!(degraded.client.version, None);
+        assert_eq!(degraded.client.handler, None);
+
+        let seg_overflow = format!(
+            "booth-vault-toolhub://ping?nonce={nonce}&client=chromium&ext_ver=1.70000.0&handler={}",
+            "x".repeat(33)
+        );
+        let degraded2 = parse_tool_ping(&seg_overflow).unwrap();
+        assert_eq!(degraded2.client.version, None);
+        assert_eq!(degraded2.client.handler, None);
+    }
+
+    #[test]
+    fn parse_tool_ping_rejects_malformed_inputs() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let oversized = format!(
+            "booth-vault-toolhub://ping?nonce={nonce}&client=chromium&pad={}",
+            "a".repeat(MAX_PING_URL_LEN)
+        );
+        assert!(!is_tool_ping_url("booth-vault-toolhub://handoff?dlurl=x"));
+        assert!(!is_tool_ping_url("https://booth.pm/ping"));
+
+        for bad in [
+            "".to_string(),
+            "booth-vault-toolhub://ping?nonce=short&client=chromium".to_string(),
+            "booth-vault-toolhub://ping?nonce=0123456789ABCDEF&client=chromium".to_string(),
+            format!("booth-vault-toolhub://ping?nonce={nonce}&client=safari"),
+            "booth-vault-toolhub://ping?client=chromium".to_string(),
+            format!("booth-vault-toolhub://ping?nonce={nonce}"),
+            format!("booth-vault-toolhub://pong?nonce={nonce}&client=chromium"),
+            format!("booth-vault-toolhub://ping/extra?nonce={nonce}&client=chromium"),
+            format!("booth-vault-toolhub://user@ping?nonce={nonce}&client=chromium"),
+            format!("booth-vault-toolhub://ping:8080?nonce={nonce}&client=chromium"),
+            format!("booth-vault-toolhub://ping?nonce={nonce}&client=chromium\n"),
+            format!("booth-vault-toolhub://ping?nonce={nonce}&client=chromium&nonce={nonce}"),
+            format!("booth-vault-toolhub://ping?nonce={nonce}&client=chromium&client=firefox"),
+            oversized,
+        ] {
+            assert!(parse_tool_ping(&bad).is_err(), "expected rejection: {bad}");
+        }
+    }
+
+    #[test]
+    fn handoff_extracts_client_identity_and_ignores_malformed_identity() {
+        let dl = "https%3A%2F%2Fs6.booth.pm%2Fdownloadables%2F12345678%2Fsample.zip%3FX-Amz-Date%3D20261225T120000Z%26X-Amz-Expires%3D180%26X-Amz-Signature%3DSECRETSIG";
+        let with_id = format!(
+            "booth-vault-toolhub://handoff?dlurl={dl}&item_id=7437723&bvt_client=chromium&bvt_ver=0.1.0&bvt_handler=Edge"
+        );
+        let DeeplinkTarget::Handoff(p1) = parse_tool_scheme(&with_id).unwrap().target else {
+            panic!("expected handoff");
+        };
+        assert_eq!(
+            p1.client,
+            Some(ExtensionClientInfo {
+                kind: ExtensionClientKind::Chromium,
+                version: Some("0.1.0".to_string()),
+                handler: Some("Edge".to_string()),
+            })
+        );
+
+        let bad_ver = format!(
+            "booth-vault-toolhub://handoff?dlurl={dl}&item_id=7437723&bvt_client=userscript&bvt_ver=bad&bvt_handler=Tamper%21"
+        );
+        let DeeplinkTarget::Handoff(p2) = parse_tool_scheme(&bad_ver).unwrap().target else {
+            panic!("expected handoff");
+        };
+        assert_eq!(
+            p2.client,
+            Some(ExtensionClientInfo {
+                kind: ExtensionClientKind::Userscript,
+                version: None,
+                handler: None,
+            })
+        );
+
+        let bad_client = format!(
+            "booth-vault-toolhub://handoff?dlurl={dl}&item_id=7437723&bvt_client=invalid&bvt_ver=1.0.0"
+        );
+        let DeeplinkTarget::Handoff(p3) = parse_tool_scheme(&bad_client).unwrap().target else {
+            panic!("expected handoff");
+        };
+        assert_eq!(p3.client, None);
     }
 }

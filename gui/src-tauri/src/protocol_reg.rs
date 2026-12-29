@@ -519,9 +519,19 @@ pub fn get_protocol_status() -> ProtocolStatus {
                 .is_some_and(|cmd| command_matches_exe(&cmd, e))
         });
         let platform_note = if is_portable {
-            "便携模式默认不写入系统协议注册表；如需通过浏览器唤起，可手动注册/取消当前用户（HKCU）协议，反注册时不会误删安装版。".to_string()
+            engine::i18n::pick(
+                "便携模式默认不写入系统协议注册表；如需通过浏览器唤起，可手动注册/取消当前用户（HKCU）协议，反注册时不会误删安装版。",
+                "ポータブル版は既定でプロトコルをレジストリに登録しません。ブラウザ連携が必要な場合は HKCU に手動登録・解除でき、インストール版を誤って削除しません。",
+                "Portable mode does not write protocol registry entries by default. You can manually register/unregister HKCU for browser handoff without affecting an installed copy.",
+            )
+            .to_string()
         } else {
-            "自建协议 booth-vault-toolhub:// 由安装程序管理；官方 booth-library-manager:// 接管默认关闭，开启前会备份原 HKCU 注册表项，关闭后恢复原值。".to_string()
+            engine::i18n::pick(
+                "自建协议 booth-vault-toolhub:// 由安装程序管理；官方 booth-library-manager:// 接管默认关闭，开启前会备份原 HKCU 注册表项，关闭后恢复原值。",
+                "独自プロトコル booth-vault-toolhub:// はインストーラーで管理されます。公式 booth-library-manager:// の連携は既定でオフです。有効化前に既存の HKCU 値をバックアップし、無効化時に復元します。",
+                "Custom protocol booth-vault-toolhub:// is managed by the installer. Official booth-library-manager:// takeover is off by default; existing HKCU values are backed up and restored when disabled.",
+            )
+            .to_string()
         };
         ProtocolStatus {
             platform: "windows".to_string(),
@@ -553,7 +563,12 @@ pub fn get_protocol_status() -> ProtocolStatus {
             tool_scheme_hkcu_registered: false,
             official_takeover_enabled: false,
             official_scheme_registered: false,
-            platform_note: "macOS 仅通过打包产物 Info.plist 支持自建协议 booth-vault-toolhub://（请安装到 /Applications；未签名包首次运行需系统放行），不支持运行期动态注册或接管官方协议。".to_string(),
+            platform_note: engine::i18n::pick(
+                "macOS 仅通过打包产物 Info.plist 支持自建协议 booth-vault-toolhub://（请安装到 /Applications；未签名包首次运行需系统放行），不支持运行期动态注册或接管官方协议。",
+                "macOS はパッケージ内の Info.plist 経由でのみ booth-vault-toolhub:// に対応します（/Applications に配置してください）。実行時の動的登録や公式プロトコル連携は未対応です。",
+                "macOS supports booth-vault-toolhub:// only via the bundled Info.plist (install to /Applications). Runtime registration and official protocol takeover are not supported.",
+            )
+            .to_string(),
             registry_changed: None,
         }
     }
@@ -570,9 +585,12 @@ pub fn get_protocol_status() -> ProtocolStatus {
             tool_scheme_hkcu_registered: false,
             official_takeover_enabled: false,
             official_scheme_registered: false,
-            platform_note:
-                "当前版本暂不支持该平台的协议注册与深链路由（仅首期支持 Windows 与 macOS）。"
-                    .to_string(),
+            platform_note: engine::i18n::pick(
+                "当前版本暂不支持该平台的协议注册与深链路由（仅首期支持 Windows 与 macOS）。",
+                "このプラットフォームではプロトコル登録とディープリンクにまだ対応していません（現在は Windows と macOS のみ対応）。",
+                "Protocol registration and deep-link routing are not yet supported on this platform (currently Windows and macOS only).",
+            )
+            .to_string(),
             registry_changed: None,
         }
     }
@@ -601,13 +619,25 @@ pub fn set_official_protocol_takeover(enable: bool) -> Result<ProtocolStatus, St
     #[cfg(target_os = "macos")]
     {
         let _ = enable;
-        Err("macOS 不支持运行期注册或接管官方协议 booth-library-manager://（仅通过打包 Info.plist 支持自建协议 booth-vault-toolhub://）".to_string())
+        Err(
+            engine::i18n::pick(
+                "macOS 不支持运行期注册或接管官方协议 booth-library-manager://（仅通过打包 Info.plist 支持自建协议 booth-vault-toolhub://）",
+                "macOS では公式プロトコル booth-library-manager:// の動的登録・連携に対応していません（Info.plist で booth-vault-toolhub:// のみ対応）",
+                "macOS does not support runtime registration or takeover of booth-library-manager:// (only booth-vault-toolhub:// via Info.plist)",
+            )
+            .to_string(),
+        )
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = enable;
-        Err("当前平台不支持运行期协议注册".to_string())
+        Err(engine::i18n::pick(
+            "当前平台不支持运行期协议注册",
+            "このプラットフォームは実行時のプロトコル登録に対応していません",
+            "Runtime protocol registration is not supported on this platform",
+        )
+        .to_string())
     }
 }
 
@@ -616,8 +646,12 @@ pub fn set_portable_protocol_registration(register: bool) -> Result<ProtocolStat
     {
         if !portable::is_portable() {
             return Err(
-                "仅便携模式（存在 portable.txt）支持手动注册/取消自建协议；安装版由安装程序管理"
-                    .to_string(),
+                engine::i18n::pick(
+                    "仅便携模式（存在 portable.txt）支持手动注册/取消自建协议；安装版由安装程序管理",
+                    "独自プロトコルの手動登録・解除はポータブル版（portable.txt あり）のみ対応しています。インストール版はインストーラーで管理されます",
+                    "Manual protocol registration is only available in portable mode (with portable.txt); installed builds are managed by the installer",
+                )
+                .to_string(),
             );
         }
         let backend = win_backend::WinRegistryBackend;
@@ -638,15 +672,24 @@ pub fn set_portable_protocol_registration(register: bool) -> Result<ProtocolStat
     {
         let _ = register;
         Err(
-            "macOS 不支持运行期注册协议，自建协议 booth-vault-toolhub:// 由打包 Info.plist 提供"
-                .to_string(),
+            engine::i18n::pick(
+                "macOS 不支持运行期注册协议，自建协议 booth-vault-toolhub:// 由打包 Info.plist 提供",
+                "macOS は実行時のプロトコル登録に対応していません。booth-vault-toolhub:// は Info.plist で提供されます",
+                "macOS does not support runtime protocol registration; booth-vault-toolhub:// is provided by Info.plist",
+            )
+            .to_string(),
         )
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = register;
-        Err("当前平台不支持运行期协议注册".to_string())
+        Err(engine::i18n::pick(
+            "当前平台不支持运行期协议注册",
+            "このプラットフォームは実行時のプロトコル登録に対応していません",
+            "Runtime protocol registration is not supported on this platform",
+        )
+        .to_string())
     }
 }
 

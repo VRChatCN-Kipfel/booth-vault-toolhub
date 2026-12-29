@@ -1,3 +1,5 @@
+import i18n from '../i18n';
+
 export function extractBoothId(raw: string): string | null {
   const trimmed = raw.trim();
   if (/^\d{5,}$/.test(trimmed)) return trimmed;
@@ -14,7 +16,7 @@ export function boothItemUrl(id: string): string {
 }
 
 export function formatPrice(price: number): string {
-  return price === 0 ? '免费' : `¥${price}`;
+  return price === 0 ? i18n.t('tasks:task.priceFree') : `¥${price}`;
 }
 
 export function badgeKind(status: string): 'ok' | 'run' | 'wait' | 'warn' | 'err' {
@@ -35,20 +37,20 @@ export function badgeKind(status: string): 'ok' | 'run' | 'wait' | 'warn' | 'err
 export function badgeLabel(status: string): string {
   switch (status) {
     case 'exists':
-      return '已存在';
+      return i18n.t('tasks:task.badge.exists');
     case 'mismatch':
-      return '错位';
+      return i18n.t('tasks:task.badge.mismatch');
     case 'ambiguous':
-      return '歧义';
+      return i18n.t('tasks:task.badge.ambiguous');
     case 'err':
     case 'error':
-      return '失败';
+      return i18n.t('tasks:task.badge.err');
     case 'ok':
-      return '完成';
+      return i18n.t('tasks:task.badge.ok');
     case 'run':
-      return '进行中';
+      return i18n.t('tasks:task.badge.run');
     case 'warn':
-      return '注意';
+      return i18n.t('tasks:task.badge.warn');
     default:
       return status;
   }

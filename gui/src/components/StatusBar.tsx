@@ -3,6 +3,7 @@
  */
 
 import { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { useUiStore } from '../store/uiStore';
 import { useUpdateStore } from '../store/updateStore';
@@ -37,7 +38,7 @@ const Pop = styled.div`
   position: absolute;
   right: var(--bvt-s3);
   bottom: 32px;
-  z-index: 20;
+  z-index: var(--bvt-z-popover);
   min-width: 300px;
   max-width: 440px;
   padding: var(--bvt-s2);
@@ -56,6 +57,29 @@ const PopRow = styled.div`
   font-size: var(--bvt-fz-sm);
   .lab { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .meta { flex: none; color: var(--bvt-text2); font-variant-numeric: tabular-nums; }
+`;
+
+const PopRowMain = styled.button`
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--bvt-s2);
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: var(--bvt-radius-sm);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color 160ms var(--bvt-ease);
+  &:hover { color: var(--bvt-accent); }
+  &:focus-visible {
+    outline: 2px solid var(--bvt-accent);
+    outline-offset: 2px;
+  }
+  .lab { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 `;
 
 const PopFooter = styled.div`
@@ -92,6 +116,7 @@ function statusBarKey(tasks: Record<string, TaskRecord>): string {
 }
 
 export function StatusBar() {
+  const { t } = useTranslation(['nav', 'common']);
   const status = useUiStore((s) => s.status);
   const goTo = useUiStore((s) => s.goTo);
   const info = useUpdateStore((s) => s.info);
@@ -111,65 +136,67 @@ export function StatusBar() {
       <StatusText>{status || '\u00A0'}</StatusText>
       {n > 0 && (
         <TextButton type="button" onClick={() => setOpen((v) => !v)}>
-          {n} 个任务进行中
+          {t('nav:statusBar.runningTasks', { count: n })}
         </TextButton>
       )}
       {n === 0 && list.length > 0 && (
         <TextButton type="button" onClick={() => setOpen((v) => !v)}>
-          {list.length} 个任务可重试
+          {t('nav:statusBar.retryableTasks', { count: list.length })}
         </TextButton>
       )}
       {info?.has_update && (
         <TextButton type="button" onClick={() => goTo('settings')}>
-          {info.remote_version} 可更新
+          {t('nav:statusBar.updateAvailable', { version: info.remote_version })}
         </TextButton>
       )}
       {open && (
         <Pop>
-          {list.length === 0 && <PopRow>没有进行中的任务</PopRow>}
-          {list.map(([id, t]) => {
-            const dl = isDownloadKind(t.kind);
+          {list.length === 0 && <PopRow>{t('nav:statusBar.noRunningTasks')}</PopRow>}
+          {list.map(([id, tItem]) => {
+            const dl = isDownloadKind(tItem.kind);
             return (
-              <PopRow
-                key={id}
-                style={dl ? { cursor: 'pointer' } : undefined}
-                onClick={
-                  dl
-                    ? () => {
-                        setOpen(false);
-                        goTo('downloads');
-                      }
-                    : undefined
-                }
-              >
-                <span className="lab">{t.label}</span>
-                <span className="meta">{taskProgressLabel(t)}</span>
-                {t.status === 'running' && (
+              <PopRow key={id}>
+                {dl ? (
+                  <PopRowMain
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      goTo('downloads');
+                    }}
+                  >
+                    <span className="lab">{tItem.label}</span>
+                    <span className="meta">{taskProgressLabel(tItem)}</span>
+                  </PopRowMain>
+                ) : (
+                  <>
+                    <span className="lab">{tItem.label}</span>
+                    <span className="meta">{taskProgressLabel(tItem)}</span>
+                  </>
+                )}
+                {tItem.status === 'running' && (
                   <TextButton
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
+                    onClick={() => {
                       void cancelTask(id);
                     }}
                   >
-                    取消
+                    {t('common:actions.cancel')}
                   </TextButton>
                 )}
-                {t.status === 'done' && failedItems(t).length > 0 && (
+                {tItem.status === 'done' && failedItems(tItem).length > 0 && (
                   <TextButton
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
+                    onClick={() => {
                       void retryFailed(id);
                     }}
                   >
-                    重试
+                    {t('common:actions.retry')}
                   </TextButton>
                 )}
               </PopRow>
             );
           })}
-          {list.some(([, t]) => isDownloadKind(t.kind)) && (
+          {list.some(([, tItem]) => isDownloadKind(tItem.kind)) && (
             <PopFooter>
               <TextButton
                 type="button"
@@ -178,7 +205,7 @@ export function StatusBar() {
                   goTo('downloads');
                 }}
               >
-                前往下载管理
+                {t('nav:statusBar.openDownloads')}
               </TextButton>
             </PopFooter>
           )}

@@ -1,20 +1,23 @@
 /**
- * 主题系统：三主题 × 亮/暗 = 六套配色。
+ * 主题系统：四主题 × 亮/暗 = 八套配色。
  *
- * 朱印＝宣纸印泥，鎏金＝骨色金缮，古纹＝青瓷青铜。
+ * 素墨/霜白＝现代高对比中性色，朱印＝宣纸印泥，鎏金＝骨色金缮，古纹＝青瓷青铜。
  * 通过 CSS variables 注入，styled-components 组件消费 var()。
  */
 
-export type ThemeName = 'zhuyin' | 'liujin' | 'guwen';
+export type ThemeName = 'sumo' | 'zhuyin' | 'liujin' | 'guwen';
 export type ThemeMode = 'light' | 'dark';
+export type ModePref = ThemeMode | 'system';
 
 export const THEME_NAMES: Record<ThemeName, string> = {
+  sumo: '素墨 / 霜白',
   zhuyin: '朱印',
   liujin: '鎏金',
   guwen: '古纹',
 };
 
 export const THEME_HINTS: Record<ThemeName, string> = {
+  sumo: '素墨 · 霜白 · 青靛',
   zhuyin: '印泥 · 方折 · 宣纸',
   liujin: '金缮 · 青海波 · 漆',
   guwen: '云雷 · 青铜 · 叶脉',
@@ -43,13 +46,13 @@ export function isAppIconId(v: string): v is AppIconId {
   return v === 'default' || v === 'zhuyin' || v === 'liujin' || v === 'guwen';
 }
 
-export const THEME_ORDER: ThemeName[] = ['zhuyin', 'liujin', 'guwen'];
+export const THEME_ORDER: ThemeName[] = ['sumo', 'zhuyin', 'liujin', 'guwen'];
 
 export function motifSidebarSrc(theme: ThemeName, mode: ThemeMode): string {
   return `/motifs/${theme}-sidebar${mode === 'dark' ? '-dark' : ''}.jpg`;
 }
 
-export const DEFAULT_THEME: ThemeName = 'zhuyin';
+export const DEFAULT_THEME: ThemeName = 'sumo';
 
 export interface ThemePalette {
   bg: string;
@@ -90,6 +93,32 @@ export const BTN_TEXT = '#FAFAFA';
  * 暗色下必须比 accent 更亮，否则暗底浅字会糊成一团。
  */
 export const THEMES: Record<ThemeName, Record<ThemeMode, ThemePalette>> = {
+  sumo: {
+    light: {
+      bg: '#F7F7F5', surface: '#FFFFFF', surface2: '#EFEFEA',
+      text: '#16181A', text2: '#4F555C', text3: '#7C838B',
+      border: '#DCDFD9', border2: '#EAECE8', hover: '#EDEFEA', inputBg: '#FFFFFF',
+      accent: '#2A5F7A', accentDeep: '#1C455A', accentLight: '#E4EFF5',
+      btnFill: '#2A5F7A', btnFillHover: '#214E66', btnFillPress: '#193D50',
+      onAccent: '#FFFFFF', onBtn: '#FFFFFF',
+      success: '#2B6E52', successL: '#E1F0E9',
+      warn: '#946319', warnL: '#F6ECD8',
+      danger: '#B83B32', dangerL: '#F8E5E3',
+      selBg: '#E4EFF5', selText: '#1C455A',
+    },
+    dark: {
+      bg: '#111315', surface: '#181B1E', surface2: '#202428',
+      text: '#ECEFF2', text2: '#A0A8B0', text3: '#6E7780',
+      border: '#2C3238', border2: '#22272C', hover: '#252A30', inputBg: '#14171A',
+      accent: '#5DA3C2', accentDeep: '#9CD0E6', accentLight: '#1A2B34',
+      btnFill: '#326F8C', btnFillHover: '#3D81A1', btnFillPress: '#275B74',
+      onAccent: '#0D1114', onBtn: '#FFFFFF',
+      success: '#5BA882', successL: '#172921',
+      warn: '#D4A44E', warnL: '#2B2314',
+      danger: '#E06C65', dangerL: '#2E1B1A',
+      selBg: '#1A2B34', selText: '#9CD0E6',
+    },
+  },
   zhuyin: {
     light: {
       bg: '#F5F2EC', surface: '#FFFFFF', surface2: '#EAE5DC',
@@ -170,9 +199,10 @@ export const THEMES: Record<ThemeName, Record<ThemeMode, ThemePalette>> = {
   },
 };
 
-export type MotifKind = 'zhuyin' | 'liujin' | 'guwen';
+export type MotifKind = ThemeName;
 
-export const DEFAULT_MODE_PER_THEME: Record<ThemeName, ThemeMode> = {
+export const DEFAULT_MODE_PER_THEME: Record<ThemeName, ModePref> = {
+  sumo: 'system',
   zhuyin: 'light',
   liujin: 'light',
   guwen: 'light',

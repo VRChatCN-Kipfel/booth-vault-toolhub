@@ -228,7 +228,14 @@ pub fn effective_sort(sort: &str, page: u32) -> (String, Option<String>) {
     if sort == "popularity" && page > 1 {
         (
             "new".to_string(),
-            Some("人气排序下站点忽略翻页，已改用新着排序取第 2 页起".to_string()),
+            Some(
+                crate::i18n::pick(
+                    "人气排序下站点忽略翻页，已改用新着排序取第 2 页起",
+                    "人気順ではページ送りが無視されるため、2ページ目以降は新着順を使用しました",
+                    "BOOTH ignores pagination for popularity sort; switched to newest sort from page 2",
+                )
+                .to_string(),
+            ),
         )
     } else {
         (sort.to_string(), None)
@@ -409,18 +416,10 @@ pub fn search_with(
     no_cache: bool,
 ) -> Result<Vec<SearchItem>, String> {
     let url = build_search_url(q);
-    let cache = crate::cache::shared();
     let scope = crate::cache::scope_of(crate::session::session_cookie().as_deref());
     let ttl = if no_cache { 0 } else { crate::cache::TTL_PAGE };
-    let r = crate::http::get_cached(
-        client,
-        &url,
-        default_headers(),
-        cache.as_deref(),
-        scope,
-        ttl,
-    )
-    .map_err(|e| format!("search request: {e}"))?;
+    let r = crate::http::get_cached_via_daemon(client, &url, default_headers(), scope, ttl)
+        .map_err(|e| format!("search request: {e}"))?;
     if !(200..300).contains(&r.status) {
         return Err(crate::http::describe_failure(
             "search",
@@ -433,12 +432,15 @@ pub fn search_with(
     let html = String::from_utf8_lossy(&r.body);
     // 登录页伪装成 200，必须在**解析与入库之前**拦住。
     if looks_like_login_page(&html) {
-        // 若这条是从缓存读出来的（历史版本写入的登录页），驱逐它，
-        // 否则用户会一直读到登录页直到 TTL 过期——这正是评审指出的危害。
-        if let Some(c) = cache.as_deref() {
-            c.remove(scope, &url);
+        if ttl > 0 {
+            crate::daemon::try_cached_remove(scope, &url);
         }
-        return Err("search: 返回登录页而非搜索结果，请到设置页填写有效 Cookie".to_string());
+        return Err(crate::i18n::pick(
+            "search: 返回登录页而非搜索结果，请到设置页填写有效 Cookie",
+            "search: 検索結果の代わりにログインページが返されました。設定画面で有効な Cookie を入力してください",
+            "search: got login page instead of search results; enter a valid Cookie in Settings",
+        )
+        .to_string());
     }
     let mut items = parse_search_html(&html);
     // BOOTH 不支持关键词排除，只能本地后置过滤。
@@ -462,18 +464,10 @@ pub fn search_with_count(
     no_cache: bool,
 ) -> Result<(Vec<SearchItem>, usize), String> {
     let url = build_search_url(q);
-    let cache = crate::cache::shared();
     let scope = crate::cache::scope_of(crate::session::session_cookie().as_deref());
     let ttl = if no_cache { 0 } else { crate::cache::TTL_PAGE };
-    let r = crate::http::get_cached(
-        client,
-        &url,
-        default_headers(),
-        cache.as_deref(),
-        scope,
-        ttl,
-    )
-    .map_err(|e| format!("search request: {e}"))?;
+    let r = crate::http::get_cached_via_daemon(client, &url, default_headers(), scope, ttl)
+        .map_err(|e| format!("search request: {e}"))?;
     if !(200..300).contains(&r.status) {
         return Err(crate::http::describe_failure(
             "search",
@@ -485,10 +479,15 @@ pub fn search_with_count(
     }
     let html = String::from_utf8_lossy(&r.body);
     if looks_like_login_page(&html) {
-        if let Some(c) = cache.as_deref() {
-            c.remove(scope, &url);
+        if ttl > 0 {
+            crate::daemon::try_cached_remove(scope, &url);
         }
-        return Err("search: 返回登录页而非搜索结果，请到设置页填写有效 Cookie".to_string());
+        return Err(crate::i18n::pick(
+            "search: 返回登录页而非搜索结果，请到设置页填写有效 Cookie",
+            "search: 検索結果の代わりにログインページが返されました。設定画面で有効な Cookie を入力してください",
+            "search: got login page instead of search results; enter a valid Cookie in Settings",
+        )
+        .to_string());
     }
     let parsed = parse_search_html(&html);
     let parsed_count = parsed.len();

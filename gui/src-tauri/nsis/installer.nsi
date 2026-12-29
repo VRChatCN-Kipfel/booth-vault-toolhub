@@ -17,7 +17,9 @@ ManifestDPIAware true
 ;   (1) MUI_PAGE_COMPONENTS + 4 optional sections (CLI/MCP/Shell/PATH), default on;
 ;   (2) core sections prefixed with "-" are hidden; the 3 booth binaries are
 ;       installed from absolute paths defined in the generated {project_out}/nsis/generated.nsh;
-;   (3) PATH uses the EnVar plugin (dll pre-staged to {project_out}/nsis/plugins/).
+;   (3) PATH uses the EnVar plugin (dll pre-staged to {project_out}/nsis/plugins/);
+;   (4) StopVaultDaemon stops the resident booth vault-daemon before replacing or
+;       deleting booth.exe on upgrade and uninstall.
 ; Add in `dpiAwareness` `PerMonitorV2` to manifest for Windows 10 1607+ (note this should not affect lower versions since they should be able to ignore this and pick up `dpiAware` `true` set by `ManifestDPIAware true`)
 ; Currently undocumented on NSIS's website but is in the Docs folder of source tree, see
 ; https://github.com/kichik/nsis/blob/5fc0b87b819a9eec006df4967d08e522ddd651c9/Docs/src/attributes.but#L286-L300
@@ -663,6 +665,22 @@ Section "-WebView2"
   ${EndIf}
 SectionEnd
 
+; Stop resident booth vault-daemon before replacing or deleting booth.exe.
+; Tries graceful `booth vault daemon stop` (5s timeout) and falls back to
+; terminating any lingering vault-daemon PID launched from this $INSTDIR\booth.exe.
+!macro StopVaultDaemon
+  ${If} ${FileExists} "$INSTDIR\booth.exe"
+    nsExec::ExecToStack /TIMEOUT=5000 '"$INSTDIR\booth.exe" vault daemon stop'
+    Pop $0
+    Pop $1
+    ClearErrors
+    nsExec::ExecToStack /TIMEOUT=5000 `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "$$e=[IO.Path]::Combine('$INSTDIR'.TrimEnd('\','/'),'booth.exe'); if (Get-Process booth -EA 0) { $$f='Name=' + [char]39 + 'booth.exe' + [char]39; $$n=if ('$0' -eq '0') { 15 } else { 1 }; for ($$i=0; $$i -lt $$n; $$i++) { $$p=@(Get-CimInstance Win32_Process -Filter $$f -EA 0 | Where-Object { $$_.ExecutablePath -ieq $$e -and $$_.CommandLine -match 'vault-daemon' }); if (!$$p.Count) { break }; if ($$i -lt ($$n - 1)) { Start-Sleep -Milliseconds 100 } else { $$p | ForEach-Object { Stop-Process $$_.ProcessId -Force -EA 0 } } } }"`
+    Pop $0
+    Pop $1
+    ClearErrors
+  ${EndIf}
+!macroend
+
 Section "-Install"
   SetOutPath $INSTDIR
 
@@ -671,6 +689,7 @@ Section "-Install"
   !endif
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro StopVaultDaemon
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
@@ -846,6 +865,7 @@ Section Uninstall
   !endif
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro StopVaultDaemon
 
   ; Delete the app directory and its content from disk
   ; Copy main executable

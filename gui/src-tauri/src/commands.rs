@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use engine::config::{
     AppConfig, GuiSettings, apply_gui_settings, default_rate_limit_secs, gui_settings_from_config,
@@ -29,6 +29,10 @@ impl TaskRegistry {
         for flag in registry_lock(&self.0).values() {
             flag.store(true, Ordering::Release);
         }
+    }
+
+    pub fn active_count(&self) -> usize {
+        registry_lock(&self.0).len()
     }
 }
 
@@ -94,8 +98,14 @@ fn resolve_root(
     config: &AppConfig,
     arg: Option<&str>,
 ) -> Result<engine::config::ResolvedRoot, String> {
-    engine::config::resolve_download_root_str(config, arg)
-        .ok_or_else(|| "未指定输出目录（设置页配置或传参）".to_string())
+    engine::config::resolve_download_root_str(config, arg).ok_or_else(|| {
+        engine::i18n::pick(
+            "未指定输出目录（设置页配置或传参）",
+            "出力先フォルダが指定されていません（設定画面で指定してください）",
+            "No output folder specified (configure it in Settings or pass a path)",
+        )
+        .to_string()
+    })
 }
 
 /// 注册任务，返回 (task_id, cancel_flag)。
@@ -151,7 +161,12 @@ impl Drop for JobGuard {
         if !self.done {
             let _ = self.on_event.send(ProgressEvent::ItemError {
                 id: String::new(),
-                message: "任务异常终止".to_string(),
+                message: engine::i18n::pick(
+                    "任务异常终止",
+                    "タスクが異常終了しました",
+                    "Task terminated unexpectedly",
+                )
+                .to_string(),
             });
             let _ = self.on_event.send(ProgressEvent::Finished {
                 done: 0,
@@ -268,7 +283,13 @@ pub fn download(
                 Err(e) => {
                     let _ = on_event.send(ProgressEvent::ItemError {
                         id: sub,
-                        message: format!("店铺翻页失败: {e}"),
+                        message: match engine::i18n::current_locale() {
+                            engine::i18n::Locale::ZhCn => format!("店铺翻页失败: {e}"),
+                            engine::i18n::Locale::Ja => {
+                                format!("ショップ一覧の取得に失敗しました: {e}")
+                            }
+                            engine::i18n::Locale::En => format!("Failed to fetch shop pages: {e}"),
+                        },
                     });
                     let _ = on_event.send(ProgressEvent::Finished {
                         done: 0,
@@ -312,7 +333,12 @@ pub fn download(
                 Ok(res) if !res.has_free => {
                     let _ = on_event.send(ProgressEvent::ItemDone {
                         id: item_id.clone(),
-                        message: "无免费文件".to_string(),
+                        message: engine::i18n::pick(
+                            "无免费文件",
+                            "無料ファイルなし",
+                            "No free files",
+                        )
+                        .to_string(),
                         status: "warn".to_string(),
                         path: None,
                         price: None,
@@ -322,7 +348,12 @@ pub fn download(
                     d += 1;
                     let _ = on_event.send(ProgressEvent::ItemDone {
                         id: item_id.clone(),
-                        message: "已存在跳过".to_string(),
+                        message: engine::i18n::pick(
+                            "已存在跳过",
+                            "既存のためスキップ",
+                            "Already exists, skipped",
+                        )
+                        .to_string(),
                         status: "exists".to_string(),
                         path: Some(res.folder.display().to_string()),
                         price: None,
@@ -332,7 +363,8 @@ pub fn download(
                     d += 1;
                     let _ = on_event.send(ProgressEvent::ItemDone {
                         id: item_id.clone(),
-                        message: "已下载".to_string(),
+                        message: engine::i18n::pick("已下载", "ダウンロード済み", "Downloaded")
+                            .to_string(),
                         status: "ok".to_string(),
                         path: Some(res.folder.display().to_string()),
                         price: None,
@@ -580,7 +612,12 @@ pub fn organize(
                 failed += 1;
                 let _ = on_event.send(ProgressEvent::ItemError {
                     id: path_str.clone(),
-                    message: "文件名中未找到 7 位数字 BOOTH ID".to_string(),
+                    message: engine::i18n::pick(
+                        "文件名中未找到 7 位数字 BOOTH ID",
+                        "ファイル名に 7 桁の BOOTH ID が見つかりません",
+                        "No 7-digit BOOTH ID found in filename",
+                    )
+                    .to_string(),
                 });
                 continue;
             }
@@ -735,7 +772,12 @@ pub fn search(
                             failed += 1;
                             let _ = on_event.send(ProgressEvent::ItemError {
                                 id: path_str.clone(),
-                                message: "未找到匹配商品".to_string(),
+                                message: engine::i18n::pick(
+                                    "未找到匹配商品",
+                                    "一致する商品が見つかりません",
+                                    "No matching item found",
+                                )
+                                .to_string(),
                             });
                         }
                     }
@@ -1022,7 +1064,13 @@ pub fn version_audit(
         let mut updateable = 0usize;
         let mut seen = 0usize;
         let mut cancelled_now = false;
-        let _ = engine::audit::version_audit_with_progress(
+        let mut compared_status: HashMap<String, engine::daemon::VersionStatusUpdate> =
+            HashMap::new();
+        let checked_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let infos = engine::audit::version_audit_with_progress(
             &base_path,
             rate_limit,
             |id| engine::fetch::fetch_item(&client, id).map_err(|e| e.to_string()),
@@ -1046,6 +1094,16 @@ pub fn version_audit(
                         updateable: is_updateable,
                     } => {
                         seen += 1;
+                        compared_status.insert(
+                            dir.id.clone(),
+                            engine::daemon::VersionStatusUpdate {
+                                item_id: dir.id.clone(),
+                                remote_version: (!official.is_empty())
+                                    .then(|| official.to_string()),
+                                missing_free_count: 0,
+                                checked_at,
+                            },
+                        );
                         let local_s = if local.is_empty() { "-" } else { local };
                         let official_s = if official.is_empty() { "-" } else { official };
                         let _ = on_event.send(ProgressEvent::Log {
@@ -1070,6 +1128,17 @@ pub fn version_audit(
                 true
             },
         );
+        for info in infos {
+            if let Some(entry) = compared_status.get_mut(&info.id) {
+                entry.missing_free_count = info.missing;
+            }
+        }
+        if !compared_status.is_empty()
+            && let Ok(mut daemon) = engine::daemon::DaemonClient::connect_or_spawn()
+        {
+            let updates: Vec<_> = compared_status.into_values().collect();
+            let _ = daemon.vault_update_version_status(&base_path, updates);
+        }
         if cancelled_now {
             let _ = on_event.send(ProgressEvent::Cancelled);
         } else {
@@ -1374,7 +1443,7 @@ pub struct LibraryRow {
     pub path: String,
 }
 
-/// list_library：本地扫描库存，不联网。
+/// list_library：本地扫描库存，不联网（经 daemon 独占读写 `library-index.json`）。
 #[tauri::command]
 pub async fn list_library(
     base: Option<String>,
@@ -1391,14 +1460,9 @@ pub async fn list_library(
             }
             return Err(format!("FATAL: {} 不存在", base_path.display()));
         }
-        // 走持久化索引：稳态下只 stat 各分类目录，不再逐商品扫一遍。
-        let cache = engine::config::library_cache_path();
-        Ok(
-            engine::audit::list_library_cached(
-                &base_path,
-                cache.as_deref(),
-                force.unwrap_or(false),
-            )
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        let items = client.list_library_cached(&base_path, force.unwrap_or(false))?;
+        Ok(items
             .into_iter()
             .map(|i| LibraryRow {
                 id: i.id,
@@ -1406,8 +1470,7 @@ pub async fn list_library(
                 category: i.category,
                 path: i.path.display().to_string(),
             })
-            .collect(),
-        )
+            .collect())
     })
     .await
     .map_err(|e| format!("扫描库存失败: {e}"))?
@@ -1465,7 +1528,11 @@ pub async fn preview_dir(dir: String, limit: Option<usize>) -> Result<serde_json
     tauri::async_runtime::spawn_blocking(move || {
         let dir = std::path::PathBuf::from(dir);
         if !dir.is_dir() {
-            return Err(format!("目录不存在：{}", dir.display()));
+            return Err(match engine::i18n::current_locale() {
+                engine::i18n::Locale::ZhCn => format!("目录不存在：{}", dir.display()),
+                engine::i18n::Locale::Ja => format!("フォルダが見つかりません：{}", dir.display()),
+                engine::i18n::Locale::En => format!("Folder not found: {}", dir.display()),
+            });
         }
         let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
             .map_err(|e| format!("读取目录失败：{e}"))?
@@ -1524,7 +1591,12 @@ pub fn backfill_free(
                 failed += 1;
                 let _ = on_event.send(ProgressEvent::ItemError {
                     id: folder,
-                    message: "目录名中未找到 7 位商品 ID".to_string(),
+                    message: engine::i18n::pick(
+                        "目录名中未找到 7 位商品 ID",
+                        "フォルダ名に 7 桁の商品 ID が見つかりません",
+                        "No 7-digit item ID found in folder name",
+                    )
+                    .to_string(),
                 });
                 continue;
             }
@@ -1668,6 +1740,194 @@ pub fn take_pending_deeplinks(
     pending.take_pending_notices()
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntakePasteInspection {
+    recognized: bool,
+    item_text: String,
+    shop: Option<String>,
+    deeplink_notices: Vec<crate::deeplink::DeeplinkNotice>,
+    errors: Vec<String>,
+}
+
+fn inspect_intake_paste_with(
+    pending: &crate::deeplink::PendingDeeplinks,
+    allow_official: bool,
+    text: String,
+) -> Result<IntakePasteInspection, String> {
+    if text.len() > 64 * 1024 {
+        return Err(engine::i18n::pick(
+            "粘贴内容超过 64 KiB，请在工作台粘贴框中分批处理",
+            "貼り付け内容が 64 KiB を超えています。分割して処理してください",
+            "Pasted content exceeds 64 KiB; split it into smaller batches",
+        )
+        .to_string());
+    }
+    let parsed =
+        engine::download_input::resolve_download_request(std::slice::from_ref(&text), None);
+    let item_text = parsed
+        .item_ids
+        .iter()
+        .map(|id| format!("https://booth.pm/ja/items/{id}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let errors = parsed
+        .errors
+        .iter()
+        .map(|error| error.message.clone())
+        .collect();
+    let shop =
+        if parsed.item_ids.is_empty() && parsed.deeplinks.is_empty() && parsed.errors.is_empty() {
+            engine::download_input::parse_booth_shop_url(&text)
+        } else {
+            parsed.shop
+        };
+    let mut notices = Vec::new();
+    for link in engine::download_input::validated_paste_deeplinks(&text) {
+        if let crate::deeplink::IngestOutcome::Emit(notice) =
+            pending.ingest_validated(link, allow_official)
+        {
+            notices.push(notice);
+        }
+    }
+    Ok(IntakePasteInspection {
+        recognized: !item_text.is_empty() || shop.is_some() || !notices.is_empty(),
+        item_text,
+        shop,
+        deeplink_notices: notices,
+        errors,
+    })
+}
+
+#[tauri::command]
+pub fn inspect_intake_paste(
+    pending: State<'_, crate::deeplink::PendingDeeplinks>,
+    text: String,
+) -> Result<IntakePasteInspection, String> {
+    let allow_official = engine::config::allow_official_protocol_takeover(&load_config());
+    inspect_intake_paste_with(&pending, allow_official, text)
+}
+
+#[tauri::command]
+pub fn repair_icons(
+    registry: State<'_, TaskRegistry>,
+    dirs: Vec<String>,
+    on_event: Channel<ProgressEvent>,
+) -> Result<String, String> {
+    let config = load_config();
+    let root = resolve_root(&config, None)?.path;
+    let mut items = Vec::new();
+    for raw in dirs {
+        let dir = std::path::PathBuf::from(raw);
+        if !crate::cover_proto::validate_path_in_root(&dir, &root) || !dir.is_dir() {
+            return Err(engine::i18n::pick(
+                "待修复目录不存在或不在当前归档库内",
+                "修復対象フォルダが存在しないか、現在のライブラリ外です",
+                "Target folder does not exist or is outside the active library",
+            )
+            .to_string());
+        }
+        let Some(name) = dir.file_name().and_then(|name| name.to_str()) else {
+            return Err(engine::i18n::pick(
+                "待修复目录名不是有效 UTF-8",
+                "フォルダ名が有効な UTF-8 ではありません",
+                "Target folder name is not valid UTF-8",
+            )
+            .to_string());
+        };
+        let Some((id, title)) = engine::audit::id_dir_of(name) else {
+            return Err(match engine::i18n::current_locale() {
+                engine::i18n::Locale::ZhCn => format!("待修复目录缺少商品 ID：{}", dir.display()),
+                engine::i18n::Locale::Ja => {
+                    format!("フォルダ名に商品 ID がありません：{}", dir.display())
+                }
+                engine::i18n::Locale::En => {
+                    format!("Folder is missing an item ID: {}", dir.display())
+                }
+            });
+        };
+        items.push((id, title, dir));
+    }
+    Ok(spawn_job(&registry, on_event.clone(), move |flag| {
+        let _ = on_event.send(ProgressEvent::TaskStarted { total: items.len() });
+        let mut done = 0;
+        let mut failed = 0;
+        for (id, title, dir) in items {
+            if cancelled(&flag) {
+                let _ = on_event.send(ProgressEvent::Cancelled);
+                return;
+            }
+            let cover = dir.join(engine::audit::COVER_FILENAME);
+            let report = if !cover.is_file() {
+                Err(engine::i18n::pick(
+                    "缺少 cover.jpg，未修改目录",
+                    "cover.jpg がないためフォルダを変更しませんでした",
+                    "Missing cover.jpg; folder was not modified",
+                )
+                .to_string())
+            } else {
+                icon_fn(&cover, &dir)
+            };
+            match report {
+                Ok(()) => {
+                    done += 1;
+                    let _ = on_event.send(ProgressEvent::ItemDone {
+                        id,
+                        message: format!("{title} · 三件套已修复"),
+                        status: "ok".to_string(),
+                        path: Some(dir.display().to_string()),
+                        price: None,
+                    });
+                }
+                Err(error) => {
+                    failed += 1;
+                    let _ = on_event.send(ProgressEvent::ItemError { id, message: error });
+                }
+            }
+        }
+        let _ = on_event.send(ProgressEvent::Finished {
+            done,
+            failed,
+            updateable: 0,
+        });
+    }))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartExtensionPingResponse {
+    pub nonce: String,
+    pub url: String,
+    pub expires_in_ms: u64,
+}
+
+#[tauri::command]
+pub fn start_extension_ping(
+    app: AppHandle,
+    pending_pings: State<'_, crate::deeplink::PendingPings>,
+    item_id: Option<String>,
+) -> Result<StartExtensionPingResponse, String> {
+    let safe_id = item_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 12 && s.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or("0");
+    let nonce = pending_pings.issue_nonce();
+    let url = format!("https://booth.pm/ja/items/{safe_id}#bvt_ping={nonce}");
+    tauri_plugin_opener::OpenerExt::opener(&app)
+        .open_url(&url, None::<&str>)
+        .map_err(|e| match engine::i18n::current_locale() {
+            engine::i18n::Locale::ZhCn => format!("无法打开浏览器：{e}"),
+            engine::i18n::Locale::Ja => format!("ブラウザを開けませんでした：{e}"),
+            engine::i18n::Locale::En => format!("Failed to open browser: {e}"),
+        })?;
+    Ok(StartExtensionPingResponse {
+        nonce,
+        url,
+        expires_in_ms: 60_000,
+    })
+}
+
 #[tauri::command]
 pub fn dismiss_deeplink(
     pending: State<'_, crate::deeplink::PendingDeeplinks>,
@@ -1689,7 +1949,14 @@ pub fn confirm_deeplink_download(
     let config = load_config();
     let out_root = resolve_root(&config, out.as_deref())?.path;
     let Some(dl) = pending.take_token(&token) else {
-        return Err("该深链下载请求已失效或已处理，请从浏览器重新点击".to_string());
+        return Err(
+            engine::i18n::pick(
+                "该深链下载请求已失效或已处理，请从浏览器重新点击",
+                "このディープリンク要求は期限切れか処理済みです。ブラウザからもう一度押してください",
+                "This deeplink request has expired or was already handled. Click Download again in your browser.",
+            )
+            .to_string(),
+        );
     };
     let cookie = resolve_cookie(cookie.as_deref(), &config);
     let rate_limit = config
@@ -1781,10 +2048,951 @@ pub fn set_portable_protocol_registration(
     crate::protocol_reg::set_portable_protocol_registration(register)
 }
 
+#[tauri::command]
+pub fn get_extension_policy_status() -> crate::extension_policy::ExtensionPolicyStatus {
+    crate::extension_policy::get_policy_status()
+}
+
+#[tauri::command]
+pub fn write_extension_allowlist(
+    browser: String,
+    extension_id: String,
+) -> Result<crate::extension_policy::AllowlistWriteResult, String> {
+    let target = crate::extension_policy::BrowserTarget::parse(&browser)?;
+    crate::extension_policy::write_extension_allowlist(target, &extension_id)
+}
+
+#[tauri::command]
+pub fn remove_extension_allowlist(browser: String) -> Result<bool, String> {
+    let target = crate::extension_policy::BrowserTarget::parse(&browser)?;
+    crate::extension_policy::remove_extension_allowlist(target)
+}
+
+#[tauri::command]
+pub fn open_browser_extensions_page(browser: String) -> Result<bool, String> {
+    let target = crate::extension_policy::BrowserTarget::parse(&browser)?;
+    crate::extension_policy::open_browser_extensions_page(target)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserscriptUrlInfo {
+    pub url: String,
+    pub available: bool,
+    pub source_path: Option<String>,
+}
+
+#[tauri::command]
+pub fn get_userscript_install_url(
+    server: State<'_, crate::extension_server::ExtensionLoopbackServer>,
+) -> Result<UserscriptUrlInfo, String> {
+    let (url, available, source_path) = server.userscript_info()?;
+    Ok(UserscriptUrlInfo {
+        url,
+        available,
+        source_path,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallGuideOpenResult {
+    pub url: String,
+    pub launched: bool,
+}
+
+#[tauri::command]
+pub fn open_extension_install_guide(
+    app: AppHandle,
+    server: State<'_, crate::extension_server::ExtensionLoopbackServer>,
+    browser: String,
+    mode: String,
+    allowlist_state: Option<String>,
+) -> Result<InstallGuideOpenResult, String> {
+    let target = crate::extension_policy::BrowserTarget::parse(&browser)?;
+    let install_mode = crate::extension_server::InstallMode::parse(&mode)?;
+    let allowlist = allowlist_state
+        .as_deref()
+        .and_then(|raw| crate::extension_server::AllowlistState::parse(raw).ok());
+    match install_mode {
+        crate::extension_server::InstallMode::Crx
+        | crate::extension_server::InstallMode::Firefox => {
+            let _ = crate::extension_server::reveal_extension_asset(install_mode);
+        }
+        crate::extension_server::InstallMode::Unpacked => {
+            let _ = crate::extension_server::sync_unpacked_extension();
+        }
+        crate::extension_server::InstallMode::Userscript => {}
+    }
+    let url = server.build_install_url(target, install_mode, allowlist)?;
+    let launched = match crate::extension_policy::open_browser_url(target, &url)? {
+        true => true,
+        false => tauri_plugin_opener::OpenerExt::opener(&app)
+            .open_url(&url, None::<&str>)
+            .is_ok(),
+    };
+    Ok(InstallGuideOpenResult { url, launched })
+}
+
+fn nearest_existing_dir(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut cur = path;
+    loop {
+        if cur.is_dir() {
+            return Some(cur.to_path_buf());
+        }
+        if cur.is_file() {
+            return cur.parent().map(std::path::Path::to_path_buf);
+        }
+        cur = cur.parent()?;
+    }
+}
+
+fn query_disk_free_bytes(dir: &std::path::Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        use windows::core::PCWSTR;
+
+        let mut wide: Vec<u16> = dir.as_os_str().encode_wide().collect();
+        wide.push(0);
+        let mut free_bytes: u64 = 0;
+        let res = unsafe {
+            GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free_bytes), None, None)
+        };
+        res.is_ok().then_some(free_bytes)
+    }
+
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let cpath = CString::new(dir.as_os_str().as_bytes()).ok()?;
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::statvfs(cpath.as_ptr(), &mut stat) };
+        if rc != 0 {
+            return None;
+        }
+        #[allow(clippy::useless_conversion, clippy::unnecessary_fallible_conversions)]
+        let frsize = u64::try_from(stat.f_frsize).unwrap_or(0);
+        #[allow(clippy::useless_conversion, clippy::unnecessary_fallible_conversions)]
+        let bsize = u64::try_from(stat.f_bsize).unwrap_or(0);
+        #[allow(clippy::useless_conversion, clippy::unnecessary_fallible_conversions)]
+        let avail = u64::try_from(stat.f_bavail).unwrap_or(0);
+        let block_size = if frsize > 0 { frsize } else { bsize };
+        Some(avail.saturating_mul(block_size))
+    }
+
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
+#[tauri::command]
+pub async fn get_disk_free_space(path: String) -> Result<Option<u64>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let Some(existing) = nearest_existing_dir(std::path::Path::new(trimmed)) else {
+            return Ok(None);
+        };
+        Ok(query_disk_free_bytes(&existing))
+    })
+    .await
+    .map_err(|e| format!("查询磁盘剩余空间失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_daemon_status() -> Result<engine::daemon::DaemonStatus, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        client.status()
+    })
+    .await
+    .map_err(|e| format!("查询 daemon 状态失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_list_items(
+    base: Option<String>,
+    query: Option<String>,
+    sort: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let config = load_config();
+    let resolved = resolve_root(&config, base.as_deref())?;
+    let base_path = resolved.path;
+    let source = resolved.source;
+    let sort_order = match sort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => s.parse::<engine::vault::SortOrder>()?,
+        None => engine::vault::SortOrder::AddedDesc,
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        if !base_path.is_dir() {
+            if source == engine::config::RootSource::Default {
+                return Ok(serde_json::json!({
+                    "items": [],
+                    "fallback_from_index": false,
+                }));
+            }
+            return Err(format!("FATAL: {} 不存在", base_path.display()));
+        }
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        let (items, fallback_from_index) =
+            client.vault_list_items(&base_path, query.as_deref(), sort_order)?;
+        Ok(serde_json::json!({
+            "items": items,
+            "fallback_from_index": fallback_from_index,
+        }))
+    })
+    .await
+    .map_err(|e| format!("读取藏品列表失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_get_item(
+    base: Option<String>,
+    item_id: String,
+) -> Result<Option<engine::vault::EffectiveItem>, String> {
+    let config = load_config();
+    let resolved = resolve_root(&config, base.as_deref())?;
+    let base_path = resolved.path;
+    let source = resolved.source;
+    tauri::async_runtime::spawn_blocking(move || {
+        if !base_path.is_dir() {
+            if source == engine::config::RootSource::Default {
+                return Ok(None);
+            }
+            return Err(format!("FATAL: {} 不存在", base_path.display()));
+        }
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        client.vault_get_item(&base_path, &item_id)
+    })
+    .await
+    .map_err(|e| format!("读取藏品详情失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_suggest_completions(
+    base: Option<String>,
+    input: String,
+    cursor: usize,
+    limit: Option<usize>,
+) -> Result<Vec<engine::query::CompletionItem>, String> {
+    let config = load_config();
+    let resolved = resolve_root(&config, base.as_deref())?;
+    let base_path = resolved.path;
+    let source = resolved.source;
+    let limit = limit.unwrap_or(20);
+    tauri::async_runtime::spawn_blocking(move || {
+        if !base_path.is_dir() {
+            if source == engine::config::RootSource::Default {
+                return Ok(Vec::new());
+            }
+            return Err(format!("FATAL: {} 不存在", base_path.display()));
+        }
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        client.vault_suggest_completions(&base_path, &input, cursor, limit)
+    })
+    .await
+    .map_err(|e| format!("查询自动补全失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_migrate_batch(
+    base: Option<String>,
+    max_items: Option<usize>,
+    force_rescan: Option<bool>,
+) -> Result<engine::vault::MigrationBatchReport, String> {
+    let config = load_config();
+    let resolved = resolve_root(&config, base.as_deref())?;
+    let base_path = resolved.path;
+    let source = resolved.source;
+    let max_items = max_items.unwrap_or(200);
+    let force_rescan = force_rescan.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        if !base_path.is_dir() {
+            if source == engine::config::RootSource::Default {
+                return Ok(engine::vault::MigrationBatchReport::default());
+            }
+            return Err(format!("FATAL: {} 不存在", base_path.display()));
+        }
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        client.vault_migrate_batch(&base_path, max_items, force_rescan)
+    })
+    .await
+    .map_err(|e| format!("批量迁移失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_set_overrides(
+    base: Option<String>,
+    item_id: String,
+    overrides: engine::vault::UserOverrides,
+) -> Result<(), String> {
+    let config = load_config();
+    let base_path = resolve_root(&config, base.as_deref())?.path;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        client.vault_set_overrides(&base_path, &item_id, overrides)
+    })
+    .await
+    .map_err(|e| format!("保存用户覆写失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_list_lists() -> Result<Vec<engine::vault::VaultList>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        client.vault_list_lists()
+    })
+    .await
+    .map_err(|e| format!("读取合集列表失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_upsert_list(list: engine::vault::VaultList) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        client.vault_upsert_list(list)
+    })
+    .await
+    .map_err(|e| format!("保存合集失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_delete_list(list_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        client.vault_delete_list(&list_id)
+    })
+    .await
+    .map_err(|e| format!("删除合集失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_start_enrich(
+    base: Option<String>,
+    item_ids: Option<Vec<String>>,
+) -> Result<String, String> {
+    let config = load_config();
+    let base_path = resolve_root(&config, base.as_deref())?.path;
+    let rate_limit = config
+        .rate_limit_secs
+        .unwrap_or_else(default_rate_limit_secs);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        client.vault_start_enrich(&base_path, item_ids, rate_limit)
+    })
+    .await
+    .map_err(|e| format!("启动元数据补齐失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_job_status(
+    job_id: String,
+) -> Result<Option<engine::daemon::DaemonJobInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        client.vault_job_status(&job_id)
+    })
+    .await
+    .map_err(|e| format!("查询后台任务状态失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_cancel_job(job_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        client.vault_cancel_job(&job_id)
+    })
+    .await
+    .map_err(|e| format!("取消后台任务失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_stats() -> Result<engine::vault::VaultStats, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        client.vault_stats()
+    })
+    .await
+    .map_err(|e| format!("读取索引统计失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_check() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        let (ok, detail) = client.vault_check()?;
+        Ok(serde_json::json!({ "ok": ok, "detail": detail }))
+    })
+    .await
+    .map_err(|e| format!("检查索引完整性失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_compact() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        client.vault_compact()
+    })
+    .await
+    .map_err(|e| format!("压缩索引库失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_export_backup(dest_path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = dest_path.trim();
+        if trimmed.is_empty() {
+            return Err(engine::i18n::pick(
+                "导出路径不能为空",
+                "エクスポート先パスは空にできません",
+                "Export path cannot be empty",
+            )
+            .to_string());
+        }
+        let dest = std::path::PathBuf::from(trimmed);
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        let data = client.vault_export()?;
+        let json = serde_json::to_string_pretty(&data)
+            .map_err(|e| format!("序列化备份 JSON 失败: {e}"))?;
+        if let Some(parent) = dest.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建导出目录失败: {e}"))?;
+        }
+        let tmp = dest.with_extension(format!("json.tmp.{}", std::process::id()));
+        std::fs::write(&tmp, json).map_err(|e| format!("写入备份临时文件失败: {e}"))?;
+        if std::fs::rename(&tmp, &dest).is_err() {
+            let _ = std::fs::remove_file(&dest);
+            if let Err(e) = std::fs::rename(&tmp, &dest) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("保存备份文件失败: {e}"));
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("导出备份失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn vault_import_backup(src_path: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = src_path.trim();
+        if trimmed.is_empty() {
+            return Err(engine::i18n::pick(
+                "导入路径不能为空",
+                "インポート元パスは空にできません",
+                "Import path cannot be empty",
+            )
+            .to_string());
+        }
+        let text =
+            std::fs::read_to_string(trimmed).map_err(|e| format!("读取备份文件失败: {e}"))?;
+        let data: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("解析备份 JSON 失败: {e}"))?;
+        let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+        let (overrides, lists) = client.vault_import_backup(data)?;
+        Ok(serde_json::json!({ "overrides": overrides, "lists": lists }))
+    })
+    .await
+    .map_err(|e| format!("导入备份失败: {e}"))?
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemFileEntry {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    pub modified_at: u64,
+    pub ext: String,
+    pub is_archive: bool,
+    pub is_image: bool,
+}
+
+fn is_image_ext(ext: &str) -> bool {
+    matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp")
+}
+
+#[tauri::command]
+pub async fn list_item_files(dir_path: String) -> Result<Vec<ItemFileEntry>, String> {
+    let config = load_config();
+    let root = resolve_root(&config, None)?.path;
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = std::path::PathBuf::from(dir_path.trim());
+        if !crate::cover_proto::validate_path_in_root(&dir, &root) || !dir.is_dir() {
+            return Err(engine::i18n::pick(
+                "目录不存在或不在当前归档库内",
+                "フォルダが存在しないか、現在のライブラリ外です",
+                "Folder does not exist or is outside the active library",
+            )
+            .to_string());
+        }
+        let mut files = Vec::new();
+        let rd = std::fs::read_dir(&dir).map_err(|e| format!("读取目录失败: {e}"))?;
+        for entry in rd.filter_map(Result::ok) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.')
+                || name.eq_ignore_ascii_case("desktop.ini")
+                || name.eq_ignore_ascii_case("thumbs.db")
+            {
+                continue;
+            }
+            let path = entry.path();
+            if !crate::cover_proto::validate_path_in_root(&path, &root) {
+                continue;
+            }
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            let modified_at = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            files.push(ItemFileEntry {
+                is_archive: engine::integrity::is_checkable(&path),
+                is_image: is_image_ext(&ext),
+                name,
+                path: path.display().to_string(),
+                size: meta.len(),
+                modified_at,
+                ext,
+            });
+        }
+        files.sort_by(|a, b| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        Ok(files)
+    })
+    .await
+    .map_err(|e| format!("读取商品文件列表失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn preview_archive_tree(
+    archive_path: String,
+) -> Result<engine::integrity::ArchiveTreePreview, String> {
+    let config = load_config();
+    let root = resolve_root(&config, None)?.path;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::path::PathBuf::from(archive_path.trim());
+        if !crate::cover_proto::validate_path_in_root(&path, &root) || !path.is_file() {
+            return Err(engine::i18n::pick(
+                "压缩包不存在或不在当前归档库内",
+                "アーカイブが存在しないか、現在のライブラリ外です",
+                "Archive does not exist or is outside the active library",
+            )
+            .to_string());
+        }
+        engine::integrity::preview_archive_tree(&path, None)
+    })
+    .await
+    .map_err(|e| format!("预览压缩包目录树失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn extract_archive_preview_image(
+    archive_path: String,
+    key: String,
+) -> Result<String, String> {
+    let config = load_config();
+    let root = resolve_root(&config, None)?.path;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::path::PathBuf::from(archive_path.trim());
+        if !crate::cover_proto::validate_path_in_root(&path, &root) || !path.is_file() {
+            return Err(engine::i18n::pick(
+                "压缩包不存在或不在当前归档库内",
+                "アーカイブが存在しないか、現在のライブラリ外です",
+                "Archive does not exist or is outside the active library",
+            )
+            .to_string());
+        }
+        let cached = engine::integrity::extract_archive_preview_image(
+            &path,
+            &key,
+            engine::integrity::MAX_SINGLE_PREVIEW_BYTES,
+            None,
+        )?;
+        let cache_root = engine::config::preview_cache_dir()
+            .ok_or_else(|| "无法解析预览缓存目录".to_string())?;
+        let rel = cached
+            .strip_prefix(&cache_root)
+            .map_err(|_| "预览缓存路径异常".to_string())?;
+        let mut parts = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned());
+        let (Some(fingerprint), Some(filename), None) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err("预览缓存相对路径格式异常".to_string());
+        };
+        if !crate::cover_proto::is_valid_preview_segment(&fingerprint)
+            || !crate::cover_proto::is_valid_preview_segment(&filename)
+        {
+            return Err("预览缓存文件名非法".to_string());
+        }
+        Ok(format!("{fingerprint}/{filename}"))
+    })
+    .await
+    .map_err(|e| format!("提取预览图失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn preview_nested_archive_tree(
+    archive_path: String,
+    entry_path: String,
+) -> Result<engine::integrity::ArchiveTreePreview, String> {
+    let config = load_config();
+    let root = resolve_root(&config, None)?.path;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::path::PathBuf::from(archive_path.trim());
+        if !crate::cover_proto::validate_path_in_root(&path, &root) || !path.is_file() {
+            return Err(engine::i18n::pick(
+                "压缩包不存在或不在当前归档库内",
+                "アーカイブが存在しないか、現在のライブラリ外です",
+                "Archive does not exist or is outside the active library",
+            )
+            .to_string());
+        }
+        engine::integrity::preview_nested_archive_tree(&path, &entry_path, None)
+    })
+    .await
+    .map_err(|e| format!("预览嵌套压缩包目录树失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn extract_nested_archive_preview_image(
+    archive_path: String,
+    entry_path: String,
+    key: String,
+) -> Result<String, String> {
+    let config = load_config();
+    let root = resolve_root(&config, None)?.path;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::path::PathBuf::from(archive_path.trim());
+        if !crate::cover_proto::validate_path_in_root(&path, &root) || !path.is_file() {
+            return Err(engine::i18n::pick(
+                "压缩包不存在或不在当前归档库内",
+                "アーカイブが存在しないか、現在のライブラリ外です",
+                "Archive does not exist or is outside the active library",
+            )
+            .to_string());
+        }
+        let cached = engine::integrity::extract_nested_archive_preview_image(
+            &path,
+            &entry_path,
+            &key,
+            engine::integrity::MAX_SINGLE_PREVIEW_BYTES,
+            None,
+        )?;
+        let cache_root = engine::config::preview_cache_dir()
+            .ok_or_else(|| "无法解析预览缓存目录".to_string())?;
+        let rel = cached
+            .strip_prefix(&cache_root)
+            .map_err(|_| "预览缓存路径异常".to_string())?;
+        let mut parts = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned());
+        let (Some(fingerprint), Some(filename), None) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err("预览缓存相对路径格式异常".to_string());
+        };
+        if !crate::cover_proto::is_valid_preview_segment(&fingerprint)
+            || !crate::cover_proto::is_valid_preview_segment(&filename)
+        {
+            return Err("预览缓存文件名非法".to_string());
+        }
+        Ok(format!("{fingerprint}/{filename}"))
+    })
+    .await
+    .map_err(|e| format!("提取嵌套预览图失败: {e}"))?
+}
+
+#[derive(Serialize)]
+pub struct ArchiveTextPreview {
+    pub text: String,
+    pub truncated: bool,
+}
+
+#[tauri::command]
+pub async fn read_archive_text_preview(
+    archive_path: String,
+    entry_path: Option<String>,
+    key: String,
+) -> Result<ArchiveTextPreview, String> {
+    let config = load_config();
+    let root = resolve_root(&config, None)?.path;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::path::PathBuf::from(archive_path.trim());
+        if !crate::cover_proto::validate_path_in_root(&path, &root) || !path.is_file() {
+            return Err(engine::i18n::pick(
+                "压缩包不存在或不在当前归档库内",
+                "アーカイブが存在しないか、現在のライブラリ外です",
+                "Archive does not exist or is outside the active library",
+            )
+            .to_string());
+        }
+        let (text, truncated) = match entry_path.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(nested) => engine::integrity::extract_nested_archive_text_entry(
+                &path,
+                nested,
+                &key,
+                engine::integrity::MAX_TEXT_PREVIEW_BYTES,
+                None,
+            )?,
+            None => engine::integrity::extract_archive_text_entry(
+                &path,
+                &key,
+                engine::integrity::MAX_TEXT_PREVIEW_BYTES,
+            )?,
+        };
+        Ok(ArchiveTextPreview { text, truncated })
+    })
+    .await
+    .map_err(|e| format!("读取压缩包文本预览失败: {e}"))?
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ItemFilePreview {
+    Image { mime: String, bytes: Vec<u8> },
+    Text { text: String, truncated: bool },
+    Unsupported,
+}
+
+const MAX_TEXT_PREVIEW_BYTES: usize = 256 * 1024;
+
+#[tauri::command]
+pub async fn read_item_file_preview(file_path: String) -> Result<ItemFilePreview, String> {
+    let config = load_config();
+    let root = resolve_root(&config, None)?.path;
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Read;
+
+        let path = std::path::PathBuf::from(file_path.trim());
+        if !crate::cover_proto::validate_path_in_root(&path, &root) || !path.is_file() {
+            return Err(engine::i18n::pick(
+                "文件不存在或不在当前归档库内",
+                "ファイルが存在しないか、現在のライブラリ外です",
+                "File does not exist or is outside the active library",
+            )
+            .to_string());
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(
+            ext.as_str(),
+            "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "ico"
+        ) {
+            let meta = std::fs::metadata(&path).map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    engine::i18n::pick(
+                        "读取文件信息失败",
+                        "ファイル情報の取得に失敗しました",
+                        "Failed to read file metadata",
+                    )
+                )
+            })?;
+            if meta.len() > engine::integrity::MAX_SINGLE_PREVIEW_BYTES as u64 {
+                return Err(engine::i18n::pick(
+                    "图片超过预览大小上限",
+                    "画像がプレビュー上限サイズを超えています",
+                    "Image exceeds preview size limit",
+                )
+                .to_string());
+            }
+            let bytes = std::fs::read(&path).map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    engine::i18n::pick(
+                        "读取图片失败",
+                        "画像の読み込みに失敗しました",
+                        "Failed to read image file",
+                    )
+                )
+            })?;
+            let mime = crate::cover_proto::sniff_image_mime(&bytes).to_string();
+            return Ok(ItemFilePreview::Image { mime, bytes });
+        }
+        if matches!(
+            ext.as_str(),
+            "txt" | "md" | "json" | "csv" | "yml" | "yaml" | "xml" | "ini" | "log" | "toml"
+        ) {
+            let file = std::fs::File::open(&path).map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    engine::i18n::pick(
+                        "打开文本文件失败",
+                        "テキストファイルを開けませんでした",
+                        "Failed to open text file",
+                    )
+                )
+            })?;
+            let mut buf = Vec::with_capacity(MAX_TEXT_PREVIEW_BYTES.min(64 * 1024));
+            file.take((MAX_TEXT_PREVIEW_BYTES + 1) as u64)
+                .read_to_end(&mut buf)
+                .map_err(|e| {
+                    format!(
+                        "{}: {e}",
+                        engine::i18n::pick(
+                            "读取文本文件失败",
+                            "テキストファイルの読み込みに失敗しました",
+                            "Failed to read text file",
+                        )
+                    )
+                })?;
+            let truncated = buf.len() > MAX_TEXT_PREVIEW_BYTES;
+            if truncated {
+                buf.truncate(MAX_TEXT_PREVIEW_BYTES);
+            }
+            let text = String::from_utf8_lossy(&buf).into_owned();
+            return Ok(ItemFilePreview::Text { text, truncated });
+        }
+        Ok(ItemFilePreview::Unsupported)
+    })
+    .await
+    .map_err(|e| {
+        format!(
+            "{}: {e}",
+            engine::i18n::pick(
+                "读取文件预览失败",
+                "ファイルプレビューの取得に失敗しました",
+                "Failed to load file preview",
+            )
+        )
+    })?
+}
+
+#[tauri::command]
+pub fn set_locale(
+    app: AppHandle,
+    prefs: State<'_, crate::tray::DesktopPrefsState>,
+    locale: String,
+) {
+    let loc = engine::i18n::Locale::from_tag(&locale);
+    engine::i18n::set_locale(loc);
+    let _ = crate::tray::sync_tray(&app, &prefs);
+    let tag = loc.as_tag();
+    let _ = app.emit_to("main", "locale://changed", tag);
+    let _ = app.emit_to("toast", "locale://changed", tag);
+}
+
+#[tauri::command]
+pub fn set_desktop_prefs(
+    app: AppHandle,
+    prefs: State<'_, crate::tray::DesktopPrefsState>,
+    tray_enabled: bool,
+    close_to_tray: bool,
+    clipboard_enabled: bool,
+) -> Result<(), String> {
+    let snap = prefs.update_prefs(tray_enabled, close_to_tray, clipboard_enabled);
+    crate::tray::sync_tray(&app, &prefs)?;
+    crate::clipboard_monitor::sync_monitor(&app, snap.clipboard_enabled && !snap.clipboard_paused);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn mark_clipboard_self_copy(prefs: State<'_, crate::tray::DesktopPrefsState>, text: String) {
+    prefs.mark_self_copy(text);
+}
+
+#[tauri::command]
+pub fn get_clipboard_toast(
+    prefs: State<'_, crate::tray::DesktopPrefsState>,
+) -> Option<crate::clipboard_monitor::ClipboardToastPayload> {
+    prefs.get_pending_toast()
+}
+
+#[tauri::command]
+pub fn dismiss_clipboard_toast(app: AppHandle, prefs: State<'_, crate::tray::DesktopPrefsState>) {
+    let _ = prefs.clear_pending_toast();
+    crate::clipboard_monitor::hide_toast_window(&app);
+}
+
+#[tauri::command]
+pub fn toast_open_in_app(
+    app: AppHandle,
+    prefs: State<'_, crate::tray::DesktopPrefsState>,
+    item_id: String,
+    url: String,
+) {
+    let _ = prefs.clear_pending_toast();
+    crate::clipboard_monitor::hide_toast_window(&app);
+    crate::deeplink::focus_main_window(&app);
+    let _ = app.emit_to(
+        "main",
+        crate::clipboard_monitor::TOAST_OPEN_ITEM_EVENT,
+        serde_json::json!({
+            "itemId": item_id,
+            "url": url,
+        }),
+    );
+}
+
+#[tauri::command]
+pub fn toast_start_download(
+    app: AppHandle,
+    prefs: State<'_, crate::tray::DesktopPrefsState>,
+    raw_input: String,
+) {
+    let deeplink_raw = prefs.clear_pending_toast();
+    crate::clipboard_monitor::hide_toast_window(&app);
+    if raw_input == crate::clipboard_monitor::DEEPLINK_RAW_SENTINEL
+        && let Some(raw_url) = deeplink_raw
+    {
+        crate::deeplink::handle_incoming_urls(&app, [raw_url]);
+        return;
+    }
+    let _ = app.emit_to(
+        "main",
+        crate::clipboard_monitor::TOAST_DOWNLOAD_EVENT,
+        serde_json::json!({
+            "rawInput": raw_input,
+        }),
+    );
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{expand_directories, preflight_download};
+    use super::{
+        expand_directories, inspect_intake_paste_with, nearest_existing_dir, preflight_download,
+        query_disk_free_bytes,
+    };
     use std::path::Path;
+
+    #[test]
+    fn disk_free_space_walks_up_to_existing_ancestor() {
+        let base = std::env::temp_dir();
+        let nested = base.join("bvt_nonexistent_dir_a").join("child_b");
+        let existing = nearest_existing_dir(&nested).expect("ancestor dir");
+        assert!(existing.is_dir());
+        let free = query_disk_free_bytes(&existing).expect("disk free bytes");
+        assert!(free > 0);
+    }
 
     const EMPTY_TARGET_ERR: &str = "提供店铺 URL/子域名，或用 items 提供商品链接/ID/deeplink";
     const VALID_DEEPLINK_URL: &str = "https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=7654321";
@@ -1997,5 +3205,59 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["real.zip".to_string()]);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn inspect_intake_paste_rejects_plain_text() {
+        for text in [
+            "hello world",
+            "今天天气不错",
+            "foo",
+            "https://example.com",
+            "https://booth.pm",
+        ] {
+            let pending = crate::deeplink::PendingDeeplinks::default();
+            let got = inspect_intake_paste_with(&pending, false, text.to_string()).unwrap();
+            assert!(!got.recognized, "纯文本不应被识别：{text}");
+            assert!(got.item_text.is_empty());
+            assert_eq!(got.shop, None);
+            assert!(got.deeplink_notices.is_empty());
+            assert!(got.errors.is_empty());
+        }
+    }
+
+    #[test]
+    fn inspect_intake_paste_recognizes_item_shop_and_deeplink() {
+        let pending = crate::deeplink::PendingDeeplinks::default();
+        let item = inspect_intake_paste_with(
+            &pending,
+            false,
+            "https://booth.pm/ja/items/7437723".to_string(),
+        )
+        .unwrap();
+        assert!(item.recognized);
+        assert_eq!(item.item_text, "https://booth.pm/ja/items/7437723");
+        assert_eq!(item.shop, None);
+
+        let pending = crate::deeplink::PendingDeeplinks::default();
+        let shop =
+            inspect_intake_paste_with(&pending, false, "https://myshop.booth.pm/items".to_string())
+                .unwrap();
+        assert!(shop.recognized);
+        assert!(shop.item_text.is_empty());
+        assert_eq!(shop.shop.as_deref(), Some("myshop"));
+
+        let pending = crate::deeplink::PendingDeeplinks::default();
+        let _ = pending.take_pending_notices();
+        let dl = inspect_intake_paste_with(
+            &pending,
+            false,
+            "https://booth.pm/downloadables/12345678/deeplink?client=booth-library-manager&variation_id=7654321".to_string(),
+        )
+        .unwrap();
+        assert!(dl.recognized);
+        assert!(dl.item_text.is_empty());
+        assert_eq!(dl.shop, None);
+        assert_eq!(dl.deeplink_notices.len(), 1);
     }
 }

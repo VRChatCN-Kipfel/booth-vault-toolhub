@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "toast",
+  "description": "Minimal capability for the clipboard mini toast window",
+  "windows": ["toast"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-hide",
+    "core:window:allow-close",
+    "opener:allow-open-url",
+    "store:default"
+  ]
+}

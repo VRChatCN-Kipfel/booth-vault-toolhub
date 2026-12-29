@@ -1,7 +1,9 @@
-//! MCP 工具定义（`booth mcp` 入口）：十三工具。
+//! MCP 工具定义（`booth mcp` 入口）：十四工具。
 //!
 //! 全部复用 engine crate，JSON 输入输出与 CLI 一致；
 //! 限速策略（三端统一）在 engine::download 内部保证，此处不绕过。
+
+use std::str::FromStr;
 
 use engine::config::{default_rate_limit_secs, load_config};
 use engine::session::make_session;
@@ -263,6 +265,23 @@ struct LibraryRow {
     name: String,
     category: String,
     path: String,
+}
+
+// ── query ──────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+struct QueryParams {
+    /// 结构化查询表达式（支持 name:/shop:/cat:/sub:/tag:/desc:/age:/id:/ext:/status:、OR、-排除、括号与引号短语；留空返回全库）。
+    query: String,
+    /// 归档根目录（默认读配置 download_root）。
+    #[serde(default)]
+    base: Option<String>,
+    /// 排序方式（默认 added_desc）。
+    #[serde(default)]
+    sort: Option<String>,
+    /// 最多返回多少条（缺省或 0 = 不限）。
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 // ── preview ────────────────────────────────────────────────────
@@ -846,9 +865,19 @@ impl BoothServer {
             }
             return tool_error(&format!("FATAL: {} 不存在", base.display()));
         }
-        // 走持久化索引：稳态下只 stat 各分类目录，不再逐商品扫一遍。
-        let cache = engine::config::library_cache_path();
-        let items = engine::audit::list_library_cached(&base, cache.as_deref(), params.refresh);
+        // 经 vault daemon 独占读写 library-index.json，客户端不再自行落盘。
+        let base_clone = base.clone();
+        let refresh = params.refresh;
+        let items = match tokio::task::spawn_blocking(move || {
+            let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+            client.list_library_cached(&base_clone, refresh)
+        })
+        .await
+        {
+            Ok(Ok(items)) => items,
+            Ok(Err(e)) => return tool_error(&e),
+            Err(e) => return tool_error(&format!("后台任务异常: {e}")),
+        };
         let result = LibraryResult {
             command: "library".to_string(),
             total: items.len(),
@@ -863,6 +892,78 @@ impl BoothServer {
                 .collect(),
         };
         let text = serde_json::to_string_pretty(&result).unwrap_or_default();
+        CallToolResult::success(vec![ContentBlock::text(text)])
+    }
+
+    /// 本地库结构化检索（经 vault daemon 执行，不污染 stdout）。
+    #[tool(
+        description = "本地归档库结构化检索：支持 name:/shop:/cat:/sub:/tag:/desc:/age:/id:/ext:/status: 字段过滤、OR、-排除、括号与引号短语，支持多维排序（默认 added_desc）与 limit 截断。经 vault daemon 查询，语法错误直接报错不降级。"
+    )]
+    async fn query(&self, Parameters(params): Parameters<QueryParams>) -> CallToolResult {
+        if let Err(err) = engine::query::parse_query(&params.query) {
+            return tool_error(&format!("查询语法错误: {err}"));
+        }
+        let sort_order = match params.sort.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => match engine::vault::SortOrder::from_str(raw) {
+                Ok(order) => order,
+                Err(e) => return tool_error(&e),
+            },
+            _ => engine::vault::SortOrder::AddedDesc,
+        };
+        let config = load_config();
+        let resolved = match resolve_mcp_root(
+            &config,
+            params.base.as_deref(),
+            "未指定归档根目录：用 base 或配置文件 download_root",
+        ) {
+            Ok(r) => r,
+            Err(e) => return e,
+        };
+        let base = resolved.path;
+        if !base.is_dir() {
+            if resolved.source == engine::config::RootSource::Default {
+                let out = serde_json::json!({
+                    "command": "query",
+                    "query": params.query,
+                    "sort": sort_order,
+                    "total": 0,
+                    "items": [],
+                });
+                let text = serde_json::to_string_pretty(&out).unwrap_or_default();
+                return CallToolResult::success(vec![ContentBlock::text(text)]);
+            }
+            return tool_error(&format!("FATAL: {} 不存在", base.display()));
+        }
+        let base_clone = base.clone();
+        let query_expr = params.query.clone();
+        let (mut items, _fallback) = match tokio::task::spawn_blocking(move || {
+            let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
+            client.vault_list_items(&base_clone, Some(&query_expr), sort_order)
+        })
+        .await
+        {
+            Ok(Ok(res)) => res,
+            Ok(Err(e)) => return tool_error(&e),
+            Err(e) => return tool_error(&format!("后台任务异常: {e}")),
+        };
+        let total = items.len();
+        if let Some(limit) = params.limit
+            && limit > 0
+        {
+            items.truncate(limit);
+        }
+        let rows: Vec<serde_json::Value> = items
+            .iter()
+            .map(|it| crate::commands::effective_item_to_json(&base, it))
+            .collect();
+        let out = serde_json::json!({
+            "command": "query",
+            "query": params.query,
+            "sort": sort_order,
+            "total": total,
+            "items": rows,
+        });
+        let text = serde_json::to_string_pretty(&out).unwrap_or_default();
         CallToolResult::success(vec![ContentBlock::text(text)])
     }
 
@@ -1563,6 +1664,20 @@ mod tests {
             "cookie",
         ] {
             assert!(pt.contains(f), "intake 参数缺少 {f}");
+        }
+    }
+
+    /// `query` 工具参数必须对外可见（与 CLI `booth query` 一致）。
+    #[test]
+    fn query_schema_exposes_all_params() {
+        let p = schemars::schema_for!(QueryParams);
+        let pt = serde_json::to_string(&p).expect("schema 应可序列化");
+        assert!(
+            pt.contains("\"query\""),
+            "schema 未列出 query，本测试失去区分力"
+        );
+        for f in ["base", "sort", "limit"] {
+            assert!(pt.contains(f), "query 参数缺少 {f}");
         }
     }
 

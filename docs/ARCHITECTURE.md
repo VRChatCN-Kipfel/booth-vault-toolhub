@@ -2,31 +2,37 @@
 
 > 本文档面向希望理解、扩展或接手本仓库的开发者与 Agent。
 > 与 README.md（总览）、AGENTS.md（规则与行为契约）互补，本文侧重「系统如何运转」。
-> 更新日期：2026-08-17
+> 更新日期：2026-12-28
 
 ## 一、系统总览
 
-booth-vault-toolhub 是统一的 BOOTH 素材工具链：下载免费商品、按 ID 归档整理、按文件名搜索、巡检文件夹完整性。技术栈为 **Rust（Tauri v2 + React 19）**，由两个历史 Python 项目（booth-keeper 桌面端、booth-free-collector 下载器）合并重写而来。
+booth-vault-toolhub 是统一的 BOOTH 素材工具链：下载免费商品、按 ID 归档整理、按文件名搜索、巡检文件夹完整性，并提供基于 `vault.redb` 的本地侧车索引与结构化检索。技术栈为 **Rust（Tauri v2 + React 19）**，由两个历史 Python 项目（booth-keeper 桌面端、booth-free-collector 下载器）合并重写而来。
 
-核心设计是**三端共享单一引擎**：
+核心设计是**三端共享单一引擎 + 单写者守护进程**：
 
 ```
-┌────────────────────────────────────────────────┐
-│  GUI (Tauri + React)    CLI (clap)    MCP (rmcp) │
-│  └──────────────────────┬───────────────────────┘
-│                         ▼
-│            ┌────────────────────────┐
-│            │      engine crate      │  业务逻辑唯一事实源
-│            └───────────┬────────────┘
-│                         ▼
-│            ┌────────────────────────┐
-│            │  booth-shell (CLI 入口) │  跨平台分发
-│            └─────┬────────────┬─────┘
-│                  ▼            ▼
-│         ┌──────────────┐ ┌──────────────┐
-│         │  shell/win   │ │  shell/mac   │  平台专属能力
-│         └──────────────┘ └──────────────┘
-└────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────┐
+│  GUI (Tauri + React)      CLI (clap)       MCP (rmcp)    │
+│  └─────────────────────────┬───────────────────────────┘ │
+│                            ▼                             │
+│            ┌────────────────────────────────┐            │
+│            │          engine crate          │  业务逻辑唯一事实源 │
+│            └───────────────┬────────────────┘            │
+│                            ▼                             │
+│            ┌────────────────────────────────┐            │
+│            │       booth vault-daemon       │  常驻单写者（隐藏入口）│
+│            │  vault.redb / http-cache.redb  │  interprocess local socket │
+│            │       library-index.json       │            │
+│            └───────────────┬────────────────┘            │
+│                            ▼                             │
+│            ┌────────────────────────────────┐            │
+│            │     booth-shell (CLI 入口)      │  跨平台分发 │
+│            └───────┬────────────────┬───────┘            │
+│                    ▼                ▼                    │
+│           ┌──────────────┐  ┌──────────────┐             │
+│           │  shell/win   │  │  shell/mac   │  平台专属能力 │
+│           └──────────────┘  └──────────────┘             │
+└──────────────────────────────────────────────────────────┘
 ```
 
 - **engine**：全部业务逻辑（下载/整理/搜索/巡检/配置/网络），跨平台，是唯一事实源。
@@ -77,9 +83,22 @@ booth-vault-toolhub/
 | `classify` | 商品分类（`CATEGORY_MAP`，56 键固化） | — |
 | `score` | 搜索结果评分与歧义判定 | — |
 | `cover` | 封面文件识别（HTML 伪装判定） | `looks_html` |
-| `audit` | 完整性巡检：三件套缺失检测与修复建议、版本巡检（联网比对官方版本）、macOS Finder 图标检查 | `audit_tree_with_fix` / `scan_library` / `version_audit_with_progress` |
-| `fetch` | 抓取与响应解析（BOOTH DOM `data-product-id`） | — |
-| `update` | 工具自更新检查 | `check_update` |
+| `audit` | 完整性巡检：三件套缺失检测与修复建议、版本巡检、错位检测、macOS Finder 图标检查；`walk_library_dirs` / `root_key_of` / `is_hidden` 为 `pub(crate)` 供 `vault` 复用 | `audit_tree_with_fix` / `scan_library` / `version_audit_with_progress` / `mismatch_audit` |
+| `cache` | HTTP 内容缓存 schema（`http_v3` / `Scope` / TTL）；BVT 2.0 中由 `vault-daemon` 独占打开，客户端不直开 | `scope_of` / `TTL_ITEM` / `TTL_PAGE` |
+| `collections` | 个人 `watch` / `own` 清单（`collections.json`），与 `vault.redb` 合集彼此独立 | `load` / `save` / `add_paced` / `pick_batch` |
+| `daemon` | 常驻单写者 IPC（`interprocess` `GenericFilePath`）：长度前缀 JSON 帧、握手、探测/拉起、Windows SDDL / Unix 0700+0600（macOS umask）、`daemon.log` 轮转、独占 `vault.redb` / `http-cache.redb` / `library-index.json`、单点补齐限速 | `run_daemon` / `DaemonClient::connect_or_spawn` |
+| `evidence` | 外部 `description` 可核验视图（SHA-256 指纹 + 连续原文摘录） | `inspect_item` |
+| `fetch` | 抓取与响应解析（BOOTH DOM `data-product-id` + JSON；含 `is_adult`、`published_at` 与 `pub(crate) de_stock_flag`） | `fetch_item` / `parse_published_at` |
+| `intake` | 混乱目录一键入库（扫描 → 身份判定 → 分类归档） | `intake_run` |
+| `integrity` | 包健康度三态校验、zip 中央目录与 `.unitypackage` 流式树形/预览图提取（`unitypackage_walk_core` 共享遍历） | `package_health_of` / `preview_archive` / `build_asset_tree` |
+| `kana` | 外置 ipadic 词典读音变体 | — |
+| `norm` | 名称归一化：`norm`（仅 ASCII）、`norm_wide`（保留 CJK）、`norm_query`（NFC + `norm_wide`） | `norm_query` |
+| `query` | 本地库结构化查询解析、求值与带计数补全（三端共用，语法错误不静默降级） | `parse_query` / `suggest_completions` |
+| `synonyms` | 搜索同义词扩展 | — |
+| `unitypackage` | 搜索验真用 `.unitypackage` `pathname` 读取（与 `integrity` 预览链路分离） | `names_for_score` |
+| `update` | 工具自更新检查（Atom feed 优先） | `check_update` |
+| `vault` | 本地侧车元数据索引 `vault.redb`、用户覆写、手动/智能合集、多维排序与备份导出/导入（打开失败绝不自动删除重建） | `VaultDb` / `migrate_root_batch` / `export_backup` / `import_backup` |
+| `version` | 版本号比较 | `ver_gt` |
 
 **扩展准则**：新业务逻辑一律进 engine 对应模块；若属新领域，新建模块并在 `lib.rs` 声明。GUI/MCP 不直接实现业务。
 
@@ -92,27 +111,34 @@ booth-vault-toolhub/
 
 ### CLI（`booth-cli/src/commands.rs`）
 
-- clap 子命令：`download` / `organize` / `search` / `audit` / `update` 等。
-- 契约：统一提供 `--json` 结构化输出 + 语义化退出码（见第五节），供 MCP 与脚本可靠判断成败。
+- **19 个可见子命令**（含 `booth mcp`）：`download` / `organize` / `search` / `audit` / `shell` / `update-check` / `version-audit` / `library` / `query` / `vault`（`status`/`migrate`/`compact`/`check`/`export`/`daemon { status, stop }`）/ `preview` / `cookie-check` / `cache`（`stats`/`clear`）/ `inspect` / `intake` / `mismatch` / `watch` / `own` / `mcp`；另有 **1 个隐藏内部入口** `vault-daemon` 供客户端按需自动拉起。
+- 契约：统一提供 `--json` 结构化输出 + 语义化退出码（见第五节），供 MCP 与脚本可靠判断成败。`library` / `query` / `vault` / `cache` 全部经 `vault-daemon` 执行，客户端绝不直开 `.redb`。
 
 ### MCP（`booth-cli/src/mcp/tools.rs`，入口 `booth mcp`）
 
-- rmcp stdio server，工具与 CLI 命令一一对应，JSON 输入输出与 CLI 一致。
-- 复用 `engine` 全部逻辑，限速策略在 engine 内部保证，MCP 层不绕过。
+- rmcp stdio server，暴露 **14 个工具**：`download` / `organize` / `search` / `audit` / `version_audit` / `library` / `query` / `collections` / `preview` / `update_check` / `cookie_check` / `inspect` / `intake` / `mismatch`。
+- 复用 `engine` 全部逻辑，限速策略在 engine / daemon 内部保证，MCP 层不绕过；`booth mcp` 拉起的 `vault-daemon` 强制 detached + null stdio，避免污染 JSON-RPC stdout。
 - `booth-mcp` 是零依赖转发壳（纯 std）：定位同目录 / PATH 的 `booth` 并转发 `mcp` 参数，stdout 不写任何字节。
 
 ### GUI（`gui/src-tauri/src/` + React 前端）
 
-- Tauri command 仅做编排：入参校验 → 调用 engine → 通过 `Channel<ProgressEvent>` 流式回传进度。
+- Tauri command 仅做编排：入参校验 → 调用 engine / `DaemonClient` → 通过 `Channel<ProgressEvent>` 流式回传进度。
 - **长任务模式**：立即返回 `task_id`，工作放入后台线程；前端用 `TaskRegistry` + `AtomicBool` 协作式取消。
+- **受控封面与预览协议（`cover_proto.rs`）**：注册 `booth-vault-toolhub-cover://`，按 `item_id` 经 daemon 解析库内 `cover.jpg`，按 `preview/<fingerprint>/<filename>` 访问 `preview-cache/`；拒绝 `..`、NUL、控制字符与逃出库根的符号链接，同时兼容 Windows 目录 junction。
+- **扩展资源与本地回环引导（`extension_server.rs` / `extension_policy.rs`）**：`gui/scripts/stage-cli.mjs` 打包 `extension` 至 `gui/src-tauri/binaries/extension`，由 `tauri.conf.json` 的 `bundle.resources` 映射为 `extension`（与 `dict/ipadic` 并列）。`extension_server.rs` 在 `127.0.0.1:0` 提供 `/booth-vault-toolhub-helper.user.js`、`/install`、`/start-ping`、`/ping-status`、`/reveal`；浏览器扩展上报真实浏览器名与主版本（如 `Edge` + 版本号），油猴脚本上报管理器名与版本（如 `Tampermonkey` + 版本）。
 - **单实例与深链启动路由（`lib.rs` / `deeplink.rs` / `protocol_reg.rs`）**：
-  - **插件注册顺序**：`tauri-plugin-single-instance`（启用 `deep-link` feature）必须是第一个插件，其次 `tauri-plugin-deep-link`，再挂其余插件；`register_location()` 移入主实例 `.setup()`，避免二次实例触发冗余副作用；关闭主窗仍走 `app.exit(0)` 以触发 `cleanup_before_exit` 释放单实例锁（严禁改 `std::process::exit`）。
-  - **三路统一收口**：冷启动（`deep_link().get_current()` + Windows 补扫 `std::env::args()` 以承接 opt-in 动态协议）、运行中二次实例转发（`on_open_url` + `single-instance` 回调）、macOS `RunEvent::Opened`，统一进 `PendingDeeplinks` 做 3 秒指纹去重（仅存不可逆哈希，不留原 URL）与前端就绪前队列暂存。
-  - **零密文过 IPC**：壳层 URL 校验完全委托 `engine::deeplink`（默认仅放行 `booth-vault-toolhub://`；`booth-library-manager://` 仅在配置 `allow_official_protocol_takeover = true` 时放行；其余 scheme、控制字符、CR/LF、NUL、私网/localhost 一律脱敏拒绝）。通过校验的 `DeeplinkInput`（含 `SecretUrl`）驻留 Rust 内存并分配单次短生命周期不透明令牌，前端仅收 `DeeplinkSummary` 脱敏摘要并在弹窗确认后调用 `confirm_deeplink_download` 复用 `ProgressEvent` 管线。
+  - **插件注册顺序**：`tauri-plugin-single-instance`（启用 `deep-link` feature）必须是第一个插件，其次 `tauri-plugin-deep-link`，再挂其余插件；`register_location()` 移入主实例 `.setup()`，避免二次实例触发冗余副作用。
+  - **三路统一收口**：冷启动、运行中二次实例转发（`on_open_url` + `single-instance` 回调）、macOS `RunEvent::Opened`，统一进 `PendingDeeplinks` 做 3 秒指纹去重与前端就绪前队列暂存。
+  - **零密文过 IPC**：壳层 URL 校验完全委托 `engine::deeplink`（默认仅放行 `booth-vault-toolhub://`；`booth-library-manager://` 仅在配置 `allow_official_protocol_takeover = true` 时放行）。通过校验的 `DeeplinkInput` 驻留 Rust 内存并分配单次不透明令牌，前端仅收 `DeeplinkSummary` 脱敏摘要。
   - **debug 日志防泄漏提醒（SI-2）**：`tauri-plugin-deep-link` 在 debug 构建对未配置 scheme 会 `tracing::warn!` 原文 URL，GUI 侧禁止安装无过滤的 `tracing` 订阅器到 `tauri_plugin_deep_link` target。
-  - **协议注册与清理**：`tauri.conf.json` 仅声明 `booth-vault-toolhub`；严禁调用插件 `unregister()`（会无条件删 HKLM+HKCU）。Windows 运行期 opt-in 接管（官方 `booth-library-manager://` 与便携版 `booth-vault-toolhub://`）由 `protocol_reg.rs` 仅写 `HKCU`，写前原子备份原键值到用户配置目录 `protocol-registry-backup.json`，关闭/反注册时精确恢复或仅在 command 指向本 exe 时清理。MSI `RegisterToolhubLocation` 置 `Permanent="yes"` 并由 `main.wxs` 的 `RemoveToolhubLocation` 按值比对清理 `BOOTHVAULT_TOOLHUB`，与 NSIS 对齐，防止卸载误删便携版路径。
-  - **平台支持边界**：首期支持 Windows（安装版 + 便携版 opt-in）与 macOS（仅通过打包 `Info.plist` 注册自建协议，不支持运行期注册，且 `--no-sign` 未签名包需安装到 `/Applications` 并经系统放行）；Linux 暂不支持。
-- 前端页面：下载（LinksPage）、整理（DragDropPage）、搜索（SearchPage）、库存（LibraryPage）、巡检（AuditPage）、设置（SettingsPage），全局弹窗含 `DialogHost` 与 `DeeplinkDialog`。
+  - **协议注册与清理**：`tauri.conf.json` 仅声明 `booth-vault-toolhub`；严禁调用插件 `unregister()`。Windows 运行期 opt-in 接管由 `protocol_reg.rs` 仅写 `HKCU` 并先备份到 `protocol-registry-backup.json`。MSI / NSIS 均带 `StopVaultDaemon` 在卸载/升级前终止 `vault-daemon`，且保持四可选组件契约。
+  - **平台支持边界**：首期支持 Windows（安装版 + 便携版 opt-in）与 macOS（`Info.plist` 注册自建协议，不支持运行期注册）；Linux 仅保证 `engine` 与 `vault-daemon` 可用。
+- **可选系统托盘与本地剪贴板识别（`tray.rs` / `clipboard_monitor.rs`，默认全关）**：`tray_enabled` / `close_to_tray` / `clipboard_enabled` 默认均为 `false`。`CloseRequested` 在前两者均开启时隐藏主窗，彻底退出走 `tray::perform_clean_exit` → `app.exit(0)`（释放单实例锁）。剪贴板监听纯内存解析（Windows `AddClipboardFormatListener` + `WM_CLIPBOARDUPDATE`；macOS `pbpaste` / Linux `wl-paste`/`xclip` 轮询），忽略自复制（15s）、30s 去重，绝不静默下载。第二窗口 `toast` 仅获 `capabilities/toast.json` 最小权限集。
+- **视觉、引导与页面**：
+  - **四主题八配色**：`sumo`（默认，`mode: 'system'`）、`zhuyin`、`liujin`、`guwen` × 亮 / 暗（`gui/public/motifs/` 含全部 8 张侧栏纹样）。
+  - **平台毛玻璃与减弱动画**：`html[data-platform]` 为唯一分流依据（`gui/src/lib/platform.ts`）。Win/Linux 自绘 `backdrop-filter`；macOS 显式 `backdrop-filter: none !important` 并走 `tauri-plugin-liquid-glass`。减弱动画保留 `--bvt-anim: 1`，位移/缩放/模糊 `0.01ms`，`opacity` 固定 `80ms linear`。
+  - **拖拽与两阶段引导**：`tauri.conf.json` 保留 `dragDropEnabled: true` 承接文件拖放，站内拖拽使用 `@dnd-kit`。`Onboarding.tsx`（`driver.js`）分 `setup`（3 步：归档目录 / 扩展连通软门控 / Cookie 与偏好）与 `features`（6 步）两阶段引导。
+  - **核心页面与组件**：画廊（`VaultGalleryPage` + `GalleryGrid` / `GalleryTopbar` / `InspectorPane` / `QuickLook` / `BatchActionBar` / `UndoToast`）、合集（`ListDialog` / `listStore.ts`，支持普通手动合集与智能查询合集）、更新提醒（`UpdatesPage`，聚合远端更新/缺失免费文件、缺失三件套与未索引元数据补全）、统一入库（`IntakePage` / `LinksPage` / `DragDropPage` / `SearchPage` / `DownloadsPage`）、目录巡检（`AuditPage`）、剪贴板迷你弹窗（`ToastWindow`，独立无焦点窗口 `?window=toast`）、设置（`SettingsPage`，含 `Vault 守护进程` 状态、托盘与剪贴板默认关闭开关、元数据备份导出/导入与完整性检查/压缩维护）。
 
 ## 五、行为契约（节选自 AGENTS.md，改动须重新验证）
 
@@ -138,6 +164,8 @@ booth-vault-toolhub/
 | 7 | 三二进制不挂 `bundle.externalBin`，由 `stage-cli.mjs` 钩子生成安装器片段 | 规避编译期 sidecar 强制存在与 stage-cli 时序冲突 |
 | 8 | 无 manifest，纯文件系统推导归档状态 | 存在+非空+非 HTML 伪装即有效，扫描幂等 |
 | 9 | BOOTH deeplink 采用模型 B 主路径（离线扩展 + `booth-vault-toolhub://`）+ 官方 BLM 协议 opt-in 接管，MSRV 升至 `1.90`（[ADR-0001](./adr/0001-deeplink-credential-model.md)） | E4-3 实测最小权限 `fetch` 撞 `ERR_UNSAFE_REDIRECT` 排除模型 A；E1 实测 `302` 直出 handoff/`dlurl`、`301` 判过期、重取全通；v1.1 修订自建 scheme 为全名 `booth-vault-toolhub://`；唯一真源见 [docs/adr/README.md](./adr/README.md) |
+| 10 | `vault.redb`、`http-cache.redb` 与 `library-index.json` 由常驻 `booth vault-daemon`（adb-server 模型）唯一写入，IPC 选 `interprocess` `GenericFilePath` | 消除多客户端并发竞争与第二个打开者无 HTTP 缓存的缺陷；Windows SDDL / Unix 0700+0600（macOS umask）收紧端点权限，关闭 `reclaim_name`，预留 Linux `#[cfg(unix)]` 兼容 |
+| 11 | `collections.json`（`watch`/`own`）与 `vault.redb` 合集（`VaultList`）保持分离 | 语义与生命周期不同（关注/已购远程快照 vs 本地藏品虚拟分组），不迁移不合并 |
 
 ## 七、开发工作流
 
@@ -161,9 +189,12 @@ cd gui && npm run tauri dev        # GUI 开发
 
 ### CI 门禁（`.github/workflows/ci.yml`）
 
-- `encoding`：文件编码检查（BOM/非 UTF-8）。
-- `windows`：x64 / x86 / arm64 三架构构建 + 测试。
-- `portable`：Linux 与 macOS 的 engine 层测试（Linux 失败不阻塞，macOS 为正式门禁）。
+- `encoding`：文件编码检查（BOM/非 UTF-8）+ `cargo fmt --check`。
+- `tauri-version`：校验 `gui/package-lock.json` 与 `Cargo.lock` 的 Tauri major.minor 一致。
+- `extension`：扩展测试与打包校验。
+- `windows`：x64 / x86 / arm64 构建 + clippy + 测试 + 前端构建。
+- `macos`：clippy + workspace 测试。
+- `portable`：Linux `engine` 层 clippy + 测试（`continue-on-error`）。
 - 合入 master 走 PR + review，不直推。
 
 ### 里程碑

@@ -311,14 +311,29 @@ pub fn check_input_file(archive: &Path) -> Result<(), String> {
     match std::fs::metadata(archive) {
         Ok(m) if m.is_file() => Ok(()),
         Ok(_) => Err(format!(
-            "不是文件（目录需先展开为文件）: {}",
+            "{}{}",
+            crate::i18n::pick(
+                "不是文件（目录需先展开为文件）: ",
+                "ファイルではありません（フォルダは先に展開してください）: ",
+                "Not a file (expand directories first): ",
+            ),
             archive.display()
         )),
-        Err(e) => Err(format!(
-            "无法读取输入（{:?}）: {}",
-            e.kind(),
-            archive.display()
-        )),
+        Err(e) => Err(match crate::i18n::current_locale() {
+            crate::i18n::Locale::ZhCn => {
+                format!("无法读取输入（{:?}）: {}", e.kind(), archive.display())
+            }
+            crate::i18n::Locale::Ja => {
+                format!(
+                    "入力を読み取れません（{:?}）: {}",
+                    e.kind(),
+                    archive.display()
+                )
+            }
+            crate::i18n::Locale::En => {
+                format!("Cannot read input ({:?}): {}", e.kind(), archive.display())
+            }
+        }),
     }
 }
 
@@ -346,7 +361,15 @@ pub fn organize_archive(
     let item = match crate::fetch::fetch_item(client, item_id) {
         Ok(item) => item,
         Err(e) => {
-            return OrganizeOutcome::fail(format!("无法获取商品 {item_id} 元数据: {e}"));
+            return OrganizeOutcome::fail(match crate::i18n::current_locale() {
+                crate::i18n::Locale::ZhCn => format!("无法获取商品 {item_id} 元数据: {e}"),
+                crate::i18n::Locale::Ja => {
+                    format!("商品 {item_id} のメタデータ取得に失敗しました: {e}")
+                }
+                crate::i18n::Locale::En => {
+                    format!("Failed to fetch metadata for item {item_id}: {e}")
+                }
+            });
         }
     };
     let folder = target_folder(opts.out_root, &item, item_id);
@@ -489,7 +512,11 @@ fn finalize_folder(
             let hint = if opts.cookie.map(|c| !c.trim().is_empty()).unwrap_or(false) {
                 ""
             } else {
-                "（请到设置页填写 Cookie，CLI/MCP 用 --cookie）"
+                crate::i18n::pick(
+                    "（请到设置页填写 Cookie，CLI/MCP 用 --cookie）",
+                    "（設定画面で Cookie を入力してください。CLI/MCP は --cookie）",
+                    " (enter your Cookie in Settings, or use --cookie in CLI/MCP)",
+                )
             };
             message.push_str(&format!("；另有 {missing} 个免费版本缺失{hint}"));
         }
@@ -540,7 +567,15 @@ pub fn reorganize_dir(
     let item = match crate::fetch::fetch_item(client, item_id) {
         Ok(item) => item,
         Err(e) => {
-            return OrganizeOutcome::fail(format!("无法获取商品 {item_id} 元数据: {e}"));
+            return OrganizeOutcome::fail(match crate::i18n::current_locale() {
+                crate::i18n::Locale::ZhCn => format!("无法获取商品 {item_id} 元数据: {e}"),
+                crate::i18n::Locale::Ja => {
+                    format!("商品 {item_id} のメタデータ取得に失敗しました: {e}")
+                }
+                crate::i18n::Locale::En => {
+                    format!("Failed to fetch metadata for item {item_id}: {e}")
+                }
+            });
         }
     };
     let folder = target_folder(opts.out_root, &item, item_id);

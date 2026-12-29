@@ -21,6 +21,7 @@
  */
 
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { PanelLabel } from './ui';
 
@@ -187,9 +188,6 @@ const Note = styled.div`
   white-space: pre-wrap;
 `;
 
-const DEFAULT_INTRO = '本工具使用Apache-2.0协议免费开源。\n如果你是付费得到该软件，请主动举报抵制不良商家倒卖。 ✨';
-const DEFAULT_NOTE = '赞助将会用于支付作者们给吃软饭的大肥鱼购用token，以及日后可能计划的被库克打劫所获的macos开发者签名\n本工具不会进行强制化收费，不存在VIP档次等级等，自愿赞助，各位老爷赏点白饭吃吧pwp';
-
 const GraphSection = styled.div`
   margin-top: 4px;
 `;
@@ -215,11 +213,12 @@ const Graph = styled.img`
 `;
 
 function ContributorGraph() {
+  const { t } = useTranslation(['settings']);
   return (
     <GraphSection>
-      <PanelLabel>贡献者</PanelLabel>
-      <GraphIntro>感谢所有为这个开源项目贡献过的开发者。</GraphIntro>
-      <Graph src={CONTRIBUTOR_URL} alt="项目贡献者" loading="lazy" />
+      <PanelLabel>{t('settings:support.contributorsTitle')}</PanelLabel>
+      <GraphIntro>{t('settings:support.contributorsIntro')}</GraphIntro>
+      <Graph src={CONTRIBUTOR_URL} alt={t('settings:support.contributorsAlt')} loading="lazy" />
     </GraphSection>
   );
 }
@@ -230,13 +229,13 @@ function resolveImage(image: string): string {
   return `${import.meta.env.BASE_URL}${image}`;
 }
 
-/** 图像描述：自定义 alt → desc → 默认文案。 */
-function imageAlt(a: SupportAuthor, kind: 'avatar' | 'image'): string {
-  return a[`${kind}Alt`] || a.desc || (kind === 'avatar' ? '作者头像' : '收款码');
-}
-
 export function SupportSection() {
+  const { t } = useTranslation(['settings']);
   const [config, setConfig] = useState<SupportConfig | null>(null);
+
+  const imageAlt = (a: SupportAuthor, kind: 'avatar' | 'image'): string => (
+    a[`${kind}Alt`] || a.desc || (kind === 'avatar' ? t('settings:support.avatarAlt') : t('settings:support.qrAlt'))
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -264,10 +263,10 @@ export function SupportSection() {
 
   return (
     <Section>
-      <PanelLabel>☕ 支持作者</PanelLabel>
-      <Intro>{DEFAULT_INTRO}</Intro>
+      <PanelLabel>☕ {t('settings:support.title')}</PanelLabel>
+      <Intro>{t('settings:support.intro')}</Intro>
       {authors.length === 0 ? (
-        <Fallback>（构建时未注入支持作者数据，见 SupportSection 注释）</Fallback>
+        <Fallback>{t('settings:support.fallback')}</Fallback>
       ) : (
         authors.map((a) => {
           const links = linksOf(a);
@@ -306,7 +305,7 @@ export function SupportSection() {
           );
         })
       )}
-      <Note>{config?.note ?? DEFAULT_NOTE}</Note>
+      <Note>{config?.note ?? t('settings:support.note')}</Note>
       <ContributorGraph />
     </Section>
   );
