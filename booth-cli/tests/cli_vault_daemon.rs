@@ -20,8 +20,11 @@ impl IsolatedDaemonEnv {
             .duration_since(UNIX_EPOCH)
             .expect("system clock")
             .as_nanos();
-        let base_dir =
-            std::env::temp_dir().join(format!("bvt-cli-{tag}-{}-{n}-{nanos}", std::process::id()));
+        let base_dir = std::env::temp_dir().join(format!(
+            "bvt-{}-{n}-{:x}",
+            std::process::id(),
+            nanos & 0xFFFF_FFFF
+        ));
         let config_dir = base_dir.join("cfg");
         fs::create_dir_all(&config_dir).expect("create config_dir");
         #[cfg(windows)]
@@ -30,7 +33,10 @@ impl IsolatedDaemonEnv {
             std::process::id()
         );
         #[cfg(not(windows))]
-        let endpoint = config_dir.join("daemon.sock").display().to_string();
+        let endpoint = {
+            let _ = tag;
+            base_dir.join("d.sock").display().to_string()
+        };
 
         Self {
             base_dir,
