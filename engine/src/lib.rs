@@ -12,6 +12,7 @@ pub mod download_input;
 pub mod evidence;
 pub mod fetch;
 pub mod http;
+pub mod i18n;
 pub mod id;
 pub mod intake;
 pub mod integrity;

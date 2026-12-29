@@ -350,7 +350,11 @@ impl FromStr for SortOrder {
             "id_asc" => Ok(Self::IdAsc),
             "size_desc" => Ok(Self::SizeDesc),
             "size_asc" => Ok(Self::SizeAsc),
-            other => Err(format!("未知排序方式: {other}")),
+            other => Err(match crate::i18n::current_locale() {
+                crate::i18n::Locale::ZhCn => format!("未知排序方式: {other}"),
+                crate::i18n::Locale::Ja => format!("不明な並び順: {other}"),
+                crate::i18n::Locale::En => format!("Unknown sort order: {other}"),
+            }),
         }
     }
 }
@@ -1101,24 +1105,68 @@ impl VaultDb {
                 db,
                 path: path_owned,
             }),
-            Ok(Err(DatabaseError::DatabaseAlreadyOpen)) => Err(format!(
-                "vault 数据库已被另一进程占用（并非文件损坏）: {}。请先运行 `booth vault daemon stop` 或结束残留进程后重试。",
-                path.display()
-            )),
-            Ok(Err(DatabaseError::Storage(StorageError::Corrupted(detail)))) => Err(format!(
-                "vault 数据库疑似损坏: {}（{detail}）。未自动删除或重建原文件；请先手动备份，再运行 `booth vault check` 诊断（注意：重建后用户覆写与合集无法从磁盘恢复）。",
-                path.display()
-            )),
-            Ok(Err(e)) => Err(format!(
-                "打开 vault 数据库失败: {}（{e}）。原文件已保持不动，请检查文件权限或磁盘状态，或运行 `booth vault check` 诊断。",
-                path.display()
-            )),
+            Ok(Err(DatabaseError::DatabaseAlreadyOpen)) => {
+                Err(match crate::i18n::current_locale() {
+                    crate::i18n::Locale::ZhCn => format!(
+                        "vault 数据库已被另一进程占用（并非文件损坏）: {}。请先运行 `booth vault daemon stop` 或结束残留进程后重试。",
+                        path.display()
+                    ),
+                    crate::i18n::Locale::Ja => format!(
+                        "vault データベースは別プロセスで使用中です（破損ではありません）: {}。`booth vault daemon stop` を実行するか残存プロセスを終了して再試行してください。",
+                        path.display()
+                    ),
+                    crate::i18n::Locale::En => format!(
+                        "Vault database is already open in another process (not corrupt): {}. Run `booth vault daemon stop` or terminate the leftover process and retry.",
+                        path.display()
+                    ),
+                })
+            }
+            Ok(Err(DatabaseError::Storage(StorageError::Corrupted(detail)))) => {
+                Err(match crate::i18n::current_locale() {
+                    crate::i18n::Locale::ZhCn => format!(
+                        "vault 数据库疑似损坏: {}（{detail}）。未自动删除或重建原文件；请先手动备份，再运行 `booth vault check` 诊断（注意：重建后用户覆写与合集无法从磁盘恢复）。",
+                        path.display()
+                    ),
+                    crate::i18n::Locale::Ja => format!(
+                        "vault データベースが破損している可能性があります: {}（{detail}）。元ファイルは自動削除・再作成していません。バックアップ後に `booth vault check` を実行してください（再作成するとユーザー上書き・コレクションは復元できません）。",
+                        path.display()
+                    ),
+                    crate::i18n::Locale::En => format!(
+                        "Vault database appears corrupt: {} ({detail}). Original file was not deleted or recreated; back it up manually and run `booth vault check` (rebuilding loses overrides and lists).",
+                        path.display()
+                    ),
+                })
+            }
+            Ok(Err(e)) => Err(match crate::i18n::current_locale() {
+                crate::i18n::Locale::ZhCn => format!(
+                    "打开 vault 数据库失败: {}（{e}）。原文件已保持不动，请检查文件权限或磁盘状态，或运行 `booth vault check` 诊断。",
+                    path.display()
+                ),
+                crate::i18n::Locale::Ja => format!(
+                    "vault データベースを開けませんでした: {}（{e}）。元ファイルは変更していません。権限・ディスク状態を確認するか `booth vault check` を実行してください。",
+                    path.display()
+                ),
+                crate::i18n::Locale::En => format!(
+                    "Failed to open vault database: {} ({e}). Original file was kept untouched; check permissions/disk or run `booth vault check`.",
+                    path.display()
+                ),
+            }),
             Err(panic_payload) => {
                 let msg = panic_payload_message(panic_payload);
-                Err(format!(
-                    "打开 vault 数据库时发生异常中断（文件可能损坏）: {}（{msg}）。未自动删除或重建原文件；请先备份原文件再诊断。",
-                    path.display()
-                ))
+                Err(match crate::i18n::current_locale() {
+                    crate::i18n::Locale::ZhCn => format!(
+                        "打开 vault 数据库时发生异常中断（文件可能损坏）: {}（{msg}）。未自动删除或重建原文件；请先备份原文件再诊断。",
+                        path.display()
+                    ),
+                    crate::i18n::Locale::Ja => format!(
+                        "vault データベースを開く際に異常終了しました（破損の可能性）: {}（{msg}）。元ファイルは自動削除していません。バックアップ後に診断してください。",
+                        path.display()
+                    ),
+                    crate::i18n::Locale::En => format!(
+                        "Unexpected panic while opening vault database (file may be corrupt): {} ({msg}). Original file was kept untouched; back it up before diagnosing.",
+                        path.display()
+                    ),
+                })
             }
         }
     }
@@ -1147,9 +1195,14 @@ impl VaultDb {
         match self.db.compact() {
             Ok(compacted) => Ok(compacted),
             Err(CompactionError::PersistentSavepointExists)
-            | Err(CompactionError::TransactionInProgress) => {
-                Err("vault 库忙（存在进行中的事务或保存点），请稍后重试".to_string())
-            }
+            | Err(CompactionError::TransactionInProgress) => Err(
+                crate::i18n::pick(
+                    "vault 库忙（存在进行中的事务或保存点），请稍后重试",
+                    "vault データベースがビジーです（進行中のトランザクションあり）。しばらくして再試行してください",
+                    "Vault database is busy (transaction or savepoint in progress); try again later",
+                )
+                .to_string(),
+            ),
             Err(e) => Err(format!("vault 压缩失败: {e}")),
         }
     }
@@ -1572,7 +1625,12 @@ impl VaultDb {
 
     pub fn upsert_list(&self, list: &VaultList) -> Result<(), String> {
         if list.id.trim().is_empty() {
-            return Err("合集 id 不能为空".to_string());
+            return Err(crate::i18n::pick(
+                "合集 id 不能为空",
+                "コレクション ID は空にできません",
+                "List ID cannot be empty",
+            )
+            .to_string());
         }
         let txn = self
             .db

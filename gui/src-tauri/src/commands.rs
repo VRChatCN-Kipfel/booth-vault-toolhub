@@ -98,8 +98,14 @@ fn resolve_root(
     config: &AppConfig,
     arg: Option<&str>,
 ) -> Result<engine::config::ResolvedRoot, String> {
-    engine::config::resolve_download_root_str(config, arg)
-        .ok_or_else(|| "未指定输出目录（设置页配置或传参）".to_string())
+    engine::config::resolve_download_root_str(config, arg).ok_or_else(|| {
+        engine::i18n::pick(
+            "未指定输出目录（设置页配置或传参）",
+            "出力先フォルダが指定されていません（設定画面で指定してください）",
+            "No output folder specified (configure it in Settings or pass a path)",
+        )
+        .to_string()
+    })
 }
 
 /// 注册任务，返回 (task_id, cancel_flag)。
@@ -155,7 +161,12 @@ impl Drop for JobGuard {
         if !self.done {
             let _ = self.on_event.send(ProgressEvent::ItemError {
                 id: String::new(),
-                message: "任务异常终止".to_string(),
+                message: engine::i18n::pick(
+                    "任务异常终止",
+                    "タスクが異常終了しました",
+                    "Task terminated unexpectedly",
+                )
+                .to_string(),
             });
             let _ = self.on_event.send(ProgressEvent::Finished {
                 done: 0,
@@ -272,7 +283,13 @@ pub fn download(
                 Err(e) => {
                     let _ = on_event.send(ProgressEvent::ItemError {
                         id: sub,
-                        message: format!("店铺翻页失败: {e}"),
+                        message: match engine::i18n::current_locale() {
+                            engine::i18n::Locale::ZhCn => format!("店铺翻页失败: {e}"),
+                            engine::i18n::Locale::Ja => {
+                                format!("ショップ一覧の取得に失敗しました: {e}")
+                            }
+                            engine::i18n::Locale::En => format!("Failed to fetch shop pages: {e}"),
+                        },
                     });
                     let _ = on_event.send(ProgressEvent::Finished {
                         done: 0,
@@ -316,7 +333,12 @@ pub fn download(
                 Ok(res) if !res.has_free => {
                     let _ = on_event.send(ProgressEvent::ItemDone {
                         id: item_id.clone(),
-                        message: "无免费文件".to_string(),
+                        message: engine::i18n::pick(
+                            "无免费文件",
+                            "無料ファイルなし",
+                            "No free files",
+                        )
+                        .to_string(),
                         status: "warn".to_string(),
                         path: None,
                         price: None,
@@ -326,7 +348,12 @@ pub fn download(
                     d += 1;
                     let _ = on_event.send(ProgressEvent::ItemDone {
                         id: item_id.clone(),
-                        message: "已存在跳过".to_string(),
+                        message: engine::i18n::pick(
+                            "已存在跳过",
+                            "既存のためスキップ",
+                            "Already exists, skipped",
+                        )
+                        .to_string(),
                         status: "exists".to_string(),
                         path: Some(res.folder.display().to_string()),
                         price: None,
@@ -336,7 +363,8 @@ pub fn download(
                     d += 1;
                     let _ = on_event.send(ProgressEvent::ItemDone {
                         id: item_id.clone(),
-                        message: "已下载".to_string(),
+                        message: engine::i18n::pick("已下载", "ダウンロード済み", "Downloaded")
+                            .to_string(),
                         status: "ok".to_string(),
                         path: Some(res.folder.display().to_string()),
                         price: None,
@@ -584,7 +612,12 @@ pub fn organize(
                 failed += 1;
                 let _ = on_event.send(ProgressEvent::ItemError {
                     id: path_str.clone(),
-                    message: "文件名中未找到 7 位数字 BOOTH ID".to_string(),
+                    message: engine::i18n::pick(
+                        "文件名中未找到 7 位数字 BOOTH ID",
+                        "ファイル名に 7 桁の BOOTH ID が見つかりません",
+                        "No 7-digit BOOTH ID found in filename",
+                    )
+                    .to_string(),
                 });
                 continue;
             }
@@ -739,7 +772,12 @@ pub fn search(
                             failed += 1;
                             let _ = on_event.send(ProgressEvent::ItemError {
                                 id: path_str.clone(),
-                                message: "未找到匹配商品".to_string(),
+                                message: engine::i18n::pick(
+                                    "未找到匹配商品",
+                                    "一致する商品が見つかりません",
+                                    "No matching item found",
+                                )
+                                .to_string(),
                             });
                         }
                     }
@@ -1490,7 +1528,11 @@ pub async fn preview_dir(dir: String, limit: Option<usize>) -> Result<serde_json
     tauri::async_runtime::spawn_blocking(move || {
         let dir = std::path::PathBuf::from(dir);
         if !dir.is_dir() {
-            return Err(format!("目录不存在：{}", dir.display()));
+            return Err(match engine::i18n::current_locale() {
+                engine::i18n::Locale::ZhCn => format!("目录不存在：{}", dir.display()),
+                engine::i18n::Locale::Ja => format!("フォルダが見つかりません：{}", dir.display()),
+                engine::i18n::Locale::En => format!("Folder not found: {}", dir.display()),
+            });
         }
         let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
             .map_err(|e| format!("读取目录失败：{e}"))?
@@ -1549,7 +1591,12 @@ pub fn backfill_free(
                 failed += 1;
                 let _ = on_event.send(ProgressEvent::ItemError {
                     id: folder,
-                    message: "目录名中未找到 7 位商品 ID".to_string(),
+                    message: engine::i18n::pick(
+                        "目录名中未找到 7 位商品 ID",
+                        "フォルダ名に 7 桁の商品 ID が見つかりません",
+                        "No 7-digit item ID found in folder name",
+                    )
+                    .to_string(),
                 });
                 continue;
             }
@@ -1709,7 +1756,12 @@ fn inspect_intake_paste_with(
     text: String,
 ) -> Result<IntakePasteInspection, String> {
     if text.len() > 64 * 1024 {
-        return Err("粘贴内容超过 64 KiB，请在工作台粘贴框中分批处理".to_string());
+        return Err(engine::i18n::pick(
+            "粘贴内容超过 64 KiB，请在工作台粘贴框中分批处理",
+            "貼り付け内容が 64 KiB を超えています。分割して処理してください",
+            "Pasted content exceeds 64 KiB; split it into smaller batches",
+        )
+        .to_string());
     }
     let parsed =
         engine::download_input::resolve_download_request(std::slice::from_ref(&text), None);
@@ -1768,13 +1820,31 @@ pub fn repair_icons(
     for raw in dirs {
         let dir = std::path::PathBuf::from(raw);
         if !crate::cover_proto::validate_path_in_root(&dir, &root) || !dir.is_dir() {
-            return Err("待修复目录不存在或不在当前归档库内".to_string());
+            return Err(engine::i18n::pick(
+                "待修复目录不存在或不在当前归档库内",
+                "修復対象フォルダが存在しないか、現在のライブラリ外です",
+                "Target folder does not exist or is outside the active library",
+            )
+            .to_string());
         }
         let Some(name) = dir.file_name().and_then(|name| name.to_str()) else {
-            return Err("待修复目录名不是有效 UTF-8".to_string());
+            return Err(engine::i18n::pick(
+                "待修复目录名不是有效 UTF-8",
+                "フォルダ名が有効な UTF-8 ではありません",
+                "Target folder name is not valid UTF-8",
+            )
+            .to_string());
         };
         let Some((id, title)) = engine::audit::id_dir_of(name) else {
-            return Err(format!("待修复目录缺少商品 ID：{}", dir.display()));
+            return Err(match engine::i18n::current_locale() {
+                engine::i18n::Locale::ZhCn => format!("待修复目录缺少商品 ID：{}", dir.display()),
+                engine::i18n::Locale::Ja => {
+                    format!("フォルダ名に商品 ID がありません：{}", dir.display())
+                }
+                engine::i18n::Locale::En => {
+                    format!("Folder is missing an item ID: {}", dir.display())
+                }
+            });
         };
         items.push((id, title, dir));
     }
@@ -1789,7 +1859,12 @@ pub fn repair_icons(
             }
             let cover = dir.join(engine::audit::COVER_FILENAME);
             let report = if !cover.is_file() {
-                Err("缺少 cover.jpg，未修改目录".to_string())
+                Err(engine::i18n::pick(
+                    "缺少 cover.jpg，未修改目录",
+                    "cover.jpg がないためフォルダを変更しませんでした",
+                    "Missing cover.jpg; folder was not modified",
+                )
+                .to_string())
             } else {
                 icon_fn(&cover, &dir)
             };
@@ -1841,7 +1916,11 @@ pub fn start_extension_ping(
     let url = format!("https://booth.pm/ja/items/{safe_id}#bvt_ping={nonce}");
     tauri_plugin_opener::OpenerExt::opener(&app)
         .open_url(&url, None::<&str>)
-        .map_err(|e| format!("无法打开浏览器：{e}"))?;
+        .map_err(|e| match engine::i18n::current_locale() {
+            engine::i18n::Locale::ZhCn => format!("无法打开浏览器：{e}"),
+            engine::i18n::Locale::Ja => format!("ブラウザを開けませんでした：{e}"),
+            engine::i18n::Locale::En => format!("Failed to open browser: {e}"),
+        })?;
     Ok(StartExtensionPingResponse {
         nonce,
         url,
@@ -1870,7 +1949,14 @@ pub fn confirm_deeplink_download(
     let config = load_config();
     let out_root = resolve_root(&config, out.as_deref())?.path;
     let Some(dl) = pending.take_token(&token) else {
-        return Err("该深链下载请求已失效或已处理，请从浏览器重新点击".to_string());
+        return Err(
+            engine::i18n::pick(
+                "该深链下载请求已失效或已处理，请从浏览器重新点击",
+                "このディープリンク要求は期限切れか処理済みです。ブラウザからもう一度押してください",
+                "This deeplink request has expired or was already handled. Click Download again in your browser.",
+            )
+            .to_string(),
+        );
     };
     let cookie = resolve_cookie(cookie.as_deref(), &config);
     let rate_limit = config
@@ -2361,7 +2447,12 @@ pub async fn vault_export_backup(dest_path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let trimmed = dest_path.trim();
         if trimmed.is_empty() {
-            return Err("导出路径不能为空".to_string());
+            return Err(engine::i18n::pick(
+                "导出路径不能为空",
+                "エクスポート先パスは空にできません",
+                "Export path cannot be empty",
+            )
+            .to_string());
         }
         let dest = std::path::PathBuf::from(trimmed);
         let mut client = engine::daemon::DaemonClient::connect_or_spawn()?;
@@ -2393,7 +2484,12 @@ pub async fn vault_import_backup(src_path: String) -> Result<serde_json::Value, 
     tauri::async_runtime::spawn_blocking(move || {
         let trimmed = src_path.trim();
         if trimmed.is_empty() {
-            return Err("导入路径不能为空".to_string());
+            return Err(engine::i18n::pick(
+                "导入路径不能为空",
+                "インポート元パスは空にできません",
+                "Import path cannot be empty",
+            )
+            .to_string());
         }
         let text =
             std::fs::read_to_string(trimmed).map_err(|e| format!("读取备份文件失败: {e}"))?;
@@ -2430,7 +2526,12 @@ pub async fn list_item_files(dir_path: String) -> Result<Vec<ItemFileEntry>, Str
     tauri::async_runtime::spawn_blocking(move || {
         let dir = std::path::PathBuf::from(dir_path.trim());
         if !crate::cover_proto::validate_path_in_root(&dir, &root) || !dir.is_dir() {
-            return Err("目录不存在或不在当前归档库内".to_string());
+            return Err(engine::i18n::pick(
+                "目录不存在或不在当前归档库内",
+                "フォルダが存在しないか、現在のライブラリ外です",
+                "Folder does not exist or is outside the active library",
+            )
+            .to_string());
         }
         let mut files = Vec::new();
         let rd = std::fs::read_dir(&dir).map_err(|e| format!("读取目录失败: {e}"))?;
@@ -2494,7 +2595,12 @@ pub async fn preview_archive_tree(
     tauri::async_runtime::spawn_blocking(move || {
         let path = std::path::PathBuf::from(archive_path.trim());
         if !crate::cover_proto::validate_path_in_root(&path, &root) || !path.is_file() {
-            return Err("压缩包不存在或不在当前归档库内".to_string());
+            return Err(engine::i18n::pick(
+                "压缩包不存在或不在当前归档库内",
+                "アーカイブが存在しないか、現在のライブラリ外です",
+                "Archive does not exist or is outside the active library",
+            )
+            .to_string());
         }
         engine::integrity::preview_archive_tree(&path, None)
     })
@@ -2512,7 +2618,12 @@ pub async fn extract_archive_preview_image(
     tauri::async_runtime::spawn_blocking(move || {
         let path = std::path::PathBuf::from(archive_path.trim());
         if !crate::cover_proto::validate_path_in_root(&path, &root) || !path.is_file() {
-            return Err("压缩包不存在或不在当前归档库内".to_string());
+            return Err(engine::i18n::pick(
+                "压缩包不存在或不在当前归档库内",
+                "アーカイブが存在しないか、現在のライブラリ外です",
+                "Archive does not exist or is outside the active library",
+            )
+            .to_string());
         }
         let cached = engine::integrity::extract_archive_preview_image(
             &path,
@@ -2541,6 +2652,20 @@ pub async fn extract_archive_preview_image(
     })
     .await
     .map_err(|e| format!("提取预览图失败: {e}"))?
+}
+
+#[tauri::command]
+pub fn set_locale(
+    app: AppHandle,
+    prefs: State<'_, crate::tray::DesktopPrefsState>,
+    locale: String,
+) {
+    let loc = engine::i18n::Locale::from_tag(&locale);
+    engine::i18n::set_locale(loc);
+    let _ = crate::tray::sync_tray(&app, &prefs);
+    let tag = loc.as_tag();
+    let _ = app.emit_to("main", "locale://changed", tag);
+    let _ = app.emit_to("toast", "locale://changed", tag);
 }
 
 #[tauri::command]

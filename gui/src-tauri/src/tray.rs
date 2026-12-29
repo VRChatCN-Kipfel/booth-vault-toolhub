@@ -165,14 +165,32 @@ fn build_tray_menu(
     snap: &DesktopPrefsSnapshot,
     active_tasks: usize,
 ) -> Result<Menu<tauri::Wry>, String> {
-    let open_item = MenuItem::with_id(app, MENU_OPEN, "打开主窗口", true, None::<&str>)
-        .map_err(|e| e.to_string())?;
+    let open_item = MenuItem::with_id(
+        app,
+        MENU_OPEN,
+        engine::i18n::pick("打开主窗口", "メインウィンドウを開く", "Open main window"),
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let clip_label = if !snap.clipboard_enabled {
-        "剪贴板识别（未开启）"
+        engine::i18n::pick(
+            "剪贴板识别（未开启）",
+            "クリップボード検出（オフ）",
+            "Clipboard detection (Off)",
+        )
     } else if snap.clipboard_paused {
-        "恢复剪贴板识别"
+        engine::i18n::pick(
+            "恢复剪贴板识别",
+            "クリップボード検出を再開",
+            "Resume clipboard detection",
+        )
     } else {
-        "暂停剪贴板识别"
+        engine::i18n::pick(
+            "暂停剪贴板识别",
+            "クリップボード検出を一時停止",
+            "Pause clipboard detection",
+        )
     };
     let clip_item = MenuItem::with_id(
         app,
@@ -183,16 +201,30 @@ fn build_tray_menu(
     )
     .map_err(|e| e.to_string())?;
     let status_label = if active_tasks > 0 {
-        format!("当前下载状态（{active_tasks} 个任务进行中）")
+        match engine::i18n::current_locale() {
+            engine::i18n::Locale::ZhCn => {
+                format!("当前下载状态（{active_tasks} 个任务进行中）")
+            }
+            engine::i18n::Locale::Ja => {
+                format!("ダウンロード状況（{active_tasks} 件実行中）")
+            }
+            engine::i18n::Locale::En => format!("Download status ({active_tasks} active)"),
+        }
     } else {
-        "当前下载状态".to_string()
+        engine::i18n::pick("当前下载状态", "ダウンロード状況", "Download status").to_string()
     };
     let status_item =
         MenuItem::with_id(app, MENU_DOWNLOAD_STATUS, &status_label, true, None::<&str>)
             .map_err(|e| e.to_string())?;
     let sep = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
-    let quit_item = MenuItem::with_id(app, MENU_QUIT, "彻底退出", true, None::<&str>)
-        .map_err(|e| e.to_string())?;
+    let quit_item = MenuItem::with_id(
+        app,
+        MENU_QUIT,
+        engine::i18n::pick("彻底退出", "完全に終了", "Quit"),
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
 
     Menu::with_items(
         app,
@@ -216,17 +248,30 @@ pub fn sync_tray(app: &AppHandle, prefs: &DesktopPrefsState) -> Result<(), Strin
 
     if let Some(existing) = app.tray_by_id(TRAY_ID) {
         existing.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+        let _ = existing.set_tooltip(Some(engine::i18n::pick(
+            "展位库 · BOOTH Vault",
+            "BOOTH Vault Toolhub",
+            "BOOTH Vault Toolhub",
+        )));
         return Ok(());
     }
 
-    let icon = app
-        .default_window_icon()
-        .cloned()
-        .ok_or_else(|| "缺少默认托盘图标".to_string())?;
+    let icon = app.default_window_icon().cloned().ok_or_else(|| {
+        engine::i18n::pick(
+            "缺少默认托盘图标",
+            "既定のトレイアイコンがありません",
+            "Missing default tray icon",
+        )
+        .to_string()
+    })?;
 
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
-        .tooltip("展位库 · BOOTH Vault")
+        .tooltip(engine::i18n::pick(
+            "展位库 · BOOTH Vault",
+            "BOOTH Vault Toolhub",
+            "BOOTH Vault Toolhub",
+        ))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
@@ -264,7 +309,11 @@ pub fn sync_tray(app: &AppHandle, prefs: &DesktopPrefsState) -> Result<(), Strin
             _ => {}
         })
         .build(app)
-        .map_err(|e| format!("创建系统托盘失败: {e}"))?;
+        .map_err(|e| match engine::i18n::current_locale() {
+            engine::i18n::Locale::ZhCn => format!("创建系统托盘失败: {e}"),
+            engine::i18n::Locale::Ja => format!("システムトレイの作成に失敗しました: {e}"),
+            engine::i18n::Locale::En => format!("Failed to create system tray: {e}"),
+        })?;
 
     Ok(())
 }

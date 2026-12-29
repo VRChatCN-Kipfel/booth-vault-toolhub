@@ -44,7 +44,11 @@ pub enum DownloadError {
 impl fmt::Display for DownloadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Cancelled => f.write_str("已取消下载"),
+            Self::Cancelled => f.write_str(crate::i18n::pick(
+                "已取消下载",
+                "ダウンロードをキャンセルしました",
+                "Download canceled",
+            )),
             Self::Failed(msg) => f.write_str(msg),
         }
     }
@@ -221,7 +225,15 @@ pub fn download_with_progress(
         return Err(DownloadError::Failed(fail(
             &tmp,
             keep,
-            format!("下载内容损坏，未落盘：{}", dest.display()),
+            format!(
+                "{}{}",
+                crate::i18n::pick(
+                    "下载内容损坏，未落盘：",
+                    "ダウンロード内容が破損しているため保存しませんでした：",
+                    "Downloaded content is corrupt and was not saved: ",
+                ),
+                dest.display()
+            ),
         )));
     }
     if cancel.load(Ordering::Acquire) {
@@ -245,7 +257,15 @@ pub(crate) fn fail(tmp: &Path, keep: bool, msg: impl Into<String>) -> String {
     let msg = msg.into();
     if keep && tmp.exists() {
         let abs = std::fs::canonicalize(tmp).unwrap_or_else(|_| tmp.to_path_buf());
-        format!("{msg} — 失败临时文件已保留：{}", abs.display())
+        format!(
+            "{msg} — {}{}",
+            crate::i18n::pick(
+                "失败临时文件已保留：",
+                "失敗した一時ファイルを保持しました：",
+                "Failed temp file kept at: ",
+            ),
+            abs.display()
+        )
     } else {
         let _ = std::fs::remove_file(tmp);
         msg
@@ -468,7 +488,11 @@ fn ranged_download_with(
 
 /// 未登录/假文件时的统一提示：GUI 指设置页，CLI/MCP 用 --cookie。
 pub fn cookie_required_msg() -> &'static str {
-    "got BOOTH login page instead of file — 请到设置页填写 Cookie（CLI/MCP 用 --cookie）"
+    crate::i18n::pick(
+        "got BOOTH login page instead of file — 请到设置页填写 Cookie（CLI/MCP 用 --cookie）",
+        "got BOOTH login page instead of file — 設定画面で Cookie を入力してください（CLI/MCP は --cookie）",
+        "got BOOTH login page instead of file — enter your Cookie in Settings (or use --cookie in CLI/MCP)",
+    )
 }
 
 /// 错误串是否像未登录（假文件 / 缺 Cookie）。
@@ -477,14 +501,27 @@ pub fn looks_like_cookie_error(msg: &str) -> bool {
     m.contains("login page")
         || m.contains("supply --cookie")
         || m.contains("设置页填写 cookie")
+        || m.contains("cookie を入力")
+        || m.contains("cookie in settings")
         || m.contains("disguised html")
 }
 
 /// 下载/补全失败时补上设置页 Cookie 指向（已含则原样返回）。
 pub fn with_cookie_hint(err: impl std::fmt::Display) -> String {
     let s = err.to_string();
-    if looks_like_cookie_error(&s) && !s.contains("设置页") {
-        format!("{s} — 请到设置页填写 Cookie（CLI/MCP 用 --cookie）")
+    if looks_like_cookie_error(&s)
+        && !s.contains("设置页")
+        && !s.contains("設定画面")
+        && !s.contains("in Settings")
+    {
+        format!(
+            "{s} — {}",
+            crate::i18n::pick(
+                "请到设置页填写 Cookie（CLI/MCP 用 --cookie）",
+                "設定画面で Cookie を入力してください（CLI/MCP は --cookie）",
+                "enter your Cookie in Settings (or use --cookie in CLI/MCP)",
+            )
+        )
     } else {
         s
     }

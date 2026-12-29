@@ -544,11 +544,23 @@ pub fn classify_external_arg(raw: &str, allow_official: bool) -> ExternalArgVerd
         || contains_encoded_control_or_traversal(raw)
     {
         return ExternalArgVerdict::Rejected(
-            "已拒绝外部链接：包含非法控制字符、空白或路径穿越片段".to_string(),
+            engine::i18n::pick(
+                "已拒绝外部链接：包含非法控制字符、空白或路径穿越片段",
+                "外部リンクを拒否しました：不正な制御文字、空白、またはパストラバーサルが含まれています",
+                "External link rejected: contains invalid control characters, whitespace, or path traversal",
+            )
+            .to_string(),
         );
     }
     let Some((scheme, _)) = raw.split_once(':') else {
-        return ExternalArgVerdict::Rejected("已拒绝格式无效的外部协议链接".to_string());
+        return ExternalArgVerdict::Rejected(
+            engine::i18n::pick(
+                "已拒绝格式无效的外部协议链接",
+                "形式が無効な外部プロトコルリンクを拒否しました",
+                "Rejected malformed external protocol URL",
+            )
+            .to_string(),
+        );
     };
     if scheme.eq_ignore_ascii_case(TOOL_SCHEME) {
         return match parse_tool_scheme(raw) {
@@ -559,8 +571,12 @@ pub fn classify_external_arg(raw: &str, allow_official: bool) -> ExternalArgVerd
     if scheme.eq_ignore_ascii_case(OFFICIAL_HANDOFF_SCHEME) {
         if !allow_official {
             return ExternalArgVerdict::Rejected(
-                "已拒绝 booth-library-manager:// 链接：默认未开启官方协议接管，如需使用请先在「设置 → 协议关联」中主动启用"
-                    .to_string(),
+                engine::i18n::pick(
+                    "已拒绝 booth-library-manager:// 链接：默认未开启官方协议接管，如需使用请先在「设置 → 协议关联」中主动启用",
+                    "booth-library-manager:// リンクを拒否しました：公式プロトコル連携は既定でオフです。「設定 → プロトコル関連付け」で有効にしてください",
+                    "Rejected booth-library-manager:// link: official protocol takeover is disabled by default. Enable it in Settings → Protocol Associations.",
+                )
+                .to_string(),
             );
         }
         return match parse_official_handoff(raw) {
@@ -569,8 +585,12 @@ pub fn classify_external_arg(raw: &str, allow_official: bool) -> ExternalArgVerd
         };
     }
     ExternalArgVerdict::Rejected(
-        "已拒绝不支持的外部协议链接：仅允许 booth-vault-toolhub://（开启官方接管后允许 booth-library-manager://）"
-            .to_string(),
+        engine::i18n::pick(
+            "已拒绝不支持的外部协议链接：仅允许 booth-vault-toolhub://（开启官方接管后允许 booth-library-manager://）",
+            "未対応の外部プロトコルリンクを拒否しました：booth-vault-toolhub:// のみ許可されます（公式連携有効時は booth-library-manager:// も許可）",
+            "Rejected unsupported external protocol URL: only booth-vault-toolhub:// is allowed (and booth-library-manager:// when official takeover is enabled)",
+        )
+        .to_string(),
     )
 }
 

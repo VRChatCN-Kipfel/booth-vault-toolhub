@@ -173,7 +173,11 @@ fn build_toast_payload(detected: &DetectedClipboard) -> (ClipboardToastPayload, 
                         kind: "item".to_string(),
                         raw_input: url.clone(),
                         item_id: Some(item_id.clone()),
-                        title: format!("BOOTH 商品 #{item_id}"),
+                        title: match engine::i18n::current_locale() {
+                            engine::i18n::Locale::ZhCn => format!("BOOTH 商品 #{item_id}"),
+                            engine::i18n::Locale::Ja => format!("BOOTH 商品 #{item_id}"),
+                            engine::i18n::Locale::En => format!("BOOTH Item #{item_id}"),
+                        },
                         shop_name: Some("booth.pm".to_string()),
                         cover_url: None,
                         price: None,
@@ -192,7 +196,11 @@ fn build_toast_payload(detected: &DetectedClipboard) -> (ClipboardToastPayload, 
                 kind: "shop".to_string(),
                 raw_input: url.clone(),
                 item_id: None,
-                title: format!("BOOTH 店铺 · {subdomain}"),
+                title: match engine::i18n::current_locale() {
+                    engine::i18n::Locale::ZhCn => format!("BOOTH 店铺 · {subdomain}"),
+                    engine::i18n::Locale::Ja => format!("BOOTH ショップ · {subdomain}"),
+                    engine::i18n::Locale::En => format!("BOOTH Shop · {subdomain}"),
+                },
                 shop_name: Some(format!("{subdomain}.booth.pm")),
                 cover_url: None,
                 price: None,
@@ -212,7 +220,11 @@ fn build_toast_payload(detected: &DetectedClipboard) -> (ClipboardToastPayload, 
                 .as_deref()
                 .map(|id| format!("https://booth.pm/ja/items/{id}"))
                 .unwrap_or_else(|| label.clone());
-            let mut title = format!("BOOTH 深链 · {label}");
+            let mut title = match engine::i18n::current_locale() {
+                engine::i18n::Locale::ZhCn => format!("BOOTH 深链 · {label}"),
+                engine::i18n::Locale::Ja => format!("BOOTH ディープリンク · {label}"),
+                engine::i18n::Locale::En => format!("BOOTH Deeplink · {label}"),
+            };
             let mut shop_name = Some("booth.pm".to_string());
             let mut cover_url = None;
             let mut price = None;
@@ -301,7 +313,11 @@ fn show_toast_window(app: &AppHandle, payload: &ClipboardToastPayload) {
         TOAST_WINDOW_LABEL,
         WebviewUrl::App("index.html?window=toast".into()),
     )
-    .title("展位库提示")
+    .title(engine::i18n::pick(
+        "展位库提示",
+        "BOOTH Vault 通知",
+        "BOOTH Vault Notice",
+    ))
     .inner_size(TOAST_WIDTH, TOAST_HEIGHT)
     .position(x, y)
     .resizable(false)

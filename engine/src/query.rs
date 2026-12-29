@@ -106,7 +106,11 @@ pub fn parse_query(input: &str) -> Result<QueryExpr, QueryError> {
     let expr = parser.parse_or()?;
     if let Some(tok) = parser.peek() {
         return Err(QueryError {
-            message: format!("意外的标记 {}", describe_token(&tok.kind)),
+            message: format!(
+                "{} {}",
+                crate::i18n::pick("意外的标记", "予期しないトークン", "Unexpected token"),
+                describe_token(&tok.kind)
+            ),
             offset: tok.offset,
             expected: "end of query".to_string(),
         });
@@ -282,7 +286,12 @@ fn lex_quoted(input: &str, open_offset: usize) -> Result<(String, usize), QueryE
                 }
                 None => {
                     return Err(QueryError {
-                        message: "引号未闭合".to_string(),
+                        message: crate::i18n::pick(
+                            "引号未闭合",
+                            "引用符が閉じられていません",
+                            "Unclosed quote",
+                        )
+                        .to_string(),
                         offset: open_offset,
                         expected: "closing '\"'".to_string(),
                     });
@@ -295,7 +304,8 @@ fn lex_quoted(input: &str, open_offset: usize) -> Result<(String, usize), QueryE
         }
     }
     Err(QueryError {
-        message: "引号未闭合".to_string(),
+        message: crate::i18n::pick("引号未闭合", "引用符が閉じられていません", "Unclosed quote")
+            .to_string(),
         offset: open_offset,
         expected: "closing '\"'".to_string(),
     })
@@ -335,7 +345,12 @@ fn tokenize(input: &str) -> Result<Vec<Token>, QueryError> {
                 let next = input[pos + 1..].chars().next();
                 if next.is_none() || next.is_some_and(|c| c.is_whitespace() || c == ')') {
                     return Err(QueryError {
-                        message: "排除符 `-` 后缺少表达式".to_string(),
+                        message: crate::i18n::pick(
+                            "排除符 `-` 后缺少表达式",
+                            "除外演算子 `-` の後に式がありません",
+                            "Missing expression after `-`",
+                        )
+                        .to_string(),
                         offset: start,
                         expected: "term, '(' or '\"' after '-'".to_string(),
                     });
@@ -356,7 +371,12 @@ fn tokenize(input: &str) -> Result<Vec<Token>, QueryError> {
             }
             ':' => {
                 return Err(QueryError {
-                    message: "冒号 `:` 前缺少字段名".to_string(),
+                    message: crate::i18n::pick(
+                        "冒号 `:` 前缺少字段名",
+                        "コロン `:` の前にフィールド名がありません",
+                        "Missing field name before `:`",
+                    )
+                    .to_string(),
                     offset: start,
                     expected: "field name before ':'".to_string(),
                 });
@@ -393,14 +413,34 @@ fn tokenize(input: &str) -> Result<Vec<Token>, QueryError> {
                             }
                             None => {
                                 return Err(QueryError {
-                                    message: format!("字段 `{lhs}:` 缺少查询值"),
+                                    message: match crate::i18n::current_locale() {
+                                        crate::i18n::Locale::ZhCn => {
+                                            format!("字段 `{lhs}:` 缺少查询值")
+                                        }
+                                        crate::i18n::Locale::Ja => {
+                                            format!("フィールド `{lhs}:` に値がありません")
+                                        }
+                                        crate::i18n::Locale::En => {
+                                            format!("Missing value for field `{lhs}:`")
+                                        }
+                                    },
                                     offset: val_start,
                                     expected: "field value".to_string(),
                                 });
                             }
                             Some(c) if c.is_whitespace() || matches!(c, '(' | ')') => {
                                 return Err(QueryError {
-                                    message: format!("字段 `{lhs}:` 缺少查询值"),
+                                    message: match crate::i18n::current_locale() {
+                                        crate::i18n::Locale::ZhCn => {
+                                            format!("字段 `{lhs}:` 缺少查询值")
+                                        }
+                                        crate::i18n::Locale::Ja => {
+                                            format!("フィールド `{lhs}:` に値がありません")
+                                        }
+                                        crate::i18n::Locale::En => {
+                                            format!("Missing value for field `{lhs}:`")
+                                        }
+                                    },
                                     offset: val_start,
                                     expected: "field value".to_string(),
                                 });
@@ -473,7 +513,12 @@ impl<'a> Parser<'a> {
             {
                 let err_offset = self.peek().map_or(self.input_len, |t| t.offset);
                 return Err(QueryError {
-                    message: "`OR` 右侧缺少表达式".to_string(),
+                    message: crate::i18n::pick(
+                        "`OR` 右侧缺少表达式",
+                        "`OR` の右側に式がありません",
+                        "Missing expression after `OR`",
+                    )
+                    .to_string(),
                     offset: err_offset,
                     expected: "expression after 'OR'".to_string(),
                 });
@@ -506,7 +551,12 @@ impl<'a> Parser<'a> {
     fn parse_unary(&mut self) -> Result<QueryExpr, QueryError> {
         let Some(tok) = self.peek() else {
             return Err(QueryError {
-                message: "查询意外结束".to_string(),
+                message: crate::i18n::pick(
+                    "查询意外结束",
+                    "クエリが途中で終了しました",
+                    "Unexpected end of query",
+                )
+                .to_string(),
                 offset: self.input_len,
                 expected: "term, '-', or '('".to_string(),
             });
@@ -514,7 +564,12 @@ impl<'a> Parser<'a> {
 
         if self.depth >= MAX_NESTING_DEPTH {
             return Err(QueryError {
-                message: "表达式嵌套层级过深".to_string(),
+                message: crate::i18n::pick(
+                    "表达式嵌套层级过深",
+                    "式のネストが深すぎます",
+                    "Expression nesting is too deep",
+                )
+                .to_string(),
                 offset: tok.offset,
                 expected: "shallower expression".to_string(),
             });
@@ -535,7 +590,12 @@ impl<'a> Parser<'a> {
                     && matches!(next.kind, TokenKind::RParen)
                 {
                     return Err(QueryError {
-                        message: "空括号 `()` 无效".to_string(),
+                        message: crate::i18n::pick(
+                            "空括号 `()` 无效",
+                            "空の括弧 `()` は無効です",
+                            "Empty parentheses `()` are invalid",
+                        )
+                        .to_string(),
                         offset: next.offset,
                         expected: "expression inside '()'".to_string(),
                     });
@@ -550,24 +610,54 @@ impl<'a> Parser<'a> {
                         Ok(inner)
                     }
                     Some(t) => Err(QueryError {
-                        message: format!("括号未闭合（起始于偏移 {open_offset}）"),
+                        message: match crate::i18n::current_locale() {
+                            crate::i18n::Locale::ZhCn => {
+                                format!("括号未闭合（起始于偏移 {open_offset}）")
+                            }
+                            crate::i18n::Locale::Ja => {
+                                format!("括弧が閉じられていません（開始位置 {open_offset}）")
+                            }
+                            crate::i18n::Locale::En => {
+                                format!("Unclosed parenthesis (started at offset {open_offset})")
+                            }
+                        },
                         offset: t.offset,
                         expected: "')'".to_string(),
                     }),
                     None => Err(QueryError {
-                        message: format!("括号未闭合（起始于偏移 {open_offset}）"),
+                        message: match crate::i18n::current_locale() {
+                            crate::i18n::Locale::ZhCn => {
+                                format!("括号未闭合（起始于偏移 {open_offset}）")
+                            }
+                            crate::i18n::Locale::Ja => {
+                                format!("括弧が閉じられていません（開始位置 {open_offset}）")
+                            }
+                            crate::i18n::Locale::En => {
+                                format!("Unclosed parenthesis (started at offset {open_offset})")
+                            }
+                        },
                         offset: self.input_len,
                         expected: "')'".to_string(),
                     }),
                 }
             }
             TokenKind::RParen => Err(QueryError {
-                message: "多余的右括号 `)`".to_string(),
+                message: crate::i18n::pick(
+                    "多余的右括号 `)`",
+                    "余分な閉じ括弧 `)` があります",
+                    "Unexpected closing parenthesis `)`",
+                )
+                .to_string(),
                 offset: tok.offset,
                 expected: "term, '-', or '('".to_string(),
             }),
             TokenKind::Or => Err(QueryError {
-                message: "`OR` 左侧缺少表达式".to_string(),
+                message: crate::i18n::pick(
+                    "`OR` 左侧缺少表达式",
+                    "`OR` の左側に式がありません",
+                    "Missing expression before `OR`",
+                )
+                .to_string(),
                 offset: tok.offset,
                 expected: "term, '-', or '('".to_string(),
             }),
@@ -608,7 +698,11 @@ fn parse_field(
             "adult" => Ok(FieldQuery::Age(AgeFilter::Adult)),
             "unknown" => Ok(FieldQuery::Age(AgeFilter::Unknown)),
             _ => Err(QueryError {
-                message: format!("无效的 age 值 `{value}`"),
+                message: match crate::i18n::current_locale() {
+                    crate::i18n::Locale::ZhCn => format!("无效的 age 值 `{value}`"),
+                    crate::i18n::Locale::Ja => format!("無効な age 値 `{value}`"),
+                    crate::i18n::Locale::En => format!("Invalid age value `{value}`"),
+                },
                 offset: value_offset,
                 expected: "all, adult, or unknown".to_string(),
             }),
@@ -623,13 +717,21 @@ fn parse_field(
             "unindexed" => Ok(FieldQuery::Status(StatusFilter::Unindexed)),
             "outdated" => Ok(FieldQuery::Status(StatusFilter::Outdated)),
             _ => Err(QueryError {
-                message: format!("无效的 status 值 `{value}`"),
+                message: match crate::i18n::current_locale() {
+                    crate::i18n::Locale::ZhCn => format!("无效的 status 值 `{value}`"),
+                    crate::i18n::Locale::Ja => format!("無効な status 値 `{value}`"),
+                    crate::i18n::Locale::En => format!("Invalid status value `{value}`"),
+                },
                 offset: value_offset,
                 expected: "ok, missing, unindexed, or outdated".to_string(),
             }),
         },
         _ => Err(QueryError {
-            message: format!("未知查询字段 `{name}`"),
+            message: match crate::i18n::current_locale() {
+                crate::i18n::Locale::ZhCn => format!("未知查询字段 `{name}`"),
+                crate::i18n::Locale::Ja => format!("不明なクエリフィールド `{name}`"),
+                crate::i18n::Locale::En => format!("Unknown query field `{name}`"),
+            },
             offset: field_offset,
             expected:
                 "name, shop, category/cat, subCategory/sub, tag, description/desc, age, id, ext, or status"

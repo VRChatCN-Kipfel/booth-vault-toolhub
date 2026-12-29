@@ -436,9 +436,23 @@ pub fn check_update(use_proxy: bool) -> UpdateInfo {
     }
 
     let error = if any_reachable {
-        Some("仓库暂无公开 Release，无法获取最新版本".to_string())
+        Some(
+            crate::i18n::pick(
+                "仓库暂无公开 Release，无法获取最新版本",
+                "公開リリースが見つからないため最新バージョンを取得できません",
+                "No public releases found; unable to fetch the latest version",
+            )
+            .to_string(),
+        )
     } else {
-        Some("网络失败或无法访问 GitHub".to_string())
+        Some(
+            crate::i18n::pick(
+                "网络失败或无法访问 GitHub",
+                "ネットワークエラー、または GitHub に接続できません",
+                "Network error or GitHub is unreachable",
+            )
+            .to_string(),
+        )
     };
     UpdateInfo {
         error,

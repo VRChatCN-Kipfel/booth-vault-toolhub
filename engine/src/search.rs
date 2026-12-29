@@ -228,7 +228,14 @@ pub fn effective_sort(sort: &str, page: u32) -> (String, Option<String>) {
     if sort == "popularity" && page > 1 {
         (
             "new".to_string(),
-            Some("人气排序下站点忽略翻页，已改用新着排序取第 2 页起".to_string()),
+            Some(
+                crate::i18n::pick(
+                    "人气排序下站点忽略翻页，已改用新着排序取第 2 页起",
+                    "人気順ではページ送りが無視されるため、2ページ目以降は新着順を使用しました",
+                    "BOOTH ignores pagination for popularity sort; switched to newest sort from page 2",
+                )
+                .to_string(),
+            ),
         )
     } else {
         (sort.to_string(), None)
@@ -428,7 +435,12 @@ pub fn search_with(
         if ttl > 0 {
             crate::daemon::try_cached_remove(scope, &url);
         }
-        return Err("search: 返回登录页而非搜索结果，请到设置页填写有效 Cookie".to_string());
+        return Err(crate::i18n::pick(
+            "search: 返回登录页而非搜索结果，请到设置页填写有效 Cookie",
+            "search: 検索結果の代わりにログインページが返されました。設定画面で有効な Cookie を入力してください",
+            "search: got login page instead of search results; enter a valid Cookie in Settings",
+        )
+        .to_string());
     }
     let mut items = parse_search_html(&html);
     // BOOTH 不支持关键词排除，只能本地后置过滤。
@@ -470,7 +482,12 @@ pub fn search_with_count(
         if ttl > 0 {
             crate::daemon::try_cached_remove(scope, &url);
         }
-        return Err("search: 返回登录页而非搜索结果，请到设置页填写有效 Cookie".to_string());
+        return Err(crate::i18n::pick(
+            "search: 返回登录页而非搜索结果，请到设置页填写有效 Cookie",
+            "search: 検索結果の代わりにログインページが返されました。設定画面で有効な Cookie を入力してください",
+            "search: got login page instead of search results; enter a valid Cookie in Settings",
+        )
+        .to_string());
     }
     let parsed = parse_search_html(&html);
     let parsed_count = parsed.len();

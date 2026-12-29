@@ -42,7 +42,11 @@ impl InstallMode {
             "unpacked" => Ok(Self::Unpacked),
             "firefox" => Ok(Self::Firefox),
             "userscript" => Ok(Self::Userscript),
-            other => Err(format!("不支持的安装模式：{other}")),
+            other => Err(match engine::i18n::current_locale() {
+                engine::i18n::Locale::ZhCn => format!("不支持的安装模式：{other}"),
+                engine::i18n::Locale::Ja => format!("未対応のインストールモード：{other}"),
+                engine::i18n::Locale::En => format!("Unsupported install mode: {other}"),
+            }),
         }
     }
 
@@ -69,7 +73,11 @@ impl AllowlistState {
             "written" => Ok(Self::Written),
             "already" => Ok(Self::Already),
             "skipped" => Ok(Self::Skipped),
-            other => Err(format!("不支持的白名单状态：{other}")),
+            other => Err(match engine::i18n::current_locale() {
+                engine::i18n::Locale::ZhCn => format!("不支持的白名单状态：{other}"),
+                engine::i18n::Locale::Ja => format!("未対応の許可リスト状態：{other}"),
+                engine::i18n::Locale::En => format!("Unsupported allowlist state: {other}"),
+            }),
         }
     }
 
@@ -142,9 +150,10 @@ impl ExtensionLoopbackServer {
     ) -> Result<String, String> {
         let port = self.ensure_started()?;
         let mut url = format!(
-            "http://127.0.0.1:{port}{INSTALL_ROUTE}?browser={}&mode={}",
+            "http://127.0.0.1:{port}{INSTALL_ROUTE}?browser={}&mode={}&lang={}",
             browser.as_str(),
-            mode.as_str()
+            mode.as_str(),
+            engine::i18n::current_locale().as_tag()
         );
         if let Some(state) = allowlist {
             url.push_str("&allowlist=");
@@ -493,6 +502,7 @@ struct InstallParams {
     browser: BrowserTarget,
     mode: InstallMode,
     allowlist: Option<AllowlistState>,
+    lang: engine::i18n::Locale,
 }
 
 // 仅接受白名单枚举值，绝不把原始 query 回显到 HTML。
@@ -500,12 +510,14 @@ fn parse_install_params(query: &str) -> InstallParams {
     let mut browser_raw = None;
     let mut mode_raw = None;
     let mut allowlist_raw = None;
+    let mut lang_raw = None;
     for pair in query.split('&') {
         if let Some((key, value)) = pair.split_once('=') {
             match key {
                 "browser" => browser_raw = Some(value),
                 "mode" => mode_raw = Some(value),
                 "allowlist" => allowlist_raw = Some(value),
+                "lang" => lang_raw = Some(value),
                 _ => {}
             }
         }
@@ -521,10 +533,15 @@ fn parse_install_params(query: &str) -> InstallParams {
         .and_then(|v| InstallMode::parse(v).ok())
         .unwrap_or(default_mode);
     let allowlist = allowlist_raw.and_then(|v| AllowlistState::parse(v).ok());
+    let lang = lang_raw
+        .filter(|s| !s.trim().is_empty())
+        .map(engine::i18n::Locale::from_tag)
+        .unwrap_or_else(engine::i18n::current_locale);
     InstallParams {
         browser,
         mode,
         allowlist,
+        lang,
     }
 }
 
@@ -819,6 +836,10 @@ fn handle_connection(mut stream: TcpStream, ctx: &ServerContext) {
 }
 
 fn render_install_html(params: InstallParams, unpacked_dir: Option<&Path>) -> String {
+    use engine::i18n::{Locale, pick_for};
+
+    let lang = params.lang;
+    let html_lang = lang.as_tag();
     let browser_name = match params.browser {
         BrowserTarget::Edge => "Microsoft Edge",
         BrowserTarget::Chrome => "Google Chrome",
@@ -826,57 +847,203 @@ fn render_install_html(params: InstallParams, unpacked_dir: Option<&Path>) -> St
     };
     let ext_url = params.browser.extensions_url();
     let mode_label = match params.mode {
-        InstallMode::Crx => "CRX 离线包",
-        InstallMode::Unpacked => "解压目录（开发者模式）",
-        InstallMode::Firefox => "Firefox 附加组件",
-        InstallMode::Userscript => "油猴用户脚本",
+        InstallMode::Crx => pick_for(
+            lang,
+            "CRX 离线包",
+            "CRX オフラインパッケージ",
+            "CRX package",
+        ),
+        InstallMode::Unpacked => pick_for(
+            lang,
+            "解压目录（开发者模式）",
+            "展開フォルダ（デベロッパーモード）",
+            "Unpacked folder (Developer mode)",
+        ),
+        InstallMode::Firefox => pick_for(
+            lang,
+            "Firefox 附加组件",
+            "Firefox アドオン",
+            "Firefox add-on",
+        ),
+        InstallMode::Userscript => {
+            pick_for(lang, "油猴用户脚本", "ユーザースクリプト", "Userscript")
+        }
     };
-    let header_meta = match params.mode {
-        InstallMode::Userscript => format!("安装方式：{mode_label}"),
-        _ => format!("目标浏览器：{browser_name} · 安装方式：{mode_label}"),
+    let header_meta = match (params.mode, lang) {
+        (InstallMode::Userscript, Locale::ZhCn) => format!("安装方式：{mode_label}"),
+        (InstallMode::Userscript, Locale::Ja) => format!("インストール方式：{mode_label}"),
+        (InstallMode::Userscript, Locale::En) => format!("Install method: {mode_label}"),
+        (_, Locale::ZhCn) => format!("目标浏览器：{browser_name} · 安装方式：{mode_label}"),
+        (_, Locale::Ja) => format!("対象ブラウザ：{browser_name} · インストール方式：{mode_label}"),
+        (_, Locale::En) => format!("Target browser: {browser_name} · Method: {mode_label}"),
     };
+
+    let page_title = pick_for(
+        lang,
+        "BOOTH Vault Toolhub · 浏览器扩展安装引导",
+        "BOOTH Vault Toolhub · ブラウザ拡張インストールガイド",
+        "BOOTH Vault Toolhub · Browser Extension Setup",
+    );
 
     let step1_html = match params.mode {
-        InstallMode::Userscript => r#"<h2><span class="step-num">1</span>安装用户脚本管理器</h2>
-    <p>若浏览器尚未安装用户脚本管理器，请先从官方站点安装其中之一：</p>
+        InstallMode::Userscript => {
+            let h2 = pick_for(
+                lang,
+                "安装用户脚本管理器",
+                "ユーザースクリプトマネージャーをインストール",
+                "Install a userscript manager",
+            );
+            let p1 = pick_for(
+                lang,
+                "若浏览器尚未安装用户脚本管理器，请先从官方站点安装其中之一：",
+                "まだインストールしていない場合は、公式サイトからいずれかをインストールしてください：",
+                "If you do not have one yet, install one from its official site:",
+            );
+            let tm_btn = pick_for(
+                lang,
+                "前往 Tampermonkey 官网 ↗",
+                "Tampermonkey 公式サイト ↗",
+                "Tampermonkey ↗",
+            );
+            let vm_btn = pick_for(
+                lang,
+                "前往 Violentmonkey 官网 ↗",
+                "Violentmonkey 公式サイト ↗",
+                "Violentmonkey ↗",
+            );
+            let note = pick_for(
+                lang,
+                "安装完成后请确认已在浏览器扩展管理页中启用该脚本管理器，然后进入下一步。",
+                "インストール後、ブラウザの拡張機能ページで有効になっていることを確認して次へ進んでください。",
+                "After installing, confirm it is enabled on your browser's extensions page, then continue.",
+            );
+            format!(
+                r#"<h2><span class="step-num">1</span>{h2}</h2>
+    <p>{p1}</p>
     <div class="url-row">
-      <a class="btn-secondary" href="https://www.tampermonkey.net/" target="_blank" rel="noopener noreferrer">前往 Tampermonkey 官网 ↗</a>
-      <a class="btn-secondary" href="https://violentmonkey.github.io/" target="_blank" rel="noopener noreferrer">前往 Violentmonkey 官网 ↗</a>
+      <a class="btn-secondary" href="https://www.tampermonkey.net/" target="_blank" rel="noopener noreferrer">{tm_btn}</a>
+      <a class="btn-secondary" href="https://violentmonkey.github.io/" target="_blank" rel="noopener noreferrer">{vm_btn}</a>
     </div>
-    <p class="note">安装完成后请确认已在浏览器扩展管理页中启用该脚本管理器，然后进入下一步。</p>"#.to_string(),
-        _ => format!(
-            r#"<h2><span class="step-num">1</span>打开浏览器扩展管理页</h2>
+    <p class="note">{note}</p>"#
+            )
+        }
+        _ => {
+            let h2 = pick_for(
+                lang,
+                "打开浏览器扩展管理页",
+                "ブラウザの拡張機能ページを開く",
+                "Open the extensions page",
+            );
+            let copy_btn = pick_for(lang, "复制地址", "アドレスをコピー", "Copy address");
+            let shortcut = match lang {
+                Locale::ZhCn => {
+                    r#"复制后按 <kbd>Ctrl+L</kbd> → <kbd>Ctrl+V</kbd> → <kbd>Enter</kbd> 直达扩展页（macOS 使用 <kbd>Cmd+L</kbd> / <kbd>Cmd+V</kbd>）。"#
+                }
+                Locale::Ja => {
+                    r#"コピー後 <kbd>Ctrl+L</kbd> → <kbd>Ctrl+V</kbd> → <kbd>Enter</kbd> で開きます（macOS は <kbd>Cmd+L</kbd> / <kbd>Cmd+V</kbd>）。"#
+                }
+                Locale::En => {
+                    r#"After copying, press <kbd>Ctrl+L</kbd> → <kbd>Ctrl+V</kbd> → <kbd>Enter</kbd> (on macOS use <kbd>Cmd+L</kbd> / <kbd>Cmd+V</kbd>)."#
+                }
+            };
+            let note = match lang {
+                Locale::ZhCn => format!(
+                    r#"备用直链：<a href="{ext_url}">{ext_url}</a>（Chromium / Firefox 通常会拦截网页直接打开内部地址，点不动属正常现象，按上方快捷键即可。）"#
+                ),
+                Locale::Ja => format!(
+                    r#"直接リンク：<a href="{ext_url}">{ext_url}</a>（ブラウザの制限でクリックできない場合があります。上のショートカットで開いてください。）"#
+                ),
+                Locale::En => format!(
+                    r#"Direct link: <a href="{ext_url}">{ext_url}</a> (browsers normally block web pages from opening internal URLs; use the shortcut above)."#
+                ),
+            };
+            format!(
+                r#"<h2><span class="step-num">1</span>{h2}</h2>
     <div class="url-row">
       <div class="url-badge" id="ext-url">{ext_url}</div>
-      <button type="button" data-copy-target="ext-url" data-copy-status="copy-status">复制地址</button>
+      <button type="button" data-copy-target="ext-url" data-copy-status="copy-status">{copy_btn}</button>
       <span class="copy-status" id="copy-status" aria-live="polite"></span>
     </div>
-    <p class="shortcut">复制后按 <kbd>Ctrl+L</kbd> → <kbd>Ctrl+V</kbd> → <kbd>Enter</kbd> 直达扩展页（macOS 使用 <kbd>Cmd+L</kbd> / <kbd>Cmd+V</kbd>）。</p>
-    <p class="note">备用直链：<a href="{ext_url}">{ext_url}</a>（Chromium / Firefox 通常会拦截网页直接打开内部地址，点不动属正常现象，按上方快捷键即可。）</p>"#
-        ),
+    <p class="shortcut">{shortcut}</p>
+    <p class="note">{note}</p>"#
+            )
+        }
     };
 
+    let step2_heading = pick_for(
+        lang,
+        "完成扩展安装",
+        "拡張機能をインストール",
+        "Install the extension",
+    );
     let step2_html = match params.mode {
         InstallMode::Crx => {
             let allowlist_block = match params.allowlist {
-                Some(AllowlistState::Written) => {
-                    r#"<div class="callout warn">请先完全退出并重启浏览器，让白名单生效，然后再拖入安装。</div>"#
-                }
-                Some(AllowlistState::Already) => {
-                    r#"<div class="callout ok">白名单已包含该扩展 ID，可直接进入下一步。</div>"#
-                }
-                Some(AllowlistState::Skipped) => {
-                    r#"<div class="callout">已跳过自动写入白名单；若浏览器拦截拖入安装，请回到应用写入白名单后重试。</div>"#
-                }
+                Some(AllowlistState::Written) => match lang {
+                    Locale::ZhCn => {
+                        r#"<div class="callout warn">请先完全退出并重启浏览器，让白名单生效，然后再拖入安装。</div>"#
+                    }
+                    Locale::Ja => {
+                        r#"<div class="callout warn">許可リストを有効にするため、ブラウザを完全に終了して再起動してからドラッグ＆ドロップしてください。</div>"#
+                    }
+                    Locale::En => {
+                        r#"<div class="callout warn">Restart your browser completely so the allowlist takes effect before dragging in the package.</div>"#
+                    }
+                },
+                Some(AllowlistState::Already) => match lang {
+                    Locale::ZhCn => {
+                        r#"<div class="callout ok">白名单已包含该扩展 ID，可直接进入下一步。</div>"#
+                    }
+                    Locale::Ja => {
+                        r#"<div class="callout ok">この拡張機能 ID はすでに許可リストに登録されています。そのまま次へ進めます。</div>"#
+                    }
+                    Locale::En => {
+                        r#"<div class="callout ok">This extension ID is already allowlisted. Proceed to the next step.</div>"#
+                    }
+                },
+                Some(AllowlistState::Skipped) => match lang {
+                    Locale::ZhCn => {
+                        r#"<div class="callout">已跳过自动写入白名单；若浏览器拦截拖入安装，请回到应用写入白名单后重试。</div>"#
+                    }
+                    Locale::Ja => {
+                        r#"<div class="callout">許可リストの自動書き込みをスキップしました。ブラウザにブロックされる場合はアプリから登録して再試行してください。</div>"#
+                    }
+                    Locale::En => {
+                        r#"<div class="callout">Automatic allowlist write was skipped. If your browser blocks installation, return to the app to add it and retry.</div>"#
+                    }
+                },
                 None => "",
             };
+            let body = match lang {
+                Locale::ZhCn => format!(
+                    r#"打开 <code>{ext_url}</code> 扩展管理页，将 <code>{CRX_FILENAME}</code> 拖入页面并确认安装。"#
+                ),
+                Locale::Ja => format!(
+                    r#"<code>{ext_url}</code> を開き、<code>{CRX_FILENAME}</code> をドラッグ＆ドロップしてインストールを確認してください。"#
+                ),
+                Locale::En => format!(
+                    r#"Open <code>{ext_url}</code>, drag <code>{CRX_FILENAME}</code> onto the page, and confirm installation."#
+                ),
+            };
+            let reveal_btn = pick_for(
+                lang,
+                "再次在文件夹中显示 .crx",
+                "フォルダで .crx を表示",
+                "Show .crx in folder",
+            );
+            let note = pick_for(
+                lang,
+                "提示：非域加入的 Windows 设备上，Chrome 可能会忽略 HKCU 白名单策略；若被拦截，请改用「解压目录（开发者模式）」方式安装。",
+                "補足：ドメイン未参加の Windows では Chrome が HKCU ポリシーを無視する場合があります。ブロックされた場合は「展開フォルダ（デベロッパーモード）」を使用してください。",
+                "Note: On non-domain-joined Windows PCs, Chrome may ignore HKCU allowlist policies. If blocked, use Unpacked folder (Developer mode) instead.",
+            );
             format!(
-                r#"{allowlist_block}<p>打开 <code>{ext_url}</code> 扩展管理页，将 <code>{CRX_FILENAME}</code> 拖入页面并确认安装。</p>
+                r#"{allowlist_block}<p>{body}</p>
     <div class="url-row">
-      <button type="button" class="btn-secondary" data-reveal-mode="crx" data-reveal-status="reveal-status">再次在文件夹中显示 .crx</button>
+      <button type="button" class="btn-secondary" data-reveal-mode="crx" data-reveal-status="reveal-status">{reveal_btn}</button>
       <span class="copy-status" id="reveal-status" aria-live="polite"></span>
     </div>
-    <p class="note">提示：非域加入的 Windows 设备上，Chrome 可能会忽略 HKCU 白名单策略；若被拦截，请改用「解压目录（开发者模式）」方式安装。</p>"#
+    <p class="note">{note}</p>"#
             )
         }
         InstallMode::Unpacked => {
@@ -884,48 +1051,179 @@ fn render_install_html(params: InstallParams, unpacked_dir: Option<&Path>) -> St
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| format!("<config_dir>/extension/{UNPACKED_DIRNAME}"));
             let escaped_path = escape_html(&path_text);
+            let body = pick_for(
+                lang,
+                "在扩展页右上角开启『开发人员模式』→ 点击『加载解压缩的扩展』→ 选择下方已同步的稳定目录（含 <code>manifest.json</code>）：",
+                "拡張機能ページ右上で「デベロッパー モード」を有効化 →「パッケージ化されていない拡張機能を読み込む」→ 下の安定フォルダを選択（<code>manifest.json</code> を含む）：",
+                "Enable Developer mode in the top-right corner → click Load unpacked → select the synced folder below (containing <code>manifest.json</code>):",
+            );
+            let copy_btn = pick_for(
+                lang,
+                "复制目录路径",
+                "フォルダパスをコピー",
+                "Copy folder path",
+            );
+            let reveal_btn = pick_for(lang, "打开所在文件夹", "フォルダを開く", "Open folder");
+            let note = pick_for(
+                lang,
+                "升级便携版时，应用会自动把最新扩展文件同步到此稳定目录，不会导致浏览器中已加载的扩展失效。",
+                "ポータブル版を更新すると最新の拡張ファイルがこの安定フォルダへ自動同期されるため、読み込み済みの拡張機能はそのまま維持されます。",
+                "When updating a portable build, the app syncs updated extension files to this stable folder so Chrome/Edge keeps it loaded.",
+            );
             format!(
-                r#"<p>在扩展页右上角开启『开发人员模式』→ 点击『加载解压缩的扩展』→ 选择下方已同步的稳定目录（含 <code>manifest.json</code>）：</p>
+                r#"<p>{body}</p>
     <div class="url-row">
       <div class="path-badge" id="unpacked-path">{escaped_path}</div>
     </div>
     <div class="url-row">
-      <button type="button" data-copy-target="unpacked-path" data-copy-status="path-copy-status">复制目录路径</button>
-      <button type="button" class="btn-secondary" data-reveal-mode="unpacked" data-reveal-status="reveal-status">打开所在文件夹</button>
+      <button type="button" data-copy-target="unpacked-path" data-copy-status="path-copy-status">{copy_btn}</button>
+      <button type="button" class="btn-secondary" data-reveal-mode="unpacked" data-reveal-status="reveal-status">{reveal_btn}</button>
       <span class="copy-status" id="path-copy-status" aria-live="polite"></span>
       <span class="copy-status" id="reveal-status" aria-live="polite"></span>
     </div>
-    <p class="note">升级便携版时，应用会自动把最新扩展文件同步到此稳定目录，不会导致浏览器中已加载的扩展失效。</p>"#
+    <p class="note">{note}</p>"#
             )
         }
         InstallMode::Firefox => {
+            let body = match lang {
+                Locale::ZhCn => format!(
+                    r#"正式版在 <code>about:addons</code> 安装签名 XPI（<code>{XPI_FILENAME}</code>）；开发测试可打开 <code>about:debugging#/runtime/this-firefox</code> 点击『临时载入附加组件』。"#
+                ),
+                Locale::Ja => format!(
+                    r#"正式版は <code>about:addons</code> から署名済み XPI（<code>{XPI_FILENAME}</code>）をインストールします。テスト時は <code>about:debugging#/runtime/this-firefox</code> の「一時的なアドオンを読み込む」を使用できます。"#
+                ),
+                Locale::En => format!(
+                    r#"Install the signed XPI (<code>{XPI_FILENAME}</code>) from <code>about:addons</code>. For testing, open <code>about:debugging#/runtime/this-firefox</code> and click Load Temporary Add-on."#
+                ),
+            };
+            let reveal_btn = pick_for(
+                lang,
+                "再次在文件夹中显示 .xpi",
+                "フォルダで .xpi を表示",
+                "Show .xpi in folder",
+            );
             format!(
-                r#"<p>正式版在 <code>about:addons</code> 安装签名 XPI（<code>{XPI_FILENAME}</code>）；开发测试可打开 <code>about:debugging#/runtime/this-firefox</code> 点击『临时载入附加组件』。</p>
+                r#"<p>{body}</p>
     <div class="url-row">
-      <button type="button" class="btn-secondary" data-reveal-mode="firefox" data-reveal-status="reveal-status">再次在文件夹中显示 .xpi</button>
+      <button type="button" class="btn-secondary" data-reveal-mode="firefox" data-reveal-status="reveal-status">{reveal_btn}</button>
       <span class="copy-status" id="reveal-status" aria-live="polite"></span>
     </div>"#
             )
         }
-        InstallMode::Userscript => format!(
-            r#"<div class="url-row">
-      <button type="button" id="copy-userscript-btn">复制脚本源码</button>
-      <button type="button" class="btn-secondary" data-reveal-mode="userscript" data-reveal-status="reveal-status">在文件夹中显示 .user.js</button>
-      <a class="btn-secondary" href="{USERSCRIPT_ROUTE}" target="_blank" rel="noopener">尝试直链安装 →</a>
+        InstallMode::Userscript => {
+            let copy_btn = pick_for(
+                lang,
+                "复制脚本源码",
+                "スクリプトをコピー",
+                "Copy script source",
+            );
+            let reveal_btn = pick_for(
+                lang,
+                "在文件夹中显示 .user.js",
+                "フォルダで .user.js を表示",
+                "Show .user.js in folder",
+            );
+            let direct_btn = pick_for(
+                lang,
+                "尝试直链安装 →",
+                "直接インストールを試す →",
+                "Try direct install →",
+            );
+            let warn = pick_for(
+                lang,
+                "若 Tampermonkey 卡在 <code>script_installation.php</code> 中转页（常见于开启本地代理或 MV3 环境），直接点「复制脚本源码」到 Tampermonkey「添加新脚本」粘贴保存，或通过「实用工具 → 从文件导入」导入本地 <code>.user.js</code>。若新标签页直接显示原始 JavaScript 代码，说明尚未安装或启用油猴扩展，请先完成第 1 步。",
+                "Tampermonkey が <code>script_installation.php</code> で止まる場合（ローカルプロキシや MV3 環境で発生しやすい）、上の「スクリプトをコピー」を押して Tampermonkey の「新規スクリプトを追加」に貼り付けて保存するか、「ユーティリティ → ファイルからインポート」で <code>.user.js</code> を読み込んでください。生の JavaScript が表示される場合はスクリプトマネージャーが未導入または無効です。",
+                "If Tampermonkey stalls on <code>script_installation.php</code> (common with local proxies or MV3), click Copy script source and paste it into Tampermonkey's Create a new script editor, or import the local <code>.user.js</code> via Utilities → Import from file. If a new tab displays raw JavaScript, confirm your userscript manager is installed and enabled (Step 1).",
+            );
+            format!(
+                r#"<div class="url-row">
+      <button type="button" id="copy-userscript-btn">{copy_btn}</button>
+      <button type="button" class="btn-secondary" data-reveal-mode="userscript" data-reveal-status="reveal-status">{reveal_btn}</button>
+      <a class="btn-secondary" href="{USERSCRIPT_ROUTE}" target="_blank" rel="noopener">{direct_btn}</a>
       <span class="copy-status" id="userscript-copy-status" aria-live="polite"></span>
       <span class="copy-status" id="reveal-status" aria-live="polite"></span>
     </div>
-    <div class="callout warn">若 Tampermonkey 卡在 <code>script_installation.php</code> 中转页（常见于开启本地代理或 MV3 环境），直接点「复制脚本源码」到 Tampermonkey「添加新脚本」粘贴保存，或通过「实用工具 → 从文件导入」导入本地 <code>.user.js</code>。若新标签页直接显示原始 JavaScript 代码，说明尚未安装或启用油猴扩展，请先完成第 1 步。</div>"#
-        ),
+    <div class="callout warn">{warn}</div>"#
+            )
+        }
     };
+
+    let step3_heading = pick_for(
+        lang,
+        "验证扩展连接",
+        "拡張機能の接続を確認",
+        "Verify extension connection",
+    );
+    let step3_body = pick_for(
+        lang,
+        "点击下方按钮将在新标签页打开 BOOTH 握手页并实时检测回传（最长等待 30 秒）。",
+        "下のボタンを押すと新しいタブで BOOTH の確認ページが開き、応答を最大 30 秒待機します。",
+        "Click below to open a BOOTH handshake page in a new tab and wait for the callback (up to 30 seconds).",
+    );
+    let ping_btn = pick_for(lang, "立即验证扩展连通", "接続をテスト", "Test connection");
+
+    let js_i18n = serde_json::json!({
+        "copied": pick_for(lang, "已复制", "コピーしました", "Copied"),
+        "copyManual": pick_for(lang, "请手动复制", "手動でコピーしてください", "Copy manually"),
+        "opening": pick_for(lang, "正在打开…", "開いています…", "Opening…"),
+        "opened": pick_for(lang, "已在文件管理器中打开", "ファイルマネージャーで開きました", "Opened in file manager"),
+        "notFound": pick_for(lang, "未找到对应文件，请确认已打包", "ファイルが見つかりません。パッケージを確認してください", "File not found; check bundled assets"),
+        "openFailed": pick_for(lang, "打开失败，请确认应用仍在运行", "開けませんでした。アプリが起動中か確認してください", "Failed to open; check that the app is running"),
+        "readingScript": pick_for(lang, "正在读取脚本…", "スクリプトを読み込み中…", "Loading script…"),
+        "scriptCopied": pick_for(
+            lang,
+            "已复制源码，请在 Tampermonkey「添加新脚本」粘贴保存",
+            "コピーしました。Tampermonkey の「新規スクリプトを追加」に貼り付けて保存してください",
+            "Copied. Paste into Tampermonkey's new script editor and save.",
+        ),
+        "scriptCopyFail": pick_for(
+            lang,
+            "复制失败，请点击「在文件夹中显示 .user.js」手动导入",
+            "コピーに失敗しました。「フォルダで .user.js を表示」から手動でインポートしてください",
+            "Copy failed. Click Show .user.js in folder to import manually.",
+        ),
+        "scriptReadFail": pick_for(
+            lang,
+            "读取脚本失败，请确认应用仍在运行",
+            "スクリプトの読み込みに失敗しました。アプリが起動中か確認してください",
+            "Failed to read script. Check that the app is running.",
+        ),
+        "unknownClient": pick_for(lang, "未知扩展", "不明な拡張機能", "Unknown client"),
+        "userscriptLabel": pick_for(lang, "油猴脚本", "ユーザースクリプト", "Userscript"),
+        "helperPrefix": pick_for(lang, "助手 v", "Helper v", "helper v"),
+        "listSep": pick_for(lang, "、", "、", ", "),
+        "pingStarting": pick_for(
+            lang,
+            "正在发起握手请求，请在打开的 BOOTH 页面允许外部协议弹窗…",
+            "確認リクエストを送信しています。開いた BOOTH ページで外部プロトコルを許可してください…",
+            "Starting handshake; allow the external protocol prompt on the BOOTH tab…",
+        ),
+        "pingTimeout": pick_for(
+            lang,
+            "30 秒内未检测到扩展回传。请确认扩展已启用、允许在 booth.pm 运行并已允许外部协议弹窗。",
+            "30 秒以内に応答がありませんでした。拡張機能が有効で、booth.pm での実行と外部プロトコル起動が許可されているか確認してください。",
+            "No callback received within 30 seconds. Confirm the extension is enabled on booth.pm and external protocol prompts are allowed.",
+        ),
+        "pingOkPrefix": pick_for(lang, "已连通：", "接続済み：", "Connected: "),
+        "pingIdentifiedFallback": pick_for(lang, "已识别扩展", "認識された拡張機能", "Extension detected"),
+        "pingElapsedOpen": pick_for(lang, "（耗时 ", "（", " ("),
+        "pingElapsedClose": pick_for(lang, "ms）", "ms）", "ms)"),
+        "pingStartFailed": pick_for(
+            lang,
+            "无法发起握手，请确认 BOOTH Vault Toolhub 应用仍在运行。",
+            "接続テストを開始できませんでした。BOOTH Vault Toolhub が起動中か確認してください。",
+            "Unable to start handshake. Check that BOOTH Vault Toolhub is running.",
+        ),
+    })
+    .to_string();
 
     format!(
         r#"<!doctype html>
-<html lang="zh-CN">
+<html lang="{html_lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BOOTH Vault Toolhub · 浏览器扩展安装引导</title>
+<title>{page_title}</title>
 <style>
   :root {{
     color-scheme: light dark;
@@ -1140,7 +1438,7 @@ fn render_install_html(params: InstallParams, unpacked_dir: Option<&Path>) -> St
 <body>
 <main>
   <header>
-    <h1>BOOTH Vault Toolhub · 浏览器扩展安装引导</h1>
+    <h1>{page_title}</h1>
     <p class="meta">{header_meta}</p>
   </header>
 
@@ -1149,21 +1447,22 @@ fn render_install_html(params: InstallParams, unpacked_dir: Option<&Path>) -> St
   </section>
 
   <section>
-    <h2><span class="step-num">2</span>完成扩展安装</h2>
+    <h2><span class="step-num">2</span>{step2_heading}</h2>
     {step2_html}
   </section>
 
   <section>
-    <h2><span class="step-num">3</span>验证扩展连接</h2>
-    <p>点击下方按钮将在新标签页打开 BOOTH 握手页并实时检测回传（最长等待 30 秒）。</p>
+    <h2><span class="step-num">3</span>{step3_heading}</h2>
+    <p>{step3_body}</p>
     <div class="url-row">
-      <button type="button" id="ping-btn">立即验证扩展连通</button>
+      <button type="button" id="ping-btn">{ping_btn}</button>
     </div>
     <div id="ping-result" class="callout hidden" aria-live="polite"></div>
   </section>
 </main>
 <script>
 (function () {{
+  var I18N = {js_i18n};
   function fallbackCopy(text) {{
     var ta = document.createElement("textarea");
     ta.value = text;
@@ -1190,12 +1489,12 @@ fn render_install_html(params: InstallParams, unpacked_dir: Option<&Path>) -> St
       var text = (target && target.textContent) || "";
       if (navigator.clipboard && navigator.clipboard.writeText) {{
         navigator.clipboard.writeText(text).then(function () {{
-          if (status) status.textContent = "已复制";
+          if (status) status.textContent = I18N.copied;
         }}, function () {{
-          if (status) status.textContent = fallbackCopy(text) ? "已复制" : "请手动复制";
+          if (status) status.textContent = fallbackCopy(text) ? I18N.copied : I18N.copyManual;
         }});
       }} else if (status) {{
-        status.textContent = fallbackCopy(text) ? "已复制" : "请手动复制";
+        status.textContent = fallbackCopy(text) ? I18N.copied : I18N.copyManual;
       }}
     }});
   }});
@@ -1206,19 +1505,19 @@ fn render_install_html(params: InstallParams, unpacked_dir: Option<&Path>) -> St
       var mode = btn.getAttribute("data-reveal-mode");
       var status = document.getElementById(btn.getAttribute("data-reveal-status"));
       btn.disabled = true;
-      if (status) status.textContent = "正在打开…";
+      if (status) status.textContent = I18N.opening;
       fetch("{REVEAL_ROUTE}?mode=" + encodeURIComponent(mode), {{ method: "POST" }})
         .then(function (res) {{ return res.json(); }})
         .then(function (data) {{
           if (!status) return;
           if (data && data.revealed) {{
-            status.textContent = "已在文件管理器中打开";
+            status.textContent = I18N.opened;
           }} else {{
-            status.textContent = "未找到对应文件，请确认已打包";
+            status.textContent = I18N.notFound;
           }}
         }})
         .catch(function () {{
-          if (status) status.textContent = "打开失败，请确认应用仍在运行";
+          if (status) status.textContent = I18N.openFailed;
         }})
         .finally(function () {{
           btn.disabled = false;
@@ -1231,7 +1530,7 @@ fn render_install_html(params: InstallParams, unpacked_dir: Option<&Path>) -> St
   if (copyUserscriptBtn) {{
     copyUserscriptBtn.addEventListener("click", function () {{
       copyUserscriptBtn.disabled = true;
-      if (userscriptCopyStatus) userscriptCopyStatus.textContent = "正在读取脚本…";
+      if (userscriptCopyStatus) userscriptCopyStatus.textContent = I18N.readingScript;
       fetch("{USERSCRIPT_ROUTE}")
         .then(function (res) {{
           if (!res.ok) throw new Error("HTTP " + res.status);
@@ -1240,19 +1539,19 @@ fn render_install_html(params: InstallParams, unpacked_dir: Option<&Path>) -> St
         .then(function (code) {{
           if (navigator.clipboard && navigator.clipboard.writeText) {{
             return navigator.clipboard.writeText(code).then(function () {{
-              if (userscriptCopyStatus) userscriptCopyStatus.textContent = "已复制源码，请在 Tampermonkey「添加新脚本」粘贴保存";
+              if (userscriptCopyStatus) userscriptCopyStatus.textContent = I18N.scriptCopied;
             }}, function () {{
               if (userscriptCopyStatus) userscriptCopyStatus.textContent = fallbackCopy(code)
-                ? "已复制源码，请在 Tampermonkey「添加新脚本」粘贴保存"
-                : "复制失败，请点击「在文件夹中显示 .user.js」手动导入";
+                ? I18N.scriptCopied
+                : I18N.scriptCopyFail;
             }});
           }}
           if (userscriptCopyStatus) userscriptCopyStatus.textContent = fallbackCopy(code)
-            ? "已复制源码，请在 Tampermonkey「添加新脚本」粘贴保存"
-            : "复制失败，请点击「在文件夹中显示 .user.js」手动导入";
+            ? I18N.scriptCopied
+            : I18N.scriptCopyFail;
         }})
         .catch(function () {{
-          if (userscriptCopyStatus) userscriptCopyStatus.textContent = "读取脚本失败，请确认应用仍在运行";
+          if (userscriptCopyStatus) userscriptCopyStatus.textContent = I18N.scriptReadFail;
         }})
         .finally(function () {{
           copyUserscriptBtn.disabled = false;
@@ -1271,15 +1570,15 @@ fn render_install_html(params: InstallParams, unpacked_dir: Option<&Path>) -> St
   }}
 
   function formatClient(c) {{
-    if (!c) return "未知扩展";
+    if (!c) return I18N.unknownClient;
     var base = c.handler && c.handler.trim()
       ? c.handler.trim()
       : c.kind === "firefox"
         ? "Firefox"
         : c.kind === "userscript"
-          ? "油猴脚本"
+          ? I18N.userscriptLabel
           : "Chromium";
-    return c.version && c.version.trim() ? base + "（助手 v" + c.version.trim() + "）" : base;
+    return c.version && c.version.trim() ? base + " (" + I18N.helperPrefix + c.version.trim() + ")" : base;
   }}
 
   if (pingBtn) {{
@@ -1289,7 +1588,7 @@ fn render_install_html(params: InstallParams, unpacked_dir: Option<&Path>) -> St
         pollTimer = null;
       }}
       pingBtn.disabled = true;
-      setPingBox("", "正在发起握手请求，请在打开的 BOOTH 页面允许外部协议弹窗…");
+      setPingBox("", I18N.pingStarting);
       fetch("{START_PING_ROUTE}", {{ method: "POST" }})
         .then(function (res) {{
           if (!res.ok) throw new Error("HTTP " + res.status);
@@ -1307,7 +1606,7 @@ fn render_install_html(params: InstallParams, unpacked_dir: Option<&Path>) -> St
               clearInterval(pollTimer);
               pollTimer = null;
               pingBtn.disabled = false;
-              setPingBox("warn", "30 秒内未检测到扩展回传。请确认扩展已启用、允许在 booth.pm 运行并已允许外部协议弹窗。");
+              setPingBox("warn", I18N.pingTimeout);
               return;
             }}
             checking = true;
@@ -1318,9 +1617,9 @@ fn render_install_html(params: InstallParams, unpacked_dir: Option<&Path>) -> St
                   clearInterval(pollTimer);
                   pollTimer = null;
                   pingBtn.disabled = false;
-                  var names = Array.isArray(st.clients) ? st.clients.map(formatClient).join("、") : "已识别扩展";
-                  var ms = typeof st.elapsedMs === "number" ? "（耗时 " + st.elapsedMs + "ms）" : "";
-                  setPingBox("ok", "已连通：" + names + ms);
+                  var names = Array.isArray(st.clients) ? st.clients.map(formatClient).join(I18N.listSep) : I18N.pingIdentifiedFallback;
+                  var ms = typeof st.elapsedMs === "number" ? I18N.pingElapsedOpen + st.elapsedMs + I18N.pingElapsedClose : "";
+                  setPingBox("ok", I18N.pingOkPrefix + names + ms);
                 }}
               }})
               .catch(function () {{}})
@@ -1329,7 +1628,7 @@ fn render_install_html(params: InstallParams, unpacked_dir: Option<&Path>) -> St
         }})
         .catch(function () {{
           pingBtn.disabled = false;
-          setPingBox("warn", "无法发起握手，请确认 BOOTH Vault Toolhub 应用仍在运行。");
+          setPingBox("warn", I18N.pingStartFailed);
         }});
     }});
   }}

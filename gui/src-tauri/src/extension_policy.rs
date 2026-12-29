@@ -26,7 +26,11 @@ impl BrowserTarget {
             "edge" => Ok(Self::Edge),
             "chrome" => Ok(Self::Chrome),
             "firefox" => Ok(Self::Firefox),
-            other => Err(format!("不支持的浏览器目标：{other}")),
+            other => Err(match engine::i18n::current_locale() {
+                engine::i18n::Locale::ZhCn => format!("不支持的浏览器目标：{other}"),
+                engine::i18n::Locale::Ja => format!("未対応のブラウザ対象：{other}"),
+                engine::i18n::Locale::En => format!("Unsupported browser target: {other}"),
+            }),
         }
     }
 
@@ -132,11 +136,21 @@ pub fn write_allowlist_with<B: PolicyRegistryBackend>(
     browser: BrowserTarget,
     extension_id: &str,
 ) -> Result<AllowlistWriteResult, String> {
-    let subkey = browser
-        .allowlist_subkey()
-        .ok_or_else(|| "Firefox 不使用 Chromium 扩展白名单策略".to_string())?;
+    let subkey = browser.allowlist_subkey().ok_or_else(|| {
+        engine::i18n::pick(
+            "Firefox 不使用 Chromium 扩展白名单策略",
+            "Firefox は Chromium 拡張許可リストポリシーを使用しません",
+            "Firefox does not use Chromium extension allowlist policies",
+        )
+        .to_string()
+    })?;
     if !is_valid_extension_id(extension_id) {
-        return Err("扩展 ID 格式无效，须为 32 位小写字母 a-p".to_string());
+        return Err(engine::i18n::pick(
+            "扩展 ID 格式无效，须为 32 位小写字母 a-p",
+            "拡張機能 ID の形式が無効です。32 文字の小文字 a-p である必要があります",
+            "Invalid extension ID format; expected 32 lowercase letters a-p",
+        )
+        .to_string());
     }
 
     let entries = backend.read_entries(subkey)?;
@@ -190,9 +204,14 @@ pub fn remove_allowlist_with<B: PolicyRegistryBackend>(
     backup_path: &Path,
     browser: BrowserTarget,
 ) -> Result<bool, String> {
-    let subkey = browser
-        .allowlist_subkey()
-        .ok_or_else(|| "Firefox 不使用 Chromium 扩展白名单策略".to_string())?;
+    let subkey = browser.allowlist_subkey().ok_or_else(|| {
+        engine::i18n::pick(
+            "Firefox 不使用 Chromium 扩展白名单策略",
+            "Firefox は Chromium 拡張許可リストポリシーを使用しません",
+            "Firefox does not use Chromium extension allowlist policies",
+        )
+        .to_string()
+    })?;
     let store = load_backup_store(backup_path)?;
     let target_browser = browser.as_str();
     let (mine, kept): (Vec<_>, Vec<_>) = store
@@ -512,7 +531,14 @@ pub fn write_extension_allowlist(
     #[cfg(not(windows))]
     {
         let _ = (browser, extension_id);
-        Err("仅 Windows 支持自动写入当前用户浏览器白名单策略".to_string())
+        Err(
+            engine::i18n::pick(
+                "仅 Windows 支持自动写入当前用户浏览器白名单策略",
+                "現在のユーザー向けブラウザ許可リストポリシーの自動書き込みは Windows のみ対応しています",
+                "Writing per-user browser allowlist policies is only supported on Windows",
+            )
+            .to_string(),
+        )
     }
 }
 
@@ -527,7 +553,12 @@ pub fn remove_extension_allowlist(browser: BrowserTarget) -> Result<bool, String
     #[cfg(not(windows))]
     {
         let _ = browser;
-        Err("仅 Windows 支持撤销当前用户浏览器白名单策略".to_string())
+        Err(engine::i18n::pick(
+            "仅 Windows 支持撤销当前用户浏览器白名单策略",
+            "現在のユーザー向けブラウザ許可リストポリシーの削除は Windows のみ対応しています",
+            "Removing per-user browser allowlist policies is only supported on Windows",
+        )
+        .to_string())
     }
 }
 

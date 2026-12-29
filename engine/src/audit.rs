@@ -463,7 +463,12 @@ pub fn version_audit(
         0.0,
         |id| match fetch(id) {
             Some(i) => Ok(i),
-            None => Err("未获取到官方信息".to_string()),
+            None => Err(crate::i18n::pick(
+                "未获取到官方信息",
+                "公式情報を取得できませんでした",
+                "Failed to fetch official metadata",
+            )
+            .to_string()),
         },
         |_| true,
     )

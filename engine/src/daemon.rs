@@ -1012,7 +1012,12 @@ impl WriteQueue {
             Ok(()) => {}
             Err(mpsc::TrySendError::Full(_)) => {
                 self.queued.fetch_sub(1, Ordering::Relaxed);
-                return Err("库忙，请稍后重试".to_string());
+                return Err(crate::i18n::pick(
+                    "库忙，请稍后重试",
+                    "データベースがビジーです。しばらくして再試行してください",
+                    "Library is busy; try again later",
+                )
+                .to_string());
             }
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 self.queued.fetch_sub(1, Ordering::Relaxed);
@@ -1390,10 +1395,24 @@ fn spawn_writer_thread(
                         let res = match vault.as_ref() {
                             Some(v) => match v.write() {
                                 Ok(mut db) => match db.check_integrity() {
-                                    Ok(true) => Ok((true, "完整性校验通过".to_string())),
-                                    Ok(false) => {
-                                        Ok((false, "完整性校验发现修复项或不一致".to_string()))
-                                    }
+                                    Ok(true) => Ok((
+                                        true,
+                                        crate::i18n::pick(
+                                            "完整性校验通过",
+                                            "整合性チェックに合格しました",
+                                            "Integrity check passed",
+                                        )
+                                        .to_string(),
+                                    )),
+                                    Ok(false) => Ok((
+                                        false,
+                                        crate::i18n::pick(
+                                            "完整性校验发现修复项或不一致",
+                                            "整合性チェックで修復項目または不整合が見つかりました",
+                                            "Integrity check found repairs or inconsistencies",
+                                        )
+                                        .to_string(),
+                                    )),
                                     Err(e) => Ok((false, e)),
                                 },
                                 Err(_) => Err("vault 写锁中毒".to_string()),
@@ -1957,7 +1976,11 @@ fn dispatch_op(state: &Arc<DaemonState>, op: DaemonOp) -> (Result<DaemonData, St
                         entry.cancel.store(true, Ordering::Release);
                         Ok(DaemonData::Ack)
                     }
-                    None => Err(format!("任务不存在: {job_id}")),
+                    None => Err(match crate::i18n::current_locale() {
+                        crate::i18n::Locale::ZhCn => format!("任务不存在: {job_id}"),
+                        crate::i18n::Locale::Ja => format!("タスクが見つかりません: {job_id}"),
+                        crate::i18n::Locale::En => format!("Job not found: {job_id}"),
+                    }),
                 });
             (res, false)
         }
@@ -2537,10 +2560,20 @@ impl DaemonClient {
             }
         }
 
-        Err(format!(
-            "vault daemon 未就绪（{last_err}）。可检查日志 {} 或尝试运行 `booth vault daemon status`。",
-            paths.log_file.display()
-        ))
+        Err(match crate::i18n::current_locale() {
+            crate::i18n::Locale::ZhCn => format!(
+                "vault daemon 未就绪（{last_err}）。可检查日志 {} 或尝试运行 `booth vault daemon status`。",
+                paths.log_file.display()
+            ),
+            crate::i18n::Locale::Ja => format!(
+                "vault daemon が準備できていません（{last_err}）。ログ {} を確認するか `booth vault daemon status` を実行してください。",
+                paths.log_file.display()
+            ),
+            crate::i18n::Locale::En => format!(
+                "Vault daemon is not ready ({last_err}). Check log {} or run `booth vault daemon status`.",
+                paths.log_file.display()
+            ),
+        })
     }
 
     pub fn handshake_info(&self) -> Option<&HandshakeInfo> {

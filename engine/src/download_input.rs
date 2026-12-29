@@ -52,6 +52,14 @@ pub struct DownloadRequest {
 
 pub const EMPTY_TARGET_MESSAGE: &str = "提供店铺 URL/子域名，或用 items 提供商品链接/ID/deeplink";
 
+pub fn empty_target_message() -> &'static str {
+    crate::i18n::pick(
+        EMPTY_TARGET_MESSAGE,
+        "ショップ URL / サブドメインを指定するか、items に商品リンク / ID / deeplink を指定してください",
+        "Provide a shop URL/subdomain, or pass item links/IDs/deeplinks in items",
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveError {
     Invalid(Vec<InputError>),
@@ -242,7 +250,7 @@ pub fn format_input_errors(errors: &[InputError]) -> String {
         .iter()
         .map(|error| error.message.as_str())
         .collect::<Vec<_>>()
-        .join("；")
+        .join(crate::i18n::pick("；", "；", "; "))
 }
 
 pub fn resolve_non_empty(
@@ -262,7 +270,7 @@ pub fn resolve_non_empty(
 pub fn resolve_or_message(items: &[String], shop: Option<&str>) -> Result<DownloadRequest, String> {
     resolve_non_empty(items, shop).map_err(|error| match error {
         ResolveError::Invalid(errors) => format_input_errors(&errors),
-        ResolveError::EmptyTarget => EMPTY_TARGET_MESSAGE.to_string(),
+        ResolveError::EmptyTarget => empty_target_message().to_string(),
     })
 }
 
@@ -351,9 +359,11 @@ fn classify_span(raw: &str) -> Outcome {
         if lower == OFFICIAL_HANDOFF_SCHEME {
             if !has_slashes {
                 return map_deeplink_err(
-                    DeeplinkError::InvalidUrl(
+                    DeeplinkError::InvalidUrl(crate::i18n::pick(
                         "handoff 链接必须使用 booth-library-manager://item-import 形式",
-                    ),
+                        "handoff リンクは booth-library-manager://item-import 形式である必要があります",
+                        "Handoff link must use booth-library-manager://item-import format",
+                    )),
                     InputErrorKind::InvalidHandoff,
                 );
             }
@@ -365,9 +375,11 @@ fn classify_span(raw: &str) -> Outcome {
         if lower == TOOL_SCHEME {
             if !has_slashes {
                 return map_deeplink_err(
-                    DeeplinkError::InvalidUrl(
+                    DeeplinkError::InvalidUrl(crate::i18n::pick(
                         "booth-vault-toolhub 链接必须使用 booth-vault-toolhub://deeplink?url=... 形式",
-                    ),
+                        "booth-vault-toolhub リンクは booth-vault-toolhub://deeplink?url=... 形式である必要があります",
+                        "booth-vault-toolhub link must use booth-vault-toolhub://deeplink?url=... format",
+                    )),
                     InputErrorKind::InvalidDeeplink,
                 );
             }
@@ -482,7 +494,12 @@ fn analyze_path_with_raw(path: &str, raw_with_scheme: Option<&str>) -> Outcome {
                 return Outcome::Error(
                     InputErrorKind::InvalidDeeplink,
                     Some(
-                        "无效的 BOOTH deeplink 链接：deeplink 仅允许完整 https:// 链接".to_string(),
+                        crate::i18n::pick(
+                            "无效的 BOOTH deeplink 链接：deeplink 仅允许完整 https:// 链接",
+                            "無効な BOOTH deeplink リンク：完全な https:// URL のみ許可されます",
+                            "Invalid BOOTH deeplink: only full https:// URLs are allowed",
+                        )
+                        .to_string(),
                     ),
                 );
             };
@@ -564,23 +581,49 @@ fn push_bare_run(run: &str, ids: &mut Vec<String>) {
 
 fn error_for(kind: InputErrorKind, custom: Option<String>, raw: &str) -> InputError {
     let token = sanitize_token(raw);
+    let sep = crate::i18n::pick("：", "：", ": ");
     let message = match (kind, custom) {
-        (_, Some(reason)) => format!("{reason}：{token}"),
-        (InputErrorKind::InvalidDeeplink, None) => {
-            format!("无效的 BOOTH deeplink 下载链接：{token}")
-        }
-        (InputErrorKind::InvalidHandoff, None) => {
-            format!("无效的 BOOTH Library Manager 协议链接：{token}")
-        }
-        (InputErrorKind::PaidUnsupported, None) => {
-            format!("暂不支持通过 deeplink 下载付费或已购商品：{token}")
-        }
-        (InputErrorKind::InvalidItemUrl, None) => {
-            format!("BOOTH 商品链接缺少有效商品 ID，请使用 /items/<id> 形式：{token}")
-        }
-        (InputErrorKind::UnsupportedUrl, None) => {
-            format!("暂不支持该 BOOTH 下载链接，请改用商品页链接或裸 ID：{token}")
-        }
+        (_, Some(reason)) => format!("{reason}{sep}{token}"),
+        (InputErrorKind::InvalidDeeplink, None) => format!(
+            "{}{sep}{token}",
+            crate::i18n::pick(
+                "无效的 BOOTH deeplink 下载链接",
+                "無効な BOOTH deeplink ダウンロードリンク",
+                "Invalid BOOTH deeplink download URL",
+            )
+        ),
+        (InputErrorKind::InvalidHandoff, None) => format!(
+            "{}{sep}{token}",
+            crate::i18n::pick(
+                "无效的 BOOTH Library Manager 协议链接",
+                "無効な BOOTH Library Manager プロトコルリンク",
+                "Invalid BOOTH Library Manager protocol URL",
+            )
+        ),
+        (InputErrorKind::PaidUnsupported, None) => format!(
+            "{}{sep}{token}",
+            crate::i18n::pick(
+                "暂不支持通过 deeplink 下载付费或已购商品",
+                "deeplink 経由の有料・購入済み商品のダウンロードは未対応です",
+                "Paid or purchased items cannot be downloaded via deeplink",
+            )
+        ),
+        (InputErrorKind::InvalidItemUrl, None) => format!(
+            "{}{sep}{token}",
+            crate::i18n::pick(
+                "BOOTH 商品链接缺少有效商品 ID，请使用 /items/<id> 形式",
+                "BOOTH 商品リンクに有効な商品 ID がありません。/items/<id> 形式を使用してください",
+                "BOOTH item URL is missing a valid item ID; use /items/<id>",
+            )
+        ),
+        (InputErrorKind::UnsupportedUrl, None) => format!(
+            "{}{sep}{token}",
+            crate::i18n::pick(
+                "暂不支持该 BOOTH 下载链接，请改用商品页链接或裸 ID",
+                "この BOOTH ダウンロードリンクは未対応です。商品ページ URL または商品 ID を使用してください",
+                "Unsupported BOOTH download URL; use an item page URL or bare ID",
+            )
+        ),
     };
     InputError {
         token,
