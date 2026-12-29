@@ -14,6 +14,7 @@ import { createPortal } from 'react-dom';
 import styled from 'styled-components';
 import {
   Archive,
+  ChevronLeft,
   ChevronRight,
   ExternalLink,
   File as FileIcon,
@@ -122,16 +123,16 @@ const Overlay = styled.div<{ $closing: boolean }>`
   }
   html[data-platform='mac'] & {
     background: color-mix(in srgb, var(--bvt-bg) 72%, transparent);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
   @supports not (backdrop-filter: blur(1px)) {
     background: color-mix(in srgb, var(--bvt-bg) 96%, transparent);
   }
   @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
     background: color-mix(in srgb, var(--bvt-bg) 96%, transparent);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
   @media (max-width: 1000px) { padding: var(--bvt-s3); }
 `;
@@ -285,9 +286,11 @@ const FileGridButton = styled.button<{ $active: boolean }>`
     display: grid;
     place-items: center;
     aspect-ratio: 1.35;
+    overflow: hidden;
     color: var(--bvt-text3);
     background: var(--bvt-surface2);
     svg { width: 28px; height: 28px; }
+    img { width: 100%; height: 100%; object-fit: cover; display: block; }
   }
   .file-name {
     overflow: hidden;
@@ -448,6 +451,67 @@ const PreviewArea = styled.div<{ $checker: boolean }>`
   img { display: block; max-width: 92%; max-height: 92%; object-fit: contain; user-select: none; }
 `;
 
+const NESTED_ARCHIVE_RE = /\.(unitypackage|zip)$/i;
+
+function isNestedArchiveName(name: string): boolean {
+  return NESTED_ARCHIVE_RE.test(name);
+}
+
+const NestedBar = styled.div`
+  display: flex;
+  align-items: center;
+  gap: var(--bvt-s2);
+  padding: var(--bvt-s1) var(--bvt-s2);
+  border-bottom: 1px solid var(--bvt-border2);
+  background: var(--bvt-surface2);
+  font-size: var(--bvt-fz-xs);
+  color: var(--bvt-text2);
+  .nested-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+`;
+
+const NestedHint = styled.span`
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--bvt-accent);
+  font-size: var(--bvt-fz-xs);
+  white-space: nowrap;
+  svg { width: 12px; height: 12px; }
+`;
+
+const TextPreview = styled.pre`
+  margin: 0;
+  padding: var(--bvt-s3);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--bvt-fz-xs);
+  line-height: 1.55;
+  color: var(--bvt-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+`;
+
+type ItemFilePreview =
+  | { kind: 'image'; mime: string; bytes: number[] }
+  | { kind: 'text'; text: string; truncated: boolean }
+  | { kind: 'unsupported' };
+
+const TEXT_EXT_RE = /\.(txt|md|json|csv|ya?ml|xml|ini|log|toml|cs|shader|cginc|hlsl)$/i;
+
+type ArchiveTextPreview = {
+  text: string;
+  truncated: boolean;
+};
+
+function isTextFileName(name: string): boolean {
+  return TEXT_EXT_RE.test(name);
+}
+
 const PreviewTools = styled.div`
   display: flex;
   align-items: center;
@@ -560,6 +624,8 @@ function TreeNode({
   cachedPreviews,
   onVisible,
   onPreview,
+  allowNestedDrill,
+  onDrillNested,
 }: {
   node: AssetTreeNode;
   depth: number;
@@ -570,10 +636,13 @@ function TreeNode({
   cachedPreviews: Record<string, string>;
   onVisible: (imageKey: string) => Promise<string>;
   onPreview: (node: AssetTreeNode) => void;
+  allowNestedDrill: boolean;
+  onDrillNested: (node: AssetTreeNode) => void;
 }) {
   const { t } = useTranslation('gallery');
   const open = expanded.has(node.path);
   const imageKey = node.preview_key;
+  const isNestedArchive = allowNestedDrill && !node.is_dir && isNestedArchiveName(node.name);
   return (
     <>
       <TreeRow $depth={depth} $selected={selectedPath === node.path}>
@@ -592,15 +661,31 @@ function TreeNode({
             <ChevronRight aria-hidden />
           </ExpandButton>
         ) : <span className="spacer" />}
-        <TreeButton type="button" onClick={() => onSelect(node)} title={node.path}>
-          {!node.is_dir && imageKey ? (
-            <FileIcon aria-hidden />
-          ) : node.is_dir ? (
+        <TreeButton
+          type="button"
+          onClick={() => {
+            if (node.is_dir) onToggle(node.path);
+            else if (isNestedArchive) onDrillNested(node);
+            else onSelect(node);
+          }}
+          title={isNestedArchive ? `${node.path} · ${t('quickLook.openNestedArchive')}` : node.path}
+        >
+          {node.is_dir ? (
             <FolderOpen aria-hidden />
-          ) : (
+          ) : isNestedArchive ? (
             <Archive aria-hidden />
+          ) : imageKey ? (
+            <ImageIcon aria-hidden />
+          ) : (
+            <FileIcon aria-hidden />
           )}
           <span className="node-name">{node.name}</span>
+          {isNestedArchive && (
+            <NestedHint>
+              <span>{t('quickLook.nestedArchiveHint')}</span>
+              <ChevronRight aria-hidden />
+            </NestedHint>
+          )}
         </TreeButton>
         {!node.is_dir && imageKey && (
           <AssetImage
@@ -614,7 +699,7 @@ function TreeNode({
         {!node.is_dir && node.size > 0 && <span className="node-size">{formatBytes(node.size)}</span>}
       </TreeRow>
       {node.is_dir && open && node.children.map((child) => (
-        <TreeNode key={child.path} node={child} depth={depth + 1} expanded={expanded} onToggle={onToggle} selectedPath={selectedPath} onSelect={onSelect} cachedPreviews={cachedPreviews} onVisible={onVisible} onPreview={onPreview} />
+        <TreeNode key={child.path} node={child} depth={depth + 1} expanded={expanded} onToggle={onToggle} selectedPath={selectedPath} onSelect={onSelect} cachedPreviews={cachedPreviews} onVisible={onVisible} onPreview={onPreview} allowNestedDrill={allowNestedDrill} onDrillNested={onDrillNested} />
       ))}
     </>
   );
@@ -679,10 +764,20 @@ export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: 
   const [treeError, setTreeError] = useState('');
   const [loadingTree, setLoadingTree] = useState(false);
   const [treeVersion, setTreeVersion] = useState(0);
+  const [nestedEntryPath, setNestedEntryPath] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [previewNode, setPreviewNode] = useState<AssetTreeNode | null>(null);
   const [previewUrl, setPreviewUrl] = useState('');
+  const [previewText, setPreviewText] = useState<ArchiveTextPreview | null>(null);
   const [previewError, setPreviewError] = useState('');
+  const [loosePreview, setLoosePreview] = useState<{
+    kind: 'idle' | 'loading' | 'image' | 'text' | 'unsupported' | 'error';
+    url?: string;
+    text?: string;
+    truncated?: boolean;
+    error?: string;
+  }>({ kind: 'idle' });
+  const [looseVersion, setLooseVersion] = useState(0);
   const [actionError, setActionError] = useState('');
   const [coverFailed, setCoverFailed] = useState(false);
   const loadedPreviews = useRef(new Map<string, string>());
@@ -693,6 +788,7 @@ export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: 
   const previewRequestRef = useRef(0);
   const imageRequestRef = useRef(0);
   const archiveRef = useRef('');
+  const nestedRef = useRef<string | null>(null);
   onCloseRef.current = onClose;
 
   const requestClose = useCallback(() => {
@@ -758,6 +854,43 @@ export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: 
 
   const itemPath = `${base.replace(/[\\/]+$/, '')}/${item.meta.dir_rel.split('/').filter(Boolean).join('/')}`;
   const selectedFile = files.find((file) => file.path === selectedPath) ?? null;
+  const isLoosePreviewable = Boolean(
+    selectedFile && !selectedFile.isArchive && (selectedFile.isImage || isTextFileName(selectedFile.name)),
+  );
+
+  useEffect(() => {
+    let live = true;
+    let objectUrl = '';
+    if (!selectedFile || selectedFile.isArchive) {
+      setLoosePreview({ kind: 'idle' });
+      return () => {};
+    }
+    if (!isLoosePreviewable) {
+      setLoosePreview({ kind: 'unsupported' });
+      return () => {};
+    }
+    setLoosePreview({ kind: 'loading' });
+    void invoke<ItemFilePreview>('read_item_file_preview', { filePath: selectedFile.path })
+      .then((res) => {
+        if (!live) return;
+        if (res.kind === 'image') {
+          const blob = new Blob([new Uint8Array(res.bytes)], { type: res.mime });
+          objectUrl = URL.createObjectURL(blob);
+          setLoosePreview({ kind: 'image', url: objectUrl });
+        } else if (res.kind === 'text') {
+          setLoosePreview({ kind: 'text', text: res.text, truncated: res.truncated });
+        } else {
+          setLoosePreview({ kind: 'unsupported' });
+        }
+      })
+      .catch((err) => {
+        if (live) setLoosePreview({ kind: 'error', error: messageOf(err) });
+      });
+    return () => {
+      live = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [isLoosePreviewable, looseVersion, selectedFile]);
 
   useEffect(() => {
     let live = true;
@@ -776,14 +909,20 @@ export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: 
   }, [filesVersion, itemPath]);
 
   useEffect(() => {
+    setNestedEntryPath(null);
+  }, [selectedFile?.path]);
+
+  useEffect(() => {
     imageRequestRef.current += 1;
     previewRequestRef.current += 1;
     archiveRef.current = selectedFile?.isArchive ? selectedFile.path : '';
+    nestedRef.current = nestedEntryPath;
     previewQueue.current = Promise.resolve();
     setTree(null);
     setTreeError('');
     setPreviewNode(null);
     setPreviewUrl('');
+    setPreviewText(null);
     setPreviewError('');
     loadedPreviews.current.clear();
     if (!selectedFile?.isArchive) return;
@@ -791,7 +930,13 @@ export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: 
     setLoadingTree(true);
     setExpanded(new Set());
     const request = imageRequestRef.current;
-    void invoke<ArchiveTreePreview>('preview_archive_tree', { archivePath: selectedFile.path })
+    const req = nestedEntryPath
+      ? invoke<ArchiveTreePreview>('preview_nested_archive_tree', {
+          archivePath: selectedFile.path,
+          entryPath: nestedEntryPath,
+        })
+      : invoke<ArchiveTreePreview>('preview_archive_tree', { archivePath: selectedFile.path });
+    void req
       .then((result) => {
         if (!live || request !== imageRequestRef.current) return;
         setTree(result);
@@ -800,24 +945,36 @@ export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: 
       .catch((err) => { if (live) setTreeError(messageOf(err)); })
       .finally(() => { if (live && request === imageRequestRef.current) setLoadingTree(false); });
     return () => { live = false; };
-  }, [selectedFile?.isArchive, selectedFile?.path, treeVersion]);
+  }, [nestedEntryPath, selectedFile?.isArchive, selectedFile?.path, treeVersion]);
 
-  const loadImage = useCallback((imageKey: string, expectedArchive = archiveRef.current): Promise<string> => {
+  const loadImage = useCallback((imageKey: string, expectedArchive = archiveRef.current, expectedNested = nestedRef.current): Promise<string> => {
     const cached = cacheKey(tree?.cached_previews[imageKey]);
     const known = loadedPreviews.current.get(imageKey) ?? cached;
     if (known) return Promise.resolve(known);
-    if (expectedArchive !== archiveRef.current) return Promise.reject(new Error(i18n.t('gallery:quickLook.archiveSwitched')));
+    if (expectedArchive !== archiveRef.current || expectedNested !== nestedRef.current) {
+      return Promise.reject(new Error(i18n.t('gallery:quickLook.archiveSwitched')));
+    }
     const task = previewQueue.current.then(async () => {
       const existing = loadedPreviews.current.get(imageKey);
       if (existing) return existing;
-      if (expectedArchive !== archiveRef.current) throw new Error(i18n.t('gallery:quickLook.archiveSwitched'));
-      const relativeKey = await invoke<string>('extract_archive_preview_image', {
-        archivePath: expectedArchive,
-        key: imageKey,
-      });
+      if (expectedArchive !== archiveRef.current || expectedNested !== nestedRef.current) {
+        throw new Error(i18n.t('gallery:quickLook.archiveSwitched'));
+      }
+      const relativeKey = expectedNested
+        ? await invoke<string>('extract_nested_archive_preview_image', {
+            archivePath: expectedArchive,
+            entryPath: expectedNested,
+            key: imageKey,
+          })
+        : await invoke<string>('extract_archive_preview_image', {
+            archivePath: expectedArchive,
+            key: imageKey,
+          });
       const safeKey = cacheKey(relativeKey);
       if (!safeKey) throw new Error(i18n.t('gallery:quickLook.badCacheKey'));
-      if (expectedArchive === archiveRef.current) loadedPreviews.current.set(imageKey, safeKey);
+      if (expectedArchive === archiveRef.current && expectedNested === nestedRef.current) {
+        loadedPreviews.current.set(imageKey, safeKey);
+      }
       return safeKey;
     });
     previewQueue.current = task.then(() => undefined, () => undefined);
@@ -828,6 +985,7 @@ export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: 
     if (!node.preview_key) return;
     setPreviewNode(node);
     setPreviewUrl('');
+    setPreviewText(null);
     setPreviewError('');
     const request = ++previewRequestRef.current;
     const expectedArchive = archiveRef.current;
@@ -842,6 +1000,39 @@ export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: 
       }
     }
   }, [loadImage]);
+
+  const showTextPreview = useCallback(async (node: AssetTreeNode) => {
+    if (!archiveRef.current) return;
+    setPreviewNode(node);
+    setPreviewUrl('');
+    setPreviewText(null);
+    setPreviewError('');
+    const request = ++previewRequestRef.current;
+    const expectedArchive = archiveRef.current;
+    const expectedNested = nestedRef.current;
+    try {
+      const res = await invoke<ArchiveTextPreview>('read_archive_text_preview', {
+        archivePath: expectedArchive,
+        entryPath: expectedNested,
+        key: node.guid ? `${node.guid}/asset` : node.path,
+      });
+      if (
+        request === previewRequestRef.current &&
+        expectedArchive === archiveRef.current &&
+        expectedNested === nestedRef.current
+      ) {
+        setPreviewText(res);
+      }
+    } catch (err) {
+      if (
+        request === previewRequestRef.current &&
+        expectedArchive === archiveRef.current &&
+        expectedNested === nestedRef.current
+      ) {
+        setPreviewError(messageOf(err));
+      }
+    }
+  }, []);
 
   const toggleNode = (path: string) => {
     setExpanded((current) => {
@@ -879,13 +1070,27 @@ export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: 
   } else if (fileMode === 'grid') {
     content = (
       <FileGrid>
-        {files.map((file) => (
-          <FileGridButton key={file.path} type="button" $active={selectedPath === file.path} onClick={() => setSelectedPath(file.path)} title={file.name}>
-            <span className="file-icon">{file.isArchive ? <Archive /> : file.isImage ? <ImageIcon /> : <FileIcon />}</span>
-            <span className="file-name">{file.name}</span>
-            <span className="file-meta" title={formatDate(file.modifiedAt)}>{formatBytes(file.size)} · {formatDate(file.modifiedAt)}</span>
-          </FileGridButton>
-        ))}
+        {files.map((file) => {
+          const showCoverThumb =
+            file.name.toLowerCase() === 'cover.jpg' && item.meta.has_cover && !coverFailed;
+          return (
+            <FileGridButton key={file.path} type="button" $active={selectedPath === file.path} onClick={() => setSelectedPath(file.path)} title={file.name}>
+              <span className="file-icon">
+                {showCoverThumb ? (
+                  <img src={coverUrl(item.meta.item_id, item.meta.modified_at)} alt="" />
+                ) : file.isArchive ? (
+                  <Archive />
+                ) : file.isImage ? (
+                  <ImageIcon />
+                ) : (
+                  <FileIcon />
+                )}
+              </span>
+              <span className="file-name">{file.name}</span>
+              <span className="file-meta" title={formatDate(file.modifiedAt)}>{formatBytes(file.size)} · {formatDate(file.modifiedAt)}</span>
+            </FileGridButton>
+          );
+        })}
       </FileGrid>
     );
   } else {
@@ -935,22 +1140,69 @@ export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: 
           </Pane>
           <Pane>
             <PaneHeader>
-              <h2>{t('gallery:quickLook.assetsTitle')}</h2>
-              {tree && (
+              <h2>
+                {selectedFile && !selectedFile.isArchive
+                  ? t('gallery:quickLook.filePreviewTitle')
+                  : t('gallery:quickLook.assetsTitle')}
+              </h2>
+              {selectedFile && !selectedFile.isArchive ? (
+                <span title={selectedFile.name}>{selectedFile.name}</span>
+              ) : tree ? (
                 <span title={tree.truncated ? t('gallery:quickLook.entriesTruncatedTitle') : undefined}>
                   {tree.truncated
                     ? t('gallery:quickLook.entriesCountTruncated', { count: tree.total_entries })
                     : t('gallery:quickLook.entriesCount', { count: tree.total_entries })}
                 </span>
-              )}
+              ) : null}
               {selectedFile?.isArchive && <IconButton type="button" aria-label={t('gallery:quickLook.reloadArchive')} title={t('gallery:quickLook.reloadArchive')} disabled={loadingTree} onClick={() => setTreeVersion((v) => v + 1)}><RotateCcw /></IconButton>}
             </PaneHeader>
             {!selectedFile ? (
               <State><Archive /><span>{t('gallery:quickLook.selectArchiveHint')}</span></State>
             ) : !selectedFile.isArchive ? (
-              <State><FileIcon /><span>{selectedFile.name}<br />{t('gallery:quickLook.unsupportedArchive')}</span></State>
+              loosePreview.kind === 'loading' ? (
+                <State role="status"><LoaderCircle className="spin" /><span>{t('gallery:quickLook.loadingFilePreview')}</span></State>
+              ) : loosePreview.kind === 'error' ? (
+                <State role="alert">
+                  <span>{loosePreview.error}</span>
+                  <GhostButton type="button" onClick={() => setLooseVersion((v) => v + 1)}><RotateCcw />{t('common:actions.retry')}</GhostButton>
+                </State>
+              ) : loosePreview.kind === 'image' && loosePreview.url ? (
+                <LargePreview
+                  key={selectedFile.path}
+                  node={{
+                    path: selectedFile.path,
+                    name: selectedFile.name,
+                    is_dir: false,
+                    size: selectedFile.size,
+                    guid: null,
+                    has_preview: true,
+                    is_image: true,
+                    preview_key: null,
+                    children: [],
+                  }}
+                  url={loosePreview.url}
+                />
+              ) : loosePreview.kind === 'text' ? (
+                <Scroll>
+                  {loosePreview.truncated && <Notice>{t('gallery:quickLook.textTruncatedNotice')}</Notice>}
+                  <TextPreview>{loosePreview.text ?? ''}</TextPreview>
+                </Scroll>
+              ) : (
+                <State><FileIcon /><span>{selectedFile.name}<br />{t('gallery:quickLook.unsupportedFile')}</span></State>
+              )
             ) : (
               <>
+                {nestedEntryPath && (
+                  <NestedBar>
+                    <GhostButton type="button" onClick={() => setNestedEntryPath(null)}>
+                      <ChevronLeft size={14} aria-hidden />
+                      {t('gallery:quickLook.backToOuterArchive')}
+                    </GhostButton>
+                    <span className="nested-name" title={nestedEntryPath}>
+                      {nestedEntryPath.split(/[\\/]/).pop() ?? nestedEntryPath}
+                    </span>
+                  </NestedBar>
+                )}
                 <Scroll>
                   {loadingTree ? (
                     <State role="status"><LoaderCircle className="spin" /><span style={{ whiteSpace: 'pre-line' }}>{t('gallery:quickLook.loadingTree')}</span></State>
@@ -961,7 +1213,26 @@ export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: 
                       {tree.truncated && <Notice>{t('gallery:quickLook.truncatedNotice')}</Notice>}
                       <Tree>
                         {tree.tree.map((node) => (
-                          <TreeNode key={node.path} node={node} depth={0} expanded={expanded} onToggle={toggleNode} selectedPath={previewNode?.path ?? null} onSelect={(selected) => { if (selected.preview_key) void showPreview(selected); }} cachedPreviews={tree.cached_previews} onVisible={loadImage} onPreview={(selected) => void showPreview(selected)} />
+                          <TreeNode
+                            key={node.path}
+                            node={node}
+                            depth={0}
+                            expanded={expanded}
+                            onToggle={toggleNode}
+                            selectedPath={previewNode?.path ?? null}
+                            onSelect={(selected) => {
+                              if (!selected.is_dir && isTextFileName(selected.name)) {
+                                void showTextPreview(selected);
+                              } else if (selected.preview_key) {
+                                void showPreview(selected);
+                              }
+                            }}
+                            cachedPreviews={tree.cached_previews}
+                            onVisible={loadImage}
+                            onPreview={(selected) => void showPreview(selected)}
+                            allowNestedDrill={Boolean(!nestedEntryPath && selectedFile.name.toLowerCase().endsWith('.zip'))}
+                            onDrillNested={(selected) => setNestedEntryPath(selected.path)}
+                          />
                         ))}
                       </Tree>
                     </>
@@ -969,12 +1240,40 @@ export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: 
                 </Scroll>
                 {previewNode && (
                   <>
-                    <PaneHeader><h2 title={previewNode.path}>{t('gallery:quickLook.previewTitle', { name: previewNode.name })}</h2><IconButton type="button" aria-label={t('gallery:quickLook.closePreview')} onClick={() => { setPreviewNode(null); setPreviewUrl(''); setPreviewError(''); }}><X /></IconButton></PaneHeader>
+                    <PaneHeader>
+                      <h2 title={previewNode.path}>{t('gallery:quickLook.previewTitle', { name: previewNode.name })}</h2>
+                      <IconButton
+                        type="button"
+                        aria-label={t('gallery:quickLook.closePreview')}
+                        onClick={() => { setPreviewNode(null); setPreviewUrl(''); setPreviewText(null); setPreviewError(''); }}
+                      >
+                        <X />
+                      </IconButton>
+                    </PaneHeader>
                     {previewError ? (
-                      <State role="alert"><span>{previewError}</span><GhostButton type="button" onClick={() => void showPreview(previewNode)}><RotateCcw />{t('common:actions.retry')}</GhostButton></State>
+                      <State role="alert">
+                        <span>{previewError}</span>
+                        <GhostButton
+                          type="button"
+                          onClick={() => {
+                            if (isTextFileName(previewNode.name) && !previewNode.preview_key) {
+                              void showTextPreview(previewNode);
+                            } else {
+                              void showPreview(previewNode);
+                            }
+                          }}
+                        >
+                          <RotateCcw />{t('common:actions.retry')}
+                        </GhostButton>
+                      </State>
+                    ) : previewText ? (
+                      <Scroll>
+                        {previewText.truncated && <Notice>{t('gallery:quickLook.textTruncatedNotice')}</Notice>}
+                        <TextPreview>{previewText.text}</TextPreview>
+                      </Scroll>
                     ) : previewUrl ? (
-                      <LargePreview key={`${selectedFile.path}:${previewNode.path}`} node={previewNode} url={previewUrl} />
-                    ) : <State role="status"><LoaderCircle className="spin" /><span>{t('gallery:quickLook.extractingPreview')}</span></State>}
+                      <LargePreview key={`${selectedFile.path}:${nestedEntryPath ?? ''}:${previewNode.path}`} node={previewNode} url={previewUrl} />
+                    ) : <State role="status"><LoaderCircle className="spin" /><span>{isTextFileName(previewNode.name) && !previewNode.preview_key ? t('gallery:quickLook.loadingFilePreview') : t('gallery:quickLook.extractingPreview')}</span></State>}
                   </>
                 )}
               </>

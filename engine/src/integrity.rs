@@ -37,6 +37,8 @@ pub const PREVIEW_LIMIT: usize = 500;
 
 /// 单张预览图提取上限（8 MiB，防 zip/gzip 炸弹）。
 pub const MAX_SINGLE_PREVIEW_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_TEXT_PREVIEW_BYTES: usize = 256 * 1024;
+pub const MAX_NESTED_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// 单次树形预览顺带提取预览图的总预算上限（64 MiB）。
 pub const MAX_TOTAL_PREVIEW_BYTES: usize = 64 * 1024 * 1024;
@@ -962,6 +964,308 @@ pub fn extract_archive_preview_image(
     write_file_atomic(&dest, &bytes)?;
     evict_cache_lru(&cache_root, MAX_CACHE_DIR_BYTES);
     Ok(dest)
+}
+
+fn extract_nested_zip_entry_cached(
+    outer_zip: &Path,
+    entry_path: &str,
+    cache_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    use std::io::{Read, Write};
+    use zip::read::HasZipMetadata;
+
+    validate_entry_key(entry_path)?;
+    if ext_of(outer_zip).as_deref() != Some("zip") {
+        return Err(crate::i18n::pick(
+            "仅支持从 zip 压缩包内展开嵌套归档",
+            "ネストされたアーカイブは zip 内でのみ展開できます",
+            "Nested archive inspection is only supported inside zip files",
+        )
+        .to_string());
+    }
+    let nested_ext = ext_of(Path::new(entry_path)).unwrap_or_default();
+    if nested_ext != "unitypackage" && nested_ext != "zip" {
+        return Err(crate::i18n::pick(
+            "不支持展开该嵌套文件格式（仅 unitypackage / zip）",
+            "この形式のネストファイルには未対応です（unitypackage / zip のみ）",
+            "Unsupported nested archive format (unitypackage / zip only)",
+        )
+        .to_string());
+    }
+
+    let cache_root =
+        resolve_cache_dir(cache_dir).ok_or_else(|| "无法解析预览缓存目录".to_string())?;
+    let fp = archive_fingerprint(outer_zip)?;
+    let nested_dir = cache_root.join(fp).join("_nested");
+    let safe = safe_key_filename(entry_path);
+    let dest = nested_dir.join(format!("{safe}.{nested_ext}"));
+    if dest.is_file() {
+        let _ = touch_file_mtime(&dest);
+        return Ok(dest);
+    }
+
+    let fh = std::fs::File::open(outer_zip)
+        .map_err(|e| format!("无法打开归档：{} ({e})", outer_zip.display()))?;
+    let mut zip = zip::ZipArchive::new(fh)
+        .map_err(|_| format!("无法解析，文件可能已损坏：{}", outer_zip.display()))?;
+    let n = zip.len().min(MAX_ARCHIVE_ENTRIES);
+
+    let mut raws: Vec<(Vec<u8>, bool)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let f = zip
+            .by_index_raw(i)
+            .map_err(|_| format!("无法解析，文件可能已损坏：{}", outer_zip.display()))?;
+        raws.push((
+            f.name_raw().to_vec(),
+            f.get_metadata().flags.as_u16() & FLAG_LANGUAGE_ENCODING != 0,
+        ));
+    }
+
+    let ambiguous: Vec<&[u8]> = raws
+        .iter()
+        .filter(|(_, utf8)| !*utf8)
+        .map(|(nm, _)| nm.as_slice())
+        .collect();
+    let enc = pick_decoder(&ambiguous);
+    let wanted_norm = normalize_entry_key_for_lookup(entry_path);
+
+    let mut matched_idx = None;
+    for (idx, (nm, utf8)) in raws.into_iter().enumerate() {
+        let decoded = if utf8 {
+            String::from_utf8_lossy(&nm).into_owned()
+        } else {
+            enc.decode(&nm).0.into_owned()
+        };
+        if decoded == entry_path || normalize_entry_key_for_lookup(&decoded) == wanted_norm {
+            matched_idx = Some(idx);
+            break;
+        }
+    }
+
+    let Some(idx) = matched_idx else {
+        return Err(format!("压缩包内未找到目标文件：{entry_path}"));
+    };
+
+    let entry = zip
+        .by_index(idx)
+        .map_err(|_| format!("读取压缩包条目失败：{entry_path}"))?;
+    if entry.size() > MAX_NESTED_ARCHIVE_BYTES {
+        return Err(crate::i18n::pick(
+            "嵌套压缩包超过预览大小上限（512 MiB）",
+            "ネストされたアーカイブがプレビュー上限（512 MiB）を超えています",
+            "Nested archive exceeds preview size limit (512 MiB)",
+        )
+        .to_string());
+    }
+
+    std::fs::create_dir_all(&nested_dir).map_err(|e| format!("创建预览缓存目录失败: {e}"))?;
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = nested_dir.join(format!(
+        ".{}.tmp.{}.{seq}",
+        dest.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("nested"),
+        std::process::id()
+    ));
+
+    let mut reader = entry.take(MAX_NESTED_ARCHIVE_BYTES + 1);
+    let mut out = std::fs::File::create(&tmp).map_err(|e| format!("创建临时缓存文件失败: {e}"))?;
+    let mut total: u64 = 0;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("解压嵌套文件失败：{entry_path} ({e})"));
+            }
+        };
+        total = total.saturating_add(n as u64);
+        if total > MAX_NESTED_ARCHIVE_BYTES {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(crate::i18n::pick(
+                "嵌套压缩包超过预览大小上限（512 MiB）",
+                "ネストされたアーカイブがプレビュー上限（512 MiB）を超えています",
+                "Nested archive exceeds preview size limit (512 MiB)",
+            )
+            .to_string());
+        }
+        if let Err(e) = out.write_all(&buf[..n]) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("写入临时缓存文件失败: {e}"));
+        }
+    }
+    if let Err(e) = out.flush() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("刷新临时缓存文件失败: {e}"));
+    }
+    drop(out);
+    if dest.exists() {
+        let _ = std::fs::remove_file(&dest);
+    }
+    if let Err(e) = std::fs::rename(&tmp, &dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("落盘嵌套缓存失败: {e}"));
+    }
+    Ok(dest)
+}
+
+pub fn preview_nested_archive_tree(
+    outer_zip: &Path,
+    entry_path: &str,
+    cache_dir: Option<&Path>,
+) -> Result<ArchiveTreePreview, String> {
+    let nested_path = extract_nested_zip_entry_cached(outer_zip, entry_path, cache_dir)?;
+    preview_archive_tree(&nested_path, cache_dir)
+}
+
+pub fn extract_nested_archive_preview_image(
+    outer_zip: &Path,
+    entry_path: &str,
+    key: &str,
+    max_bytes: usize,
+    cache_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let nested_path = extract_nested_zip_entry_cached(outer_zip, entry_path, cache_dir)?;
+    extract_archive_preview_image(&nested_path, key, max_bytes, cache_dir)
+}
+
+fn decode_text_preview(bytes: &[u8]) -> String {
+    let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if let Ok(text) = std::str::from_utf8(stripped) {
+        return text.to_string();
+    }
+    let (decoded, _, had_errors) = encoding_rs::SHIFT_JIS.decode(stripped);
+    if !had_errors {
+        return decoded.into_owned();
+    }
+    String::from_utf8_lossy(stripped).into_owned()
+}
+
+pub fn extract_archive_text_entry(
+    archive: &Path,
+    key: &str,
+    max_bytes: usize,
+) -> Result<(String, bool), String> {
+    use std::io::Read;
+    use zip::read::HasZipMetadata;
+
+    validate_entry_key(key)?;
+    let cap = max_bytes.min(MAX_TEXT_PREVIEW_BYTES);
+    if cap == 0 {
+        return Err("文本预览上限必须大于 0".to_string());
+    }
+
+    match ext_of(archive).as_deref() {
+        Some("zip") => {
+            let fh = std::fs::File::open(archive)
+                .map_err(|e| format!("无法打开归档：{} ({e})", archive.display()))?;
+            let mut zip = zip::ZipArchive::new(fh)
+                .map_err(|_| format!("无法解析，文件可能已损坏：{}", archive.display()))?;
+            let n = zip.len().min(MAX_ARCHIVE_ENTRIES);
+            let mut raws: Vec<(Vec<u8>, bool)> = Vec::with_capacity(n);
+            for i in 0..n {
+                let f = zip
+                    .by_index_raw(i)
+                    .map_err(|_| format!("无法解析，文件可能已损坏：{}", archive.display()))?;
+                raws.push((
+                    f.name_raw().to_vec(),
+                    f.get_metadata().flags.as_u16() & FLAG_LANGUAGE_ENCODING != 0,
+                ));
+            }
+            let ambiguous: Vec<&[u8]> = raws
+                .iter()
+                .filter(|(_, utf8)| !*utf8)
+                .map(|(nm, _)| nm.as_slice())
+                .collect();
+            let enc = pick_decoder(&ambiguous);
+            let wanted_norm = normalize_entry_key_for_lookup(key);
+
+            let mut matched_idx = None;
+            for (idx, (nm, utf8)) in raws.into_iter().enumerate() {
+                let decoded = if utf8 {
+                    String::from_utf8_lossy(&nm).into_owned()
+                } else {
+                    enc.decode(&nm).0.into_owned()
+                };
+                if decoded == key || normalize_entry_key_for_lookup(&decoded) == wanted_norm {
+                    matched_idx = Some(idx);
+                    break;
+                }
+            }
+            let Some(idx) = matched_idx else {
+                return Err(format!("归档中未找到目标文本：{key}"));
+            };
+            let entry = zip
+                .by_index(idx)
+                .map_err(|_| format!("读取压缩包条目失败：{key}"))?;
+            let mut buf = Vec::with_capacity(cap.min(64 * 1024));
+            entry
+                .take((cap + 1) as u64)
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("读取文本条目失败：{key} ({e})"))?;
+            let truncated = buf.len() > cap;
+            if truncated {
+                buf.truncate(cap);
+            }
+            Ok((decode_text_preview(&buf), truncated))
+        }
+        Some("unitypackage") => {
+            let (raw_guid, _) =
+                split_tar_path(key.as_bytes()).unwrap_or_else(|| (key.to_string(), String::new()));
+            let target_guid = normalize_tar_guid(&raw_guid);
+            let fh = std::fs::File::open(archive)
+                .map_err(|e| format!("无法打开归档：{} ({e})", archive.display()))?;
+            let gz = flate2::read::GzDecoder::new(fh);
+            let mut tar = tar::Archive::new(gz);
+            let entries = tar
+                .entries()
+                .map_err(|_| format!("无法解析，文件可能已损坏：{}", archive.display()))?;
+            let max_tar_scan = MAX_ARCHIVE_ENTRIES.saturating_mul(4);
+
+            for (seen, entry) in entries.enumerate() {
+                if seen >= max_tar_scan {
+                    return Err(format!("归档条目数超出安全上限：{}", archive.display()));
+                }
+                let e = entry
+                    .map_err(|err| format!("读取归档条目失败：{} ({err})", archive.display()))?;
+                let raw = e.path_bytes().into_owned();
+                let Some((g, base)) = split_tar_path(&raw) else {
+                    continue;
+                };
+                if normalize_tar_guid(&g) != target_guid || !base.eq_ignore_ascii_case("asset") {
+                    continue;
+                }
+                let mut buf = Vec::with_capacity(cap.min(64 * 1024));
+                e.take((cap + 1) as u64)
+                    .read_to_end(&mut buf)
+                    .map_err(|err| format!("读取文本条目失败：{key} ({err})"))?;
+                let truncated = buf.len() > cap;
+                if truncated {
+                    buf.truncate(cap);
+                }
+                return Ok((decode_text_preview(&buf), truncated));
+            }
+            Err(format!("归档中未找到目标文本：{key}"))
+        }
+        _ => Err(format!(
+            "不支持的格式（仅 zip / unitypackage）：{}",
+            archive.display()
+        )),
+    }
+}
+
+pub fn extract_nested_archive_text_entry(
+    outer_zip: &Path,
+    entry_path: &str,
+    key: &str,
+    max_bytes: usize,
+    cache_dir: Option<&Path>,
+) -> Result<(String, bool), String> {
+    let nested_path = extract_nested_zip_entry_cached(outer_zip, entry_path, cache_dir)?;
+    extract_archive_text_entry(&nested_path, key, max_bytes)
 }
 
 fn extract_zip_entry_bounded(
@@ -2179,6 +2483,73 @@ mod tests {
         std::fs::write(&p, b"12345678").unwrap();
         let fp2 = archive_fingerprint(&p).unwrap();
         assert_ne!(fp1, fp2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_nested_unitypackage_inside_zip() {
+        let dir = tmp_dir("nested_unity");
+        let cache = dir.join("cache");
+        let png = fake_png_bytes(64);
+        let guid = "11111111222222223333333344444444";
+        let readme_guid = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb";
+        let readme_text = "こんにちは、テスト README です。\n";
+        let pkg_bytes = build_unitypackage(&[
+            TestUnityEntry {
+                guid,
+                pathname: "Assets/Test/tex.png",
+                asset: Some(&png),
+                preview: Some(&png),
+            },
+            TestUnityEntry {
+                guid: readme_guid,
+                pathname: "Assets/Test/README_ja.txt",
+                asset: Some(readme_text.as_bytes()),
+                preview: None,
+            },
+        ]);
+        let zip_bytes = build_zip_with_files(&[(
+            "HitsujiHaregi-Kipfel-.unitypackage",
+            &pkg_bytes,
+            zip::CompressionMethod::Stored,
+        )]);
+        let outer_zip = dir.join("outer.zip");
+        std::fs::write(&outer_zip, &zip_bytes).unwrap();
+
+        let pv = preview_nested_archive_tree(
+            &outer_zip,
+            "HitsujiHaregi-Kipfel-.unitypackage",
+            Some(&cache),
+        )
+        .unwrap();
+        assert_eq!(pv.format, "unitypackage");
+        assert_eq!(pv.total_entries, 2);
+        assert_eq!(pv.tree.len(), 1);
+        assert_eq!(pv.tree[0].name, "Assets");
+        assert_eq!(pv.cached_previews.len(), 1);
+
+        let img = extract_nested_archive_preview_image(
+            &outer_zip,
+            "HitsujiHaregi-Kipfel-.unitypackage",
+            guid,
+            MAX_SINGLE_PREVIEW_BYTES,
+            Some(&cache),
+        )
+        .unwrap();
+        assert!(img.is_file());
+        assert_eq!(std::fs::read(&img).unwrap(), png);
+
+        let (text, truncated) = extract_nested_archive_text_entry(
+            &outer_zip,
+            "HitsujiHaregi-Kipfel-.unitypackage",
+            &format!("{readme_guid}/asset"),
+            MAX_TEXT_PREVIEW_BYTES,
+            Some(&cache),
+        )
+        .unwrap();
+        assert!(!truncated);
+        assert_eq!(text, readme_text);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

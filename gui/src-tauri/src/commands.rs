@@ -2655,6 +2655,236 @@ pub async fn extract_archive_preview_image(
 }
 
 #[tauri::command]
+pub async fn preview_nested_archive_tree(
+    archive_path: String,
+    entry_path: String,
+) -> Result<engine::integrity::ArchiveTreePreview, String> {
+    let config = load_config();
+    let root = resolve_root(&config, None)?.path;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::path::PathBuf::from(archive_path.trim());
+        if !crate::cover_proto::validate_path_in_root(&path, &root) || !path.is_file() {
+            return Err(engine::i18n::pick(
+                "压缩包不存在或不在当前归档库内",
+                "アーカイブが存在しないか、現在のライブラリ外です",
+                "Archive does not exist or is outside the active library",
+            )
+            .to_string());
+        }
+        engine::integrity::preview_nested_archive_tree(&path, &entry_path, None)
+    })
+    .await
+    .map_err(|e| format!("预览嵌套压缩包目录树失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn extract_nested_archive_preview_image(
+    archive_path: String,
+    entry_path: String,
+    key: String,
+) -> Result<String, String> {
+    let config = load_config();
+    let root = resolve_root(&config, None)?.path;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::path::PathBuf::from(archive_path.trim());
+        if !crate::cover_proto::validate_path_in_root(&path, &root) || !path.is_file() {
+            return Err(engine::i18n::pick(
+                "压缩包不存在或不在当前归档库内",
+                "アーカイブが存在しないか、現在のライブラリ外です",
+                "Archive does not exist or is outside the active library",
+            )
+            .to_string());
+        }
+        let cached = engine::integrity::extract_nested_archive_preview_image(
+            &path,
+            &entry_path,
+            &key,
+            engine::integrity::MAX_SINGLE_PREVIEW_BYTES,
+            None,
+        )?;
+        let cache_root = engine::config::preview_cache_dir()
+            .ok_or_else(|| "无法解析预览缓存目录".to_string())?;
+        let rel = cached
+            .strip_prefix(&cache_root)
+            .map_err(|_| "预览缓存路径异常".to_string())?;
+        let mut parts = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned());
+        let (Some(fingerprint), Some(filename), None) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err("预览缓存相对路径格式异常".to_string());
+        };
+        if !crate::cover_proto::is_valid_preview_segment(&fingerprint)
+            || !crate::cover_proto::is_valid_preview_segment(&filename)
+        {
+            return Err("预览缓存文件名非法".to_string());
+        }
+        Ok(format!("{fingerprint}/{filename}"))
+    })
+    .await
+    .map_err(|e| format!("提取嵌套预览图失败: {e}"))?
+}
+
+#[derive(Serialize)]
+pub struct ArchiveTextPreview {
+    pub text: String,
+    pub truncated: bool,
+}
+
+#[tauri::command]
+pub async fn read_archive_text_preview(
+    archive_path: String,
+    entry_path: Option<String>,
+    key: String,
+) -> Result<ArchiveTextPreview, String> {
+    let config = load_config();
+    let root = resolve_root(&config, None)?.path;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::path::PathBuf::from(archive_path.trim());
+        if !crate::cover_proto::validate_path_in_root(&path, &root) || !path.is_file() {
+            return Err(engine::i18n::pick(
+                "压缩包不存在或不在当前归档库内",
+                "アーカイブが存在しないか、現在のライブラリ外です",
+                "Archive does not exist or is outside the active library",
+            )
+            .to_string());
+        }
+        let (text, truncated) = match entry_path.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(nested) => engine::integrity::extract_nested_archive_text_entry(
+                &path,
+                nested,
+                &key,
+                engine::integrity::MAX_TEXT_PREVIEW_BYTES,
+                None,
+            )?,
+            None => engine::integrity::extract_archive_text_entry(
+                &path,
+                &key,
+                engine::integrity::MAX_TEXT_PREVIEW_BYTES,
+            )?,
+        };
+        Ok(ArchiveTextPreview { text, truncated })
+    })
+    .await
+    .map_err(|e| format!("读取压缩包文本预览失败: {e}"))?
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ItemFilePreview {
+    Image { mime: String, bytes: Vec<u8> },
+    Text { text: String, truncated: bool },
+    Unsupported,
+}
+
+const MAX_TEXT_PREVIEW_BYTES: usize = 256 * 1024;
+
+#[tauri::command]
+pub async fn read_item_file_preview(file_path: String) -> Result<ItemFilePreview, String> {
+    let config = load_config();
+    let root = resolve_root(&config, None)?.path;
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Read;
+
+        let path = std::path::PathBuf::from(file_path.trim());
+        if !crate::cover_proto::validate_path_in_root(&path, &root) || !path.is_file() {
+            return Err(engine::i18n::pick(
+                "文件不存在或不在当前归档库内",
+                "ファイルが存在しないか、現在のライブラリ外です",
+                "File does not exist or is outside the active library",
+            )
+            .to_string());
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(
+            ext.as_str(),
+            "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "ico"
+        ) {
+            let meta = std::fs::metadata(&path).map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    engine::i18n::pick(
+                        "读取文件信息失败",
+                        "ファイル情報の取得に失敗しました",
+                        "Failed to read file metadata",
+                    )
+                )
+            })?;
+            if meta.len() > engine::integrity::MAX_SINGLE_PREVIEW_BYTES as u64 {
+                return Err(engine::i18n::pick(
+                    "图片超过预览大小上限",
+                    "画像がプレビュー上限サイズを超えています",
+                    "Image exceeds preview size limit",
+                )
+                .to_string());
+            }
+            let bytes = std::fs::read(&path).map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    engine::i18n::pick(
+                        "读取图片失败",
+                        "画像の読み込みに失敗しました",
+                        "Failed to read image file",
+                    )
+                )
+            })?;
+            let mime = crate::cover_proto::sniff_image_mime(&bytes).to_string();
+            return Ok(ItemFilePreview::Image { mime, bytes });
+        }
+        if matches!(
+            ext.as_str(),
+            "txt" | "md" | "json" | "csv" | "yml" | "yaml" | "xml" | "ini" | "log" | "toml"
+        ) {
+            let file = std::fs::File::open(&path).map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    engine::i18n::pick(
+                        "打开文本文件失败",
+                        "テキストファイルを開けませんでした",
+                        "Failed to open text file",
+                    )
+                )
+            })?;
+            let mut buf = Vec::with_capacity(MAX_TEXT_PREVIEW_BYTES.min(64 * 1024));
+            file.take((MAX_TEXT_PREVIEW_BYTES + 1) as u64)
+                .read_to_end(&mut buf)
+                .map_err(|e| {
+                    format!(
+                        "{}: {e}",
+                        engine::i18n::pick(
+                            "读取文本文件失败",
+                            "テキストファイルの読み込みに失敗しました",
+                            "Failed to read text file",
+                        )
+                    )
+                })?;
+            let truncated = buf.len() > MAX_TEXT_PREVIEW_BYTES;
+            if truncated {
+                buf.truncate(MAX_TEXT_PREVIEW_BYTES);
+            }
+            let text = String::from_utf8_lossy(&buf).into_owned();
+            return Ok(ItemFilePreview::Text { text, truncated });
+        }
+        Ok(ItemFilePreview::Unsupported)
+    })
+    .await
+    .map_err(|e| {
+        format!(
+            "{}: {e}",
+            engine::i18n::pick(
+                "读取文件预览失败",
+                "ファイルプレビューの取得に失敗しました",
+                "Failed to load file preview",
+            )
+        )
+    })?
+}
+
+#[tauri::command]
 pub fn set_locale(
     app: AppHandle,
     prefs: State<'_, crate::tray::DesktopPrefsState>,
