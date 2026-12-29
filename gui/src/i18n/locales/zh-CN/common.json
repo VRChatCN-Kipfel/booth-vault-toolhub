@@ -1,0 +1,73 @@
+{
+  "brand": {
+    "name": "展位库",
+    "english": "BOOTH Vault",
+    "full": "展位库 · BOOTH VAULT"
+  },
+  "actions": {
+    "ok": "确定",
+    "confirm": "确认",
+    "cancel": "取消",
+    "save": "保存",
+    "saving": "保存中…",
+    "delete": "删除",
+    "close": "关闭",
+    "retry": "重试",
+    "copy": "复制",
+    "copied": "已复制",
+    "refresh": "刷新",
+    "create": "新建",
+    "edit": "编辑",
+    "done": "完成",
+    "prev": "上一步",
+    "next": "下一步",
+    "skip": "跳过",
+    "open": "打开",
+    "folder": "文件夹",
+    "openFolder": "打开文件夹",
+    "openInBrowser": "在浏览器中打开",
+    "add": "添加",
+    "remove": "移除",
+    "clear": "清空",
+    "undo": "撤回"
+  },
+  "toast": {
+    "dismissUndo": "关闭撤销提示",
+    "undoFailed": "撤销失败：{{error}}"
+  },
+  "mode": {
+    "light": "亮色",
+    "system": "跟随系统",
+    "dark": "深色",
+    "toggleLabel": "明暗切换（亮色 / 系统 / 深色）"
+  },
+  "theme": {
+    "label": "主题 · {{name}}",
+    "names": {
+      "sumo": "素墨 / 霜白",
+      "zhuyin": "朱印",
+      "liujin": "鎏金",
+      "guwen": "古纹"
+    },
+    "hints": {
+      "sumo": "素墨 · 霜白 · 青靛",
+      "zhuyin": "印泥 · 方折 · 宣纸",
+      "liujin": "金缮 · 青海波 · 漆",
+      "guwen": "云雷 · 青铜 · 叶脉"
+    }
+  },
+  "appIcon": {
+    "default": "默认",
+    "zhuyin": "朱印",
+    "liujin": "鎏金",
+    "guwen": "古纹"
+  },
+  "status": {
+    "unknown": "未知",
+    "unknownShop": "未知店铺",
+    "uncategorized": "未分类",
+    "allAges": "全年龄",
+    "adult": "R-18",
+    "unrated": "未分级"
+  }
+}

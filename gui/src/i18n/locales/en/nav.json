@@ -1,0 +1,115 @@
+{
+  "titlebar": {
+    "minimize": "Minimize",
+    "maximize": "Maximize",
+    "close": "Close",
+    "updates": "Updates",
+    "updateAvailable": "Update {{version}}",
+    "activeDownloadLabel": "View active download",
+    "activeDownloadTitle": "{{summary}} (click to view transfers)",
+    "doneDownloadLabel": "Download complete, view transfers",
+    "doneDownloadTitle": "{{filename}} finished (click to view transfers)",
+    "completedSingle": "Done",
+    "completedMultiple": "{{count}} done"
+  },
+  "sidebar": {
+    "ariaLabel": "Main navigation",
+    "expand": "Expand sidebar",
+    "collapse": "Collapse sidebar",
+    "sections": {
+      "vault": "Library",
+      "categories": "Categories",
+      "lists": "Collections",
+      "tools": "Tools"
+    },
+    "items": {
+      "all": "All items",
+      "allTitle": "All items ({{count}})",
+      "recent": "Recently added",
+      "updates": "Updates",
+      "updatesCountTitle": "Updates ({{count}})",
+      "links": "Import",
+      "downloads": "Downloads",
+      "audit": "Library check",
+      "settings": "Settings"
+    },
+    "emptyCategories": "No categories",
+    "emptyLists": "No collections",
+    "countTitle": "{{name}} ({{count}})",
+    "createList": "New collection",
+    "editList": "Edit collection",
+    "editListLabel": "Edit collection {{name}}",
+    "deleteList": "Delete collection",
+    "deleteListLabel": "Delete collection {{name}}",
+    "deleteListTitle": "Delete collection",
+    "deleteListConfirm": "Delete collection \"{{name}}\"?\nYou can undo this immediately."
+  },
+  "statusBar": {
+    "runningTasks": "{{count}} running",
+    "retryableTasks": "{{count}} can retry",
+    "updateAvailable": "{{version}} available",
+    "noRunningTasks": "No running tasks",
+    "openDownloads": "Open downloads"
+  },
+  "downloads": {
+    "statusAttention": "Downloads · {{count}} need attention",
+    "statusFailed": "Downloads · {{count}} failed",
+    "statusRunning": "Downloads · {{count}} running",
+    "statusDone": "Downloads · {{count}} done"
+  },
+  "dialogs": {
+    "cancelTaskTitle": "Cancel task",
+    "cancelOne": "Cancel \"{{label}}\"?",
+    "cancelMany": "Cancel all {{count}} running tasks?"
+  },
+  "clipboard": {
+    "sourceTag": "Clipboard",
+    "itemNotFound": "Item {{itemId}} isn't in your library yet; added to Import",
+    "downloadStarted": "Started download from clipboard: {{input}}"
+  },
+  "onboarding": {
+    "progressSetup": "Setup · {{current}} / {{total}}",
+    "progressFeatures": "Tour · {{current}} / {{total}}",
+    "doneSetup": "Start feature tour (6 steps)",
+    "doneFeatures": "Finish",
+    "skip": "Skip",
+    "closeLabel": "Close guide",
+    "notReady": "Page isn't ready yet. Try again or skip.",
+    "setup": {
+      "archiveRootTitle": "Choose a library folder",
+      "archiveRootDesc": "VRChat assets take up plenty of space. Pick a drive with room to spare, or point to an existing library folder. Existing folders are only indexed—files are never moved or overwritten. Changes save automatically.",
+      "extensionTitle": "Install browser extension (recommended)",
+      "extensionDesc": "Download directly from BOOTH item pages using your browser session—no need to copy or refresh cookies. Pick an install method on the right, then click Wait for extension to verify.",
+      "optionalTitle": "Proxy, cookie & preferences",
+      "optionalDesc": "Configure a proxy, double-click behavior, narrow-window sidebar mode, and an optional fallback cookie. Everything can be changed later."
+    },
+    "live": {
+      "extConnected": "Connected: {{clients}}",
+      "extConnectedLegacy": "Connected (older extension did not report client info)",
+      "extNotDetected": "No extension detected yet. Install it, then click Wait for extension to test.",
+      "nextExtConnected": "Next (connected)",
+      "nextExtSkipped": "Skip for now, set cookie",
+      "gateExtension": "Extension connected. Regular free file downloads don't need a cookie (shop downloads, CLI, and batch lookups still do).",
+      "gateCookie": "Cookie saved for BOOTH downloads. You can switch to the extension anytime.",
+      "gateNone": "Neither an extension nor a cookie is set up. You can still browse and organize local files, but BOOTH downloads won't work yet.",
+      "gateNoneNext": "Back to extension setup",
+      "goToGallery": "Open gallery",
+      "localOnlyLater": "Use local library only",
+      "laterSeeTour": "Configure later, view tour"
+    },
+    "features": {
+      "searchTitle": "Search & filter syntax",
+      "searchDesc": "Press Ctrl+K or / to focus search. Use tag:, shop:, status:, and press Enter to pin as a chip. Press Backspace at the start to edit the previous chip, or click (i) for syntax help.",
+      "intakeTitle": "Quick import",
+      "intakeDesc": "Click Import to open the workbench. Outside text fields, press Ctrl+V to parse links from the clipboard, or drag archives and folders straight into the window.",
+      "intakeTabsTitle": "Import tabs",
+      "intakeTabsDesc": "Paste item or shop URLs in Batch links, archive local packages in File import, or manually match files without an ID in Search test.",
+      "galleryTitle": "Gallery & preview",
+      "galleryDesc": "Click to select, double-click to open or preview (switchable in Settings). Press Space to inspect archive trees and textures.",
+      "inspectorTitle": "Details & transfers",
+      "inspectorDesc": "Override categories, tags, and R-18 flags in Details without touching official metadata. Track live downloads in Transfers or the top-right titlebar pill.",
+      "auditTitle": "Batch actions & check",
+      "auditDesc": "Select multiple items or drag them onto sidebar categories (with 4s undo). Use Library check to repair covers/icons, fix misplaced folders, and check for updates."
+    }
+  }
+}

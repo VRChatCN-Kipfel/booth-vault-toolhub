@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
+import { isAppLocaleSetting, setAppLocale, type AppLocaleSetting } from '../i18n';
 import { useVaultStore } from './vaultStore';
 
 export const ONBOARDING_VERSION = 1;
@@ -98,6 +99,7 @@ export interface DesktopPrefsPatch {
 }
 
 interface PreferencesState {
+  locale: AppLocaleSetting;
   doubleClick: DoubleClickAction;
   collapseMode: SidebarCollapseMode;
   trayEnabled: boolean;
@@ -112,6 +114,7 @@ interface PreferencesState {
   extensionConnection: ExtensionConnectionRecord | null;
   hydrated: boolean;
   hydrate: () => Promise<void>;
+  setLocale: (locale: AppLocaleSetting) => void;
   setDoubleClick: (value: DoubleClickAction) => void;
   setCollapseMode: (value: SidebarCollapseMode) => void;
   setDesktopPrefs: (patch: DesktopPrefsPatch) => void;
@@ -134,6 +137,7 @@ async function openStore() {
 }
 
 export const usePreferences = create<PreferencesState>((set, get) => ({
+  locale: 'system',
   doubleClick: 'preview',
   collapseMode: 'rail',
   trayEnabled: false,
@@ -154,6 +158,7 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
       try {
         const store = await openStore();
         const [
+          localeRaw,
           doubleClick,
           collapseMode,
           trayEnabledRaw,
@@ -166,6 +171,7 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
           extensionConnection,
           hideAdult,
         ] = await Promise.all([
+          store.get<unknown>('locale'),
           store.get<unknown>('doubleClick'),
           store.get<unknown>('collapseMode'),
           store.get<unknown>('trayEnabled'),
@@ -178,6 +184,7 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
           store.get<unknown>('extensionConnection'),
           store.get<unknown>('hideAdult'),
         ]);
+        const locale: AppLocaleSetting = isAppLocaleSetting(localeRaw) ? localeRaw : 'system';
         const trayEnabled = trayEnabledRaw === true;
         const closeToTray = trayEnabled && closeToTrayRaw === true;
         const clipboardEnabled = clipboardEnabledRaw === true;
@@ -198,6 +205,7 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
             ? Math.max(0, onboardingFeaturesVersion)
             : 0;
         set({
+          locale,
           doubleClick: doubleClick === 'folder' ? 'folder' : 'preview',
           collapseMode: collapseMode === 'hidden' ? 'hidden' : 'rail',
           trayEnabled,
@@ -210,6 +218,7 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
           extensionConnection: sanitizeExtensionConnection(extensionConnection),
           hydrated: true,
         });
+        void setAppLocale(locale);
         useVaultStore.getState().setHideAdult(hideAdult === true);
         void invoke('set_desktop_prefs', {
           trayEnabled,
@@ -221,6 +230,17 @@ export const usePreferences = create<PreferencesState>((set, get) => ({
       }
     })();
     return hydratePromise;
+  },
+
+  setLocale: (locale) => {
+    set({ locale });
+    void setAppLocale(locale);
+    void openStore()
+      .then(async (store) => {
+        await store.set('locale', locale);
+        await store.save();
+      })
+      .catch(() => undefined);
   },
 
   setDoubleClick: (doubleClick) => {

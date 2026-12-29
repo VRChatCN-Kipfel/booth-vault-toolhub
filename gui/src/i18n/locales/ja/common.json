@@ -1,0 +1,73 @@
+{
+  "brand": {
+    "name": "展位庫",
+    "english": "BOOTH Vault",
+    "full": "展位庫 · BOOTH VAULT"
+  },
+  "actions": {
+    "ok": "OK",
+    "confirm": "確認",
+    "cancel": "キャンセル",
+    "save": "保存",
+    "saving": "保存中…",
+    "delete": "削除",
+    "close": "閉じる",
+    "retry": "再試行",
+    "copy": "コピー",
+    "copied": "コピーしました",
+    "refresh": "更新",
+    "create": "新規作成",
+    "edit": "編集",
+    "done": "完了",
+    "prev": "戻る",
+    "next": "次へ",
+    "skip": "スキップ",
+    "open": "開く",
+    "folder": "フォルダー",
+    "openFolder": "フォルダーを開く",
+    "openInBrowser": "ブラウザーで開く",
+    "add": "追加",
+    "remove": "削除",
+    "clear": "クリア",
+    "undo": "元に戻す"
+  },
+  "toast": {
+    "dismissUndo": "通知を閉じる",
+    "undoFailed": "元に戻せませんでした：{{error}}"
+  },
+  "mode": {
+    "light": "ライト",
+    "system": "システムに合わせる",
+    "dark": "ダーク",
+    "toggleLabel": "外観の切り替え（ライト / システム / ダーク）"
+  },
+  "theme": {
+    "label": "テーマ · {{name}}",
+    "names": {
+      "sumo": "素墨 / 霜白",
+      "zhuyin": "朱印",
+      "liujin": "鎏金",
+      "guwen": "古紋"
+    },
+    "hints": {
+      "sumo": "素墨 · 霜白 · 青藍",
+      "zhuyin": "朱肉 · 方折 · 宣紙",
+      "liujin": "金継ぎ · 青海波 · 漆",
+      "guwen": "雲雷 · 青銅 · 葉脈"
+    }
+  },
+  "appIcon": {
+    "default": "デフォルト",
+    "zhuyin": "朱印",
+    "liujin": "鎏金",
+    "guwen": "古紋"
+  },
+  "status": {
+    "unknown": "不明",
+    "unknownShop": "不明なショップ",
+    "uncategorized": "未分類",
+    "allAges": "全年齢",
+    "adult": "R-18",
+    "unrated": "未設定"
+  }
+}
