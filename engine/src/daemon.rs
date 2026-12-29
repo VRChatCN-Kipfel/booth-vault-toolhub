@@ -144,7 +144,7 @@ mod bytes_b64 {
             return Err("base64 长度不是 4 的倍数".to_string());
         }
         let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-        for chunk in bytes.chunks_exact(4) {
+        for chunk in bytes.as_chunks::<4>().0 {
             let a = val(chunk[0]).ok_or_else(|| "非法 base64 字符".to_string())?;
             let b = val(chunk[1]).ok_or_else(|| "非法 base64 字符".to_string())?;
             out.push((a << 2) | (b >> 4));
