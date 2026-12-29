@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled, { ThemeProvider } from 'styled-components';
+import i18n, { isAppLocaleSetting, resolveLocale } from './i18n';
 import { useThemeStore, resolveMode } from './store/themeStore';
 import { useAppConfigStore } from './store/appConfigStore';
 import { useUpdateStore } from './store/updateStore';
@@ -43,11 +45,11 @@ import { useListStore } from './store/listStore';
 import { useQuickLookStore } from './store/quickLookStore';
 import { useDeeplinkStore } from './store/deeplinkStore';
 
-const TOOL_NAV_ITEMS: NavItemDef[] = [
-  { key: 'links', label: '整理入库', icon: Link2 },
-  { key: 'downloads', label: '下载管理', icon: Download },
-  { key: 'audit', label: '目录巡检', icon: ClipboardCheck },
-  { key: 'settings', label: '设置', icon: Settings2 },
+const TOOL_NAV_ITEMS: ReadonlyArray<{ key: NavItemDef['key']; icon: NavItemDef['icon'] }> = [
+  { key: 'links', icon: Link2 },
+  { key: 'downloads', icon: Download },
+  { key: 'audit', icon: ClipboardCheck },
+  { key: 'settings', icon: Settings2 },
 ];
 
 const SHORTCUT_PAGES = ['gallery', ...TOOL_NAV_ITEMS.map((it) => it.key)];
@@ -102,6 +104,7 @@ function isEditableTarget(el: EventTarget | null): boolean {
 }
 
 function App() {
+  const { t } = useTranslation('nav');
   const {
     theme, mode, systemTheme, animSpeed, motifOpacity, appIcon, setSystemTheme, hydrate: hydrateTheme,
   } = useThemeStore();
@@ -156,7 +159,11 @@ function App() {
 
   const navItems = useMemo<NavItemDef[]>(
     () =>
-      TOOL_NAV_ITEMS.map((it) => {
+      TOOL_NAV_ITEMS.map((base) => {
+        const it: NavItemDef = {
+          ...base,
+          label: t(`sidebar.items.${base.key as 'links' | 'downloads' | 'audit' | 'settings'}`),
+        };
         if (it.key !== 'downloads') return it;
         const { runningCount, attentionCount, failedCount, unseenDoneCount } = downloadSignal;
         if (attentionCount > 0) {
@@ -165,7 +172,7 @@ function App() {
             badge: attentionCount,
             badgeTone: 'warn',
             glow: 'pulse',
-            statusTitle: `下载管理 · ${attentionCount} 项需要干预`,
+            statusTitle: t('downloads.statusAttention', { count: attentionCount }),
           };
         }
         if (failedCount > 0) {
@@ -174,7 +181,7 @@ function App() {
             badge: failedCount,
             badgeTone: 'danger',
             glow: 'pulse',
-            statusTitle: `下载管理 · ${failedCount} 个任务失败`,
+            statusTitle: t('downloads.statusFailed', { count: failedCount }),
           };
         }
         if (runningCount > 0) {
@@ -183,7 +190,7 @@ function App() {
             badge: runningCount,
             badgeTone: 'accent',
             glow: 'sweep',
-            statusTitle: `下载管理 · ${runningCount} 个任务进行中`,
+            statusTitle: t('downloads.statusRunning', { count: runningCount }),
           };
         }
         if (unseenDoneCount > 0) {
@@ -192,12 +199,12 @@ function App() {
             dot: true,
             badgeTone: 'success',
             glow: 'soft',
-            statusTitle: `下载管理 · ${unseenDoneCount} 个任务已完成`,
+            statusTitle: t('downloads.statusDone', { count: unseenDoneCount }),
           };
         }
         return it;
       }),
-    [downloadSignal],
+    [downloadSignal, t],
   );
   const sysTheme = useSystemTheme();
 
@@ -222,7 +229,7 @@ function App() {
     if (!pendingSearchFocus || page !== 'gallery') return;
     setPendingSearchFocus(false);
     const raf = window.requestAnimationFrame(() => {
-      const input = document.querySelector<HTMLInputElement>('input[aria-label="搜索藏品"]');
+      const input = document.querySelector<HTMLInputElement>('[data-tour="search-bar"] input');
       input?.focus();
       input?.select();
     });
@@ -263,9 +270,9 @@ function App() {
       if (running.length === 0) return;
       e.preventDefault();
       const msg = running.length === 1
-        ? `取消「${running[0][1].label}」？`
-        : `取消全部 ${running.length} 个进行中的任务？`;
-      void confirmation('取消任务', msg).then((ok) => {
+        ? i18n.t('nav:dialogs.cancelOne', { label: running[0][1].label })
+        : i18n.t('nav:dialogs.cancelMany', { count: running.length });
+      void confirmation(i18n.t('nav:dialogs.cancelTaskTitle'), msg).then((ok) => {
         if (!ok) return;
         for (const [id] of running) void cancelTask(id);
       });
@@ -331,7 +338,7 @@ function App() {
           } else {
             useUiStore.getState().sendToLinks({ text: url || itemId, shop: '' });
             if (itemId) {
-              useUiStore.getState().setStatus(`未在本地库找到商品 ${itemId}，已填入整理入库`);
+              useUiStore.getState().setStatus(i18n.t('nav:clipboard.itemNotFound', { itemId }));
             }
           }
         }),
@@ -344,7 +351,7 @@ function App() {
             && !/\/items\/\d+/i.test(rawInput);
           useVaultStore.getState().openInspector('transfers');
           setPage('gallery');
-          useUiStore.getState().setStatus(`已从剪贴板开始下载：${rawInput}`);
+          useUiStore.getState().setStatus(i18n.t('nav:clipboard.downloadStarted', { input: rawInput }));
           void runTask(
             'download',
             {
@@ -355,7 +362,7 @@ function App() {
               dryRun: false,
               cookie: cfg.cookie || null,
             },
-            { sourceTag: '剪贴板' },
+            { sourceTag: i18n.t('nav:clipboard.sourceTag') },
           ).catch((e) => {
             useUiStore.getState().setStatus(String(e));
           });
@@ -363,6 +370,13 @@ function App() {
         listen('tray://open-transfers', () => {
           useVaultStore.getState().openInspector('transfers');
           setPage('gallery');
+        }),
+        listen<string>('locale://changed', (evt) => {
+          const next = evt.payload;
+          if (!isAppLocaleSetting(next)) return;
+          const nextLocale = resolveLocale(next);
+          void i18n.changeLanguage(nextLocale);
+          document.documentElement.lang = nextLocale;
         }),
         listen<{ trayEnabled?: boolean; closeToTray?: boolean; clipboardEnabled?: boolean }>(
           'desktop-prefs://changed',

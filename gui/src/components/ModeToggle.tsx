@@ -5,6 +5,7 @@
  */
 
 import styled from 'styled-components';
+import { useTranslation } from 'react-i18next';
 import { Sun, Moon, Monitor } from 'lucide-react';
 import { useThemeStore, type ModePref } from '../store/themeStore';
 
@@ -66,6 +67,7 @@ const Icons = styled.div`
 const MODE_ORDER: ModePref[] = ['light', 'system', 'dark'];
 
 export function ModeToggle() {
+  const { t } = useTranslation('common');
   const { mode, cycleMode } = useThemeStore();
   const state = MODE_ORDER.indexOf(mode);
   const knobIcon = mode === 'dark' ? <Moon /> : mode === 'system' ? <Monitor /> : <Sun />;
@@ -73,8 +75,8 @@ export function ModeToggle() {
     <Track
       type="button"
       onClick={cycleMode}
-      title="明暗切换（亮色/系统/深色）"
-      aria-label="明暗切换（亮色/系统/深色）"
+      title={t('mode.toggleLabel')}
+      aria-label={t('mode.toggleLabel')}
     >
       <Icons>
         <Sun />

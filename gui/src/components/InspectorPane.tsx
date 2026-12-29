@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled, { keyframes } from 'styled-components';
+import i18n from '../i18n';
 import { invoke } from '@tauri-apps/api/core';
 import { openPath, openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import {
@@ -618,7 +620,7 @@ const ListTogglePill = styled.button<{ $active: boolean }>`
 `;
 
 function formatAddedAt(sec: number): string {
-  if (!sec || !Number.isFinite(sec)) return '未知';
+  if (!sec || !Number.isFinite(sec)) return i18n.t('common:status.unknown');
   const d = new Date(sec * 1000);
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -631,11 +633,11 @@ function formatAddedAt(sec: number): string {
 function addedSourceHint(source: number): string {
   switch (source) {
     case 0:
-      return 'booth.txt';
+      return i18n.t('gallery:inspector.meta.addedSourceBoothTxt');
     case 1:
-      return '目录时间';
+      return i18n.t('gallery:inspector.meta.addedSourceMtime');
     case 2:
-      return '索引迁移';
+      return i18n.t('gallery:inspector.meta.addedSourceMigration');
     default:
       return '';
   }
@@ -678,6 +680,7 @@ function TransferThumb({ itemId }: { itemId: string }) {
 }
 
 export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
+  const { t } = useTranslation(['gallery', 'common']);
   const boothRoot = useAppConfigStore((s) => s.boothRoot);
   const defaultBoothRoot = useAppConfigStore((s) => s.defaultBoothRoot);
   const effectiveBase = base !== undefined ? base : boothRoot || defaultBoothRoot || null;
@@ -836,11 +839,11 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
     (dir: string) => {
       void revealItemInDir(dir).catch(() =>
         openPath(dir).catch((err) => {
-          setStatus(`打开目录失败：${String(err)}`);
+          setStatus(t('gallery:inspector.errors.openDirFailed', { error: String(err) }));
         }),
       );
     },
-    [setStatus],
+    [setStatus, t],
   );
 
   const handleCopyId = (id: string) => {
@@ -853,7 +856,7 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
         }, 1500);
       })
       .catch((err) => {
-        setStatus(`复制失败：${String(err)}`);
+        setStatus(t('gallery:inspector.errors.copyFailed', { error: String(err) }));
       });
   };
 
@@ -886,20 +889,24 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
             stopPolling();
             setEnrichJob(null);
             if (st.failed > 0 || st.state === 'failed' || st.state === 'error') {
-              setStatus(`元数据补齐未完成：${st.message || '请检查网络或商品状态'}`);
+              setStatus(
+                t('gallery:inspector.enrichFailed', {
+                  message: st.message || t('gallery:inspector.enrichFailedHint'),
+                }),
+              );
             } else if (st.state !== 'cancelled') {
-              setStatus(`已补齐商品 #${itemId} 的元数据`);
+              setStatus(t('gallery:inspector.enrichDone', { id: itemId }));
             }
             void loadItems(effectiveBase, { silent: true });
           }
         } catch (err) {
           stopPolling();
           setEnrichJob(null);
-          setStatus(`查询补齐任务失败：${String(err)}`);
+          setStatus(t('gallery:inspector.enrichPollFailed', { error: String(err) }));
         }
       }, 500);
     } catch (err) {
-      setStatus(`启动元数据补齐失败：${String(err)}`);
+      setStatus(t('gallery:inspector.enrichStartFailed', { error: String(err) }));
     }
   };
 
@@ -910,9 +917,9 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
     setEnrichJob(null);
     try {
       await invoke('vault_cancel_job', { jobId });
-      setStatus('已取消元数据补齐');
+      setStatus(t('gallery:inspector.enrichCancelled'));
     } catch (err) {
-      setStatus(`取消任务失败：${String(err)}`);
+      setStatus(t('gallery:inspector.enrichCancelFailed', { error: String(err) }));
     }
   };
 
@@ -929,10 +936,10 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
   return (
     <>
       <Scrim $open={inspectorOpen} onClick={() => setInspectorOpen(false)} aria-hidden />
-      <OuterShell data-tour="inspector-panel" $open={inspectorOpen} aria-label="检视与传输栏" data-bvt-drawer={inspectorOpen && narrow ? 'true' : undefined}>
+      <OuterShell data-tour="inspector-panel" $open={inspectorOpen} aria-label={t('gallery:inspector.ariaLabel')} data-bvt-drawer={inspectorOpen && narrow ? 'true' : undefined}>
         <InnerPanel>
           <Header>
-            <TabTrack role="tablist" aria-label="右侧面板模式">
+            <TabTrack role="tablist" aria-label={t('gallery:inspector.tabListAria')}>
               <TabSlider $index={inspectorTab === 'detail' ? 0 : 1} aria-hidden />
               <TabBtn
                 type="button"
@@ -941,7 +948,7 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                 $active={inspectorTab === 'detail'}
                 onClick={() => setInspectorTab('detail')}
               >
-                详情
+                {t('gallery:inspector.tabDetail')}
               </TabBtn>
               <TabBtn
                 type="button"
@@ -950,15 +957,15 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                 $active={inspectorTab === 'transfers'}
                 onClick={() => setInspectorTab('transfers')}
               >
-                传输
+                {t('gallery:inspector.tabTransfers')}
                 {activeDownloads.length > 0 && <TabBadge>{activeDownloads.length}</TabBadge>}
               </TabBtn>
             </TabTrack>
             <CloseBtn
               type="button"
               onClick={() => setInspectorOpen(false)}
-              aria-label="收起检视栏"
-              title="收起检视栏"
+              aria-label={t('gallery:inspector.collapse')}
+              title={t('gallery:inspector.collapse')}
             >
               <X size={15} />
             </CloseBtn>
@@ -967,11 +974,11 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
           {inspectorTab === 'detail' ? (
             <BodyScroll key="detail">
               {selectedIds.length > 1 && (
-                <MultiNote>已多选 {selectedIds.length} 项 · 当前检视最近点击项</MultiNote>
+                <MultiNote>{t('gallery:inspector.multiSelected', { count: selectedIds.length })}</MultiNote>
               )}
 
               {!activeItem ? (
-                <EmptyState title="未选中藏品" hint="在画廊中点击任意卡片查看元数据与快捷操作。" />
+                <EmptyState title={t('gallery:inspector.emptyTitle')} hint={t('gallery:inspector.emptyHint')} />
               ) : (
                 <>
                   <DetailCoverWrap>
@@ -992,39 +999,39 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                   <TitleBlock>
                     <DetailTitle>{activeItem.meta.title || activeItem.meta.item_id}</DetailTitle>
                     <ShopRow>
-                      <span className="shop" title={activeItem.meta.shop_name || '未知店铺'}>
+                      <span className="shop" title={activeItem.meta.shop_name || t('common:status.unknownShop')}>
                         <Store size={13} aria-hidden />
-                        {activeItem.meta.shop_name || '未知店铺'}
+                        {activeItem.meta.shop_name || t('common:status.unknownShop')}
                       </span>
                       <span className="id">#{activeItem.meta.item_id}</span>
                     </ShopRow>
                   </TitleBlock>
 
                   <ChipRow>
-                    <Badge kind="wait">{category || '未分类'}</Badge>
+                    <Badge kind="wait">{category || t('common:status.uncategorized')}</Badge>
                     {subCategory && <Badge kind="wait">{subCategory}</Badge>}
                     {age === true ? (
-                      <Badge kind="err">R-18</Badge>
+                      <Badge kind="err">{t('common:status.adult')}</Badge>
                     ) : age === false ? (
-                      <Badge kind="ok">全年龄</Badge>
+                      <Badge kind="ok">{t('common:status.allAges')}</Badge>
                     ) : (
-                      <Badge kind="wait">未分级</Badge>
+                      <Badge kind="wait">{t('common:status.unrated')}</Badge>
                     )}
                   </ChipRow>
 
-                  <Editor aria-label="个人元数据覆写">
+                  <Editor aria-label={t('gallery:inspector.overridesAria')}>
                     <EditorHeading>
-                      我的整理
-                      <span>只修改个人覆写，不覆盖官方元数据</span>
+                      {t('gallery:inspector.overridesTitle')}
+                      <span>{t('gallery:inspector.overridesHint')}</span>
                     </EditorHeading>
                     <Field>
-                      分类覆写
+                      {t('gallery:inspector.categoryLabel')}
                       <input
                         key={`category:${activeItem.meta.item_id}`}
                         defaultValue={categoryDraft}
                         disabled={overrideBusy}
-                        aria-label="分类覆写"
-                        placeholder={activeItem.meta.category_official || activeItem.meta.category_dir || '填写分类'}
+                        aria-label={t('gallery:inspector.categoryLabel')}
+                        placeholder={activeItem.meta.category_official || activeItem.meta.category_dir || t('gallery:inspector.categoryPlaceholder')}
                         onChange={(event) => {
                           setCategoryDraft(event.currentTarget.value);
                           markDirty('category');
@@ -1043,13 +1050,13 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                       />
                     </Field>
                     <Field>
-                      小类覆写
+                      {t('gallery:inspector.subCategoryLabel')}
                       <input
                         key={`sub-category:${activeItem.meta.item_id}`}
                         defaultValue={subCategoryDraft}
                         disabled={overrideBusy}
-                        aria-label="小类覆写"
-                        placeholder={activeItem.meta.sub_category_official || '选填，留空沿用官方分类'}
+                        aria-label={t('gallery:inspector.subCategoryLabel')}
+                        placeholder={activeItem.meta.sub_category_official || t('gallery:inspector.subCategoryPlaceholder')}
                         onChange={(event) => {
                           setSubCategoryDraft(event.currentTarget.value);
                           markDirty('subCategory');
@@ -1068,9 +1075,9 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                       />
                     </Field>
                     <Field>
-                      年龄分级覆写
+                      {t('gallery:inspector.ageLabel')}
                       <select
-                        aria-label="年龄分级覆写"
+                        aria-label={t('gallery:inspector.ageLabel')}
                         value={activeItem.overrides?.is_adult === true
                           ? 'adult'
                           : activeItem.overrides?.is_adult === false
@@ -1085,26 +1092,28 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                         }}
                       >
                         <option value="official">
-                          沿用官方（{activeItem.meta.is_adult === true
-                            ? 'R-18'
-                            : activeItem.meta.is_adult === false
-                              ? '全年龄'
-                              : '未知'}）
+                          {t('gallery:inspector.ageOfficial', {
+                            value: activeItem.meta.is_adult === true
+                              ? t('common:status.adult')
+                              : activeItem.meta.is_adult === false
+                                ? t('common:status.allAges')
+                                : t('common:status.unknown'),
+                          })}
                         </option>
-                        <option value="all">全年龄</option>
-                        <option value="adult">R-18</option>
+                        <option value="all">{t('common:status.allAges')}</option>
+                        <option value="adult">{t('common:status.adult')}</option>
                       </select>
                     </Field>
                     <Field as="div">
-                      <span>标签</span>
+                      <span>{t('gallery:inspector.tagsLabel')}</span>
                       <ChipRow>
                         {tags.length > 0 ? tags.map((tag) => (
                           <TagChip key={tag}>
                             #{tag}
                             <button
                               type="button"
-                              aria-label={`删除标签 ${tag}`}
-                              title={`删除标签 ${tag}`}
+                              aria-label={t('gallery:inspector.removeTag', { tag })}
+                              title={t('gallery:inspector.removeTag', { tag })}
                               disabled={overrideBusy}
                               onClick={async () => {
                                 if (overrideBusy) return;
@@ -1119,14 +1128,14 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                               <X size={11} aria-hidden />
                             </button>
                           </TagChip>
-                        )) : <span style={{ color: 'var(--bvt-text3)' }}>暂无标签</span>}
+                        )) : <span style={{ color: 'var(--bvt-text3)' }}>{t('gallery:inspector.noTags')}</span>}
                       </ChipRow>
                       <TagAddRow>
                         <Input
                           value={tagDraft}
                           disabled={overrideBusy}
-                          aria-label="新标签"
-                          placeholder="输入标签后按 Enter 添加"
+                          aria-label={t('gallery:inspector.newTagAria')}
+                          placeholder={t('gallery:inspector.newTagPlaceholder')}
                           onChange={(event) => setTagDraft(event.target.value)}
                           onKeyDown={async (event) => {
                             if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
@@ -1144,7 +1153,7 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                         />
                         <SecondaryButton
                           type="button"
-                          aria-label="添加标签"
+                          aria-label={t('gallery:inspector.addTagAria')}
                           disabled={overrideBusy || !tagDraft.trim()}
                           onClick={async () => {
                             const value = tagDraft.trim();
@@ -1159,17 +1168,17 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                           }}
                         >
                           <Plus size={13} aria-hidden />
-                          添加
+                          {t('common:actions.add')}
                         </SecondaryButton>
                       </TagAddRow>
                     </Field>
                     <Field>
-                      备注
+                      {t('gallery:inspector.noteLabel')}
                       <NoteInput
                         value={noteDraft}
                         disabled={overrideBusy}
-                        aria-label="个人备注"
-                        placeholder="记录用途、适配模型或整理备注"
+                        aria-label={t('gallery:inspector.noteAria')}
+                        placeholder={t('gallery:inspector.notePlaceholder')}
                         onChange={(event) => {
                           setNoteDraft(event.target.value);
                           markDirty('note');
@@ -1190,30 +1199,30 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                       />
                     </Field>
                     <NoteActions>
-                      <span>{noteDraft !== (activeItem.overrides?.note ?? '') ? '备注尚未保存' : '备注已同步'}</span>
+                      <span>{noteDraft !== (activeItem.overrides?.note ?? '') ? t('gallery:inspector.noteDirty') : t('gallery:inspector.noteSynced')}</span>
                       <SecondaryButton
                         type="button"
                         disabled={overrideBusy || noteDraft === (activeItem.overrides?.note ?? '')}
                         onClick={() => void updateOverride(activeItem, { note: noteDraft }, 'note')}
                       >
-                        {overrideBusy ? '保存中…' : '保存备注'}
+                        {overrideBusy ? t('common:actions.saving') : t('gallery:inspector.saveNote')}
                       </SecondaryButton>
                     </NoteActions>
                   </Editor>
 
-                  <Editor aria-label="所属合集">
+                  <Editor aria-label={t('gallery:inspector.listsAria')}>
                     <EditorHeading>
-                      所属合集
+                      {t('gallery:inspector.listsTitle')}
                       <TextButton
                         type="button"
                         onClick={() => openCreateListDialog('manual')}
                       >
-                        + 新建
+                        {t('gallery:inspector.newListInline')}
                       </TextButton>
                     </EditorHeading>
                     {manualLists.length === 0 ? (
                       <span style={{ color: 'var(--bvt-text3)', fontSize: 'var(--bvt-fz-xs)' }}>
-                        暂无普通合集
+                        {t('gallery:inspector.noManualLists')}
                       </span>
                     ) : (
                       <ChipRow>
@@ -1244,35 +1253,37 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
 
                   <MetaGrid>
                     <MetaRow>
-                      <dt>体积</dt>
+                      <dt>{t('gallery:inspector.meta.size')}</dt>
                       <dd>{formatBytes(activeItem.meta.size_bytes)}</dd>
                     </MetaRow>
                     <MetaRow>
-                      <dt>入库时间（BVT 记录）</dt>
+                      <dt>{t('gallery:inspector.meta.addedAt')}</dt>
                       <dd title={addedSourceHint(activeItem.meta.added_at_source)}>
                         {formatAddedAt(activeItem.meta.added_at)}
                       </dd>
                     </MetaRow>
                     <MetaRow>
-                      <dt>三件套状态</dt>
+                      <dt>{t('gallery:inspector.meta.threePiece')}</dt>
                       <dd>
                         {activeItem.meta.missing_three_piece.length === 0 ? (
-                          <Badge kind="ok">完整</Badge>
+                          <Badge kind="ok">{t('gallery:inspector.meta.threePieceOk')}</Badge>
                         ) : (
                           <Badge kind="warn">
-                            缺 {activeItem.meta.missing_three_piece.join(' / ')}
+                            {t('gallery:inspector.meta.threePieceMissing', {
+                              items: activeItem.meta.missing_three_piece.join(' / '),
+                            })}
                           </Badge>
                         )}
                       </dd>
                     </MetaRow>
                     {activeItem.meta.archive_exts.length > 0 && (
                       <MetaRow>
-                        <dt>包含格式</dt>
+                        <dt>{t('gallery:inspector.meta.formats')}</dt>
                         <dd>{activeItem.meta.archive_exts.join(', ')}</dd>
                       </MetaRow>
                     )}
                     <MetaRow>
-                      <dt>相对路径</dt>
+                      <dt>{t('gallery:inspector.meta.relPath')}</dt>
                       <dd className="mono" title={activeItem.meta.dir_rel}>
                         {activeItem.meta.dir_rel}
                       </dd>
@@ -1282,11 +1293,12 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                   {enrichJob && enrichJob.itemId === activeItem.meta.item_id && (
                     <EnrichStatus>
                       <span>
-                        正在联网补齐元数据
-                        {enrichJob.status?.message ? `：${enrichJob.status.message}` : '…'}
+                        {enrichJob.status?.message
+                          ? t('gallery:inspector.enrichRunningMsg', { message: enrichJob.status.message })
+                          : t('gallery:inspector.enrichRunning')}
                       </span>
                       <TextButton type="button" onClick={() => void handleCancelEnrich()}>
-                        取消
+                        {t('common:actions.cancel')}
                       </TextButton>
                     </EnrichStatus>
                   )}
@@ -1297,7 +1309,7 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                       onClick={() => void openItemFolder(activeItem)}
                     >
                       <FolderOpen size={14} />
-                      打开目录
+                      {t('gallery:inspector.actions.openFolder')}
                     </SecondaryButton>
 
                     <SecondaryButton
@@ -1305,19 +1317,19 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                       onClick={() => openQuickLook(activeItem)}
                     >
                       <Images size={14} />
-                      浏览资产
+                      {t('gallery:inspector.actions.browseAssets')}
                     </SecondaryButton>
 
                     <SecondaryButton
                       type="button"
                       onClick={() =>
                         void openUrl(boothItemUrl(activeItem.meta.item_id)).catch((err) =>
-                          setStatus(`打开链接失败：${String(err)}`),
+                          setStatus(t('gallery:inspector.errors.openLinkFailed', { error: String(err) })),
                         )
                       }
                     >
                       <ExternalLink size={14} />
-                      打开 BOOTH 页
+                      {t('gallery:inspector.actions.openBooth')}
                     </SecondaryButton>
 
                     <SecondaryButton
@@ -1327,12 +1339,12 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                       {copiedId === activeItem.meta.item_id ? (
                         <>
                           <Check size={14} />
-                          已复制 ID
+                          {t('gallery:inspector.actions.copiedId')}
                         </>
                       ) : (
                         <>
                           <Copy size={14} />
-                          复制 ID
+                          {t('gallery:inspector.actions.copyId')}
                         </>
                       )}
                     </SecondaryButton>
@@ -1343,7 +1355,7 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                       onClick={() => void handleEnrich(activeItem.meta.item_id)}
                     >
                       <RefreshCw size={14} />
-                      联网补齐元数据
+                      {t('gallery:inspector.actions.enrich')}
                     </SecondaryButton>
                   </ActionGrid>
                 </>
@@ -1353,7 +1365,10 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
             <BodyScroll key="transfers">
               <TransferHeader>
                 <span>
-                  进行中 {activeDownloads.length} · 历史 {finishedDownloads.length}
+                  {t('gallery:inspector.transfers.summary', {
+                    active: activeDownloads.length,
+                    finished: finishedDownloads.length,
+                  })}
                 </span>
                 <GhostButton
                   type="button"
@@ -1362,14 +1377,14 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                   style={{ height: 24, padding: '0 8px', fontSize: 'var(--bvt-fz-xs)' }}
                 >
                   <Trash2 size={12} />
-                  清空已结束
+                  {t('gallery:inspector.transfers.clearFinished')}
                 </GhostButton>
               </TransferHeader>
 
               {downloadTasks.length === 0 ? (
                 <EmptyState
-                  title="暂无传输任务"
-                  hint="从浏览器扩展触发深链下载，或使用批量入库开始下载后将在此实时显示。"
+                  title={t('gallery:inspector.transfers.emptyTitle')}
+                  hint={t('gallery:inspector.transfers.emptyHint')}
                 />
               ) : (
                 <>
@@ -1395,12 +1410,14 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                                   <span>
                                     {hasTotal && tr.total
                                       ? `${formatBytes(tr.downloaded)} / ${formatBytes(tr.total)} (${Math.round(pct)}%)`
-                                      : `已下载 ${formatBytes(tr.downloaded)}`}
+                                      : t('gallery:inspector.transfers.downloaded', {
+                                          size: formatBytes(tr.downloaded),
+                                        })}
                                   </span>
                                   {speed && <span>{speed}</span>}
                                 </>
                               ) : (
-                                <span>正在建立连接…</span>
+                                <span>{t('gallery:inspector.transfers.connecting')}</span>
                               )}
                             </span>
                           </TransferInfo>
@@ -1415,13 +1432,13 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                         </ByteProgressTrack>
 
                         <TransferActions>
-                          <Badge kind="run">下载中</Badge>
+                          <Badge kind="run">{t('gallery:inspector.transfers.statusRunning')}</Badge>
                           <TextButton
                             type="button"
                             onClick={() => void cancelTask(id)}
                             style={{ marginLeft: 'auto' }}
                           >
-                            取消
+                            {t('common:actions.cancel')}
                           </TextButton>
                         </TransferActions>
                       </TransferCard>
@@ -1450,7 +1467,11 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                               <Badge
                                 kind={isCancelled ? 'wait' : isFailed ? 'err' : 'ok'}
                               >
-                                {isCancelled ? '已取消' : isFailed ? '失败' : '已完成'}
+                                {isCancelled
+                                  ? t('gallery:inspector.transfers.statusCancelled')
+                                  : isFailed
+                                    ? t('gallery:inspector.transfers.statusFailed')
+                                    : t('gallery:inspector.transfers.statusDone')}
                               </Badge>
                               <span>{ts}</span>
                               {sizeVal > 0 && <span>{formatBytes(sizeVal)}</span>}
@@ -1467,7 +1488,7 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                           {!isFailed && !isCancelled && dir && (
                             <TextButton type="button" onClick={() => openDirPath(dir)}>
                               <FolderOpen size={12} style={{ verticalAlign: '-2px', marginRight: 3 }} />
-                              打开目录
+                              {t('gallery:inspector.transfers.openFolder')}
                             </TextButton>
                           )}
 
@@ -1477,7 +1498,7 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                               onClick={() => locateItem(itemId)}
                             >
                               <Crosshair size={12} style={{ verticalAlign: '-2px', marginRight: 3 }} />
-                              定位卡片
+                              {t('gallery:inspector.transfers.locateCard')}
                             </TextButton>
                           )}
 
@@ -1485,24 +1506,24 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                             <>
                               <TextButton type="button" onClick={handleOpenSettings}>
                                 <Settings2 size={12} style={{ verticalAlign: '-2px', marginRight: 3 }} />
-                                前往设置
+                                {t('gallery:inspector.transfers.goSettings')}
                               </TextButton>
                               {itemId && (
                                 <TextButton
                                   type="button"
                                   onClick={() =>
                                     void openUrl(boothItemUrl(itemId)).catch((err) =>
-                                      setStatus(`打开链接失败：${String(err)}`),
+                                      setStatus(t('gallery:inspector.errors.openLinkFailed', { error: String(err) })),
                                     )
                                   }
                                 >
                                   <ExternalLink size={12} style={{ verticalAlign: '-2px', marginRight: 3 }} />
-                                  重开 BOOTH 页
+                                  {t('gallery:inspector.transfers.reopenBooth')}
                                 </TextButton>
                               )}
                               {task.kind === 'download' && (
                                 <TextButton type="button" onClick={() => void retryFailed(id)}>
-                                  重试
+                                  {t('common:actions.retry')}
                                 </TextButton>
                               )}
                             </>
@@ -1513,7 +1534,7 @@ export function InspectorPane({ base, onOpenSettings }: InspectorPaneProps) {
                             onClick={() => removeTask(id)}
                             style={{ marginLeft: 'auto', color: 'var(--bvt-text3)' }}
                           >
-                            移除
+                            {t('common:actions.remove')}
                           </TextButton>
                         </TransferActions>
                       </TransferCard>

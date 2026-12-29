@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import i18n from '../i18n';
 import { useAppConfigStore } from './appConfigStore';
 import { useLibraryStore } from './libraryStore';
 import { showUndo } from './undoStore';
@@ -300,7 +301,7 @@ export const useTaskStore = create<TaskState>((set) => ({
       for (const [kind, id] of Object.entries(s.latestByKind) as [TaskKind, string | undefined][]) {
         if (id && removed.has(id)) snapshot.latestByKind[kind] = id;
       }
-      showUndo(`已清空 ${removed.size} 条已结束任务`, () => {
+      showUndo(i18n.t('tasks:task.clearedDownloads', { count: removed.size }), () => {
         useTaskStore.getState().restoreTasks(snapshot);
       });
       return { tasks, latestByKind };
@@ -310,7 +311,7 @@ export const useTaskStore = create<TaskState>((set) => ({
     set((s) => {
       const t = s.tasks[taskId];
       if (!t || t.status === 'running') return s;
-      showUndo(`已移除「${t.label}」`, () => {
+      showUndo(i18n.t('tasks:task.removedTask', { label: t.label }), () => {
         useTaskStore.getState().restoreTasks({
           tasks: { [taskId]: t },
           latestByKind: { [t.kind]: taskId },
@@ -349,7 +350,7 @@ export function useLatestTask(kind: TaskKind): { id: string; task: TaskRecord } 
 const ABORT_MSG = '任务异常终止';
 
 function isAbortItem(i: TaskItem): boolean {
-  return i.message === ABORT_MSG;
+  return i.message === ABORT_MSG || i.message === i18n.t('tasks:task.abortMessage');
 }
 
 export function failedItems(task: TaskRecord): TaskItem[] {

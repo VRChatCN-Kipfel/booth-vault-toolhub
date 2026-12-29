@@ -3,6 +3,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import {
@@ -58,6 +59,7 @@ function parseFiles(blob: string): string[] {
 }
 
 export function SearchPage() {
+  const { t } = useTranslation('tasks');
   const boothRoot = useAppConfigStore((s) => s.boothRoot);
   const cookie = useAppConfigStore((s) => s.cookie);
   const consumeSearchPaths = useUiStore((s) => s.consumeSearchPaths);
@@ -97,7 +99,7 @@ export function SearchPage() {
     const files = parseFiles(text);
     if (files.length === 0) return;
     setSelected({});
-    setStatus('搜索中…');
+    setStatus(t('search.searching'));
     setStarting(true);
     try {
       await runTask(
@@ -110,7 +112,7 @@ export function SearchPage() {
         },
         { kind: 'search' },
       );
-      setStatus('搜索完成');
+      setStatus(t('search.searchDone'));
     } catch (e) {
       setStatus(String(e));
     } finally {
@@ -175,7 +177,7 @@ export function SearchPage() {
           forceIds: picks.map((p) => p.id),
           cookie: cookie || null,
         },
-        { kind: 'search_archive', label: '检索归档' },
+        { kind: 'search_archive', label: t('search.archiveLabel') },
       );
     } catch (e) {
       setStatus(String(e));
@@ -200,22 +202,22 @@ export function SearchPage() {
   return (
     <PageShell>
       <Section>
-        <PanelLabel>待检索</PanelLabel>
+        <PanelLabel>{t('search.inputLabel')}</PanelLabel>
         <TextArea
           rows={3}
-          placeholder={'输入本地文件名 / 完整路径 / 关键词，或直接贴文件路径\n如：LunariaPaperFan.zip  或  D:\\BOOTH\\xxx.zip  或  Lunaria Paper Fan'}
+          placeholder={t('search.placeholder')}
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
         <Row>
           <AccentButton onClick={() => void search()} disabled={running || !text.trim()}>
-            检索
+            {t('search.runSearch')}
           </AccentButton>
           <AccentButton onClick={() => void archiveSelected()} disabled={running || picks.length === 0 || blocked}>
-            归档选中（{picks.length}）
+            {t('search.archiveSelected', { count: picks.length })}
           </AccentButton>
           <SecondaryButton onClick={() => setSelected({})} disabled={running}>
-            清空选择
+            {t('search.clearSelection')}
           </SecondaryButton>
           {running && (preview || archive) && (
             <SecondaryButton
@@ -224,12 +226,12 @@ export function SearchPage() {
                 if (archiveTask?.status === 'running' && archive) void cancelTask(archive.id);
               }}
             >
-              取消
+              {t('search.cancel')}
             </SecondaryButton>
           )}
           {archive && archiveTask?.status === 'done' && archiveFailed.length > 0 && (
             <SecondaryButton onClick={() => void retryFailed(archive.id)}>
-              重试失败（{archiveFailed.length}）
+              {t('search.retryFailed', { count: archiveFailed.length })}
             </SecondaryButton>
           )}
           {status && <Muted>{status}</Muted>}
@@ -237,7 +239,7 @@ export function SearchPage() {
       </Section>
 
       <FlexSection>
-        <PanelLabel>检索结果</PanelLabel>
+        <PanelLabel>{t('search.resultsLabel')}</PanelLabel>
         <ResultList>
           {groups.map((g) => {
             const source = g.source ?? '';
@@ -245,11 +247,13 @@ export function SearchPage() {
             return (
               <FileBlock key={source || g.id}>
                 <FileHead>
-                  <Badge kind={badgeKind(g.status)}>{g.ambiguous ? '歧义' : badgeLabel(g.status)}</Badge>
+                  <Badge kind={badgeKind(g.status)}>
+                    {g.ambiguous ? t('search.ambiguousBadge') : badgeLabel(g.status)}
+                  </Badge>
                   <span className="path">{source}</span>
                 </FileHead>
                 {g.ambiguous && (
-                  <AmbiguousHint>同名不同价 / 分差&lt;30，请人工选择后再归档</AmbiguousHint>
+                  <AmbiguousHint>{t('search.ambiguousHint')}</AmbiguousHint>
                 )}
                 {(g.candidates ?? []).map((c) => (
                   <ResultRow
@@ -257,9 +261,9 @@ export function SearchPage() {
                     $selected={chosen === c.id}
                     onClick={() => handleRowClick(source, c.id)}
                     onDoubleClick={() => handleRowDoubleClick(c.id)}
-                    title={chosen === c.id ? '单击取消 / 双击浏览器核对' : '单击选中 / 双击浏览器核对'}
+                    title={chosen === c.id ? t('search.rowSelectedTitle') : t('search.rowUnselectedTitle')}
                   >
-                    <Badge kind="ok">ID</Badge>
+                    <Badge kind="ok">{t('search.idBadge')}</Badge>
                     <span>{c.id}</span>
                     <span className="grow">{c.name}</span>
                     <span className="price">{formatPrice(c.price)}</span>
@@ -271,19 +275,21 @@ export function SearchPage() {
           })}
           {errors.map((it, i) => (
             <FileHead key={`err-${i}`}>
-              <Badge kind="err">失败</Badge>
+              <Badge kind="err">{t('search.errorBadge')}</Badge>
               <span className="path">{it.id} {it.message}</span>
             </FileHead>
           ))}
           {groups.length === 0 && errors.length === 0 && (
-            <EmptyState title="还没有检索结果" hint="输入文件名或关键词后点「检索」" />
+            <EmptyState title={t('search.emptyTitle')} hint={t('search.emptyHint')} />
           )}
         </ResultList>
       </FlexSection>
 
       {(archiving || archiveQueue.length > 0) && (
         <Section>
-          <PanelLabel extra={<Counter>{archiveDone}/{archiveTotal}</Counter>}>归档进度</PanelLabel>
+          <PanelLabel extra={<Counter>{archiveDone}/{archiveTotal}</Counter>}>
+            {t('search.progressLabel')}
+          </PanelLabel>
           <ProgressBar>
             <div style={{ width: `${archiveTotal ? (archiveDone / archiveTotal) * 100 : 0}%` }} />
           </ProgressBar>

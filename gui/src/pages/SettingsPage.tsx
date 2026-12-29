@@ -3,6 +3,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { open, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
@@ -18,11 +19,12 @@ import { useThemeStore, resolveMode } from '../store/themeStore';
 import { useAppConfigStore } from '../store/appConfigStore';
 import { useUpdateStore } from '../store/updateStore';
 import { brandMark } from '../theme/chrome';
-import { APP_ICON_NAMES, APP_ICON_ORDER, APP_ICON_SRC, FONTS, motifSidebarSrc, THEME_HINTS, THEME_NAMES, THEME_ORDER, THEMES } from '../theme/themes';
+import { APP_ICON_ORDER, APP_ICON_SRC, FONTS, motifSidebarSrc, THEME_ORDER, THEMES } from '../theme/themes';
 import { formatBytes } from '../lib/format';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { confirmation, error, information } from '../components/Dialog';
 import { ExtensionInstallGuide } from '../components/ExtensionGuide';
+import type { AppLocaleSetting } from '../i18n';
 import {
   usePreferences,
   type OnboardingMode,
@@ -389,7 +391,31 @@ const PrefInfo = styled.div`
   }
 `;
 
+const LanguageSelect = styled.select`
+  height: var(--bvt-h-ctl);
+  min-width: 168px;
+  max-width: 100%;
+  background: var(--bvt-input-bg);
+  color: var(--bvt-text);
+  border: 1px solid var(--bvt-border);
+  border-radius: var(--bvt-radius);
+  padding: 0 var(--bvt-s3);
+  font-family: inherit;
+  font-size: var(--bvt-fz-md);
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.16s var(--bvt-ease), box-shadow 0.16s var(--bvt-ease);
+  &:hover:not(:disabled) { border-color: color-mix(in srgb, var(--bvt-text3) 55%, var(--bvt-border)); }
+  &:focus {
+    border-color: var(--bvt-accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--bvt-accent) 14%, transparent);
+  }
+`;
+
+const LOCALE_OPTIONS: readonly AppLocaleSetting[] = ['system', 'zh-CN', 'ja', 'en'];
+
 export function SettingsPage() {
+  const { t } = useTranslation(['settings', 'common']);
   const { theme, mode, systemTheme, appIcon, setTheme, setMode, setAppIcon } = useThemeStore();
   const {
     boothRoot, setBoothRoot, defaultBoothRoot,
@@ -400,6 +426,7 @@ export function SettingsPage() {
     descMaxWords, setDescMaxWords,
   } = useAppConfigStore();
   const { checking, info, check } = useUpdateStore();
+  const locale = usePreferences((s) => s.locale);
   const doubleClick = usePreferences((s) => s.doubleClick);
   const collapseMode = usePreferences((s) => s.collapseMode);
   const trayEnabled = usePreferences((s) => s.trayEnabled);
@@ -407,6 +434,7 @@ export function SettingsPage() {
   const clipboardEnabled = usePreferences((s) => s.clipboardEnabled);
   const lastHandoffAt = usePreferences((s) => s.lastHandoffAt);
   const extensionConnection = usePreferences((s) => s.extensionConnection);
+  const setLocale = usePreferences((s) => s.setLocale);
   const setDoubleClick = usePreferences((s) => s.setDoubleClick);
   const setCollapseMode = usePreferences((s) => s.setCollapseMode);
   const setDesktopPrefs = usePreferences((s) => s.setDesktopPrefs);
@@ -457,15 +485,15 @@ export function SettingsPage() {
       await save();
       if (!mountedRef.current) return;
       setSaveState('saved');
-      if (notify) await information('已保存', '设置已写入本地配置。');
+      if (notify) await information(t('settings:save.okTitle'), t('settings:save.okBody'));
     } catch (e) {
       if (!mountedRef.current) return;
       setSaveState('error');
-      if (notify) await error('保存失败', String(e));
+      if (notify) await error(t('settings:save.errTitle'), String(e));
     } finally {
       savingRef.current = false;
     }
-  }, [save]);
+  }, [save, t]);
 
   useEffect(() => {
     if (lastConfigKeyRef.current === configKey) return;
@@ -566,12 +594,12 @@ export function SettingsPage() {
     let destPath: string | null = null;
     try {
       destPath = await saveDialog({
-        title: '导出元数据备份',
+        title: t('settings:vault.exportDialogTitle'),
         defaultPath: 'booth-vault-backup.json',
         filters: [{ name: 'JSON', extensions: ['json'] }],
       });
     } catch (e) {
-      await error('无法打开保存对话框', String(e));
+      await error(t('settings:vault.exportDialogErrTitle'), String(e));
       return;
     }
     if (!destPath) return;
@@ -580,17 +608,20 @@ export function SettingsPage() {
       await invoke('vault_export_backup', { destPath });
       setVaultBanner({
         kind: 'ok',
-        badge: '已导出',
-        detail: `备份已保存至 ${destPath}`,
+        badge: t('settings:vault.exportBadgeOk'),
+        detail: t('settings:vault.exportSaved', { path: destPath }),
       });
-      await information('导出成功', `元数据备份已写入：\n${destPath}`);
+      await information(
+        t('settings:vault.exportOkTitle'),
+        t('settings:vault.exportOkBody', { path: destPath }),
+      );
     } catch (e) {
       setVaultBanner({
         kind: 'err',
-        badge: '导出失败',
+        badge: t('settings:vault.exportBadgeErr'),
         detail: String(e),
       });
-      await error('导出备份失败', String(e));
+      await error(t('settings:vault.exportErrTitle'), String(e));
     } finally {
       setVaultBusy(null);
     }
@@ -602,18 +633,18 @@ export function SettingsPage() {
       selected = await open({
         multiple: false,
         directory: false,
-        title: '选择元数据备份 JSON',
+        title: t('settings:vault.importDialogTitle'),
         filters: [{ name: 'JSON', extensions: ['json'] }],
       });
     } catch (e) {
-      await error('无法打开文件对话框', String(e));
+      await error(t('settings:vault.importDialogErrTitle'), String(e));
       return;
     }
     const srcPath = typeof selected === 'string' ? selected : selected?.[0] ?? null;
     if (!srcPath) return;
     const ok = await confirmation(
-      '导入元数据备份',
-      '将导入备份中的自定义覆写与清单数据，不会移动或删除本地归档文件。\n\n是否继续导入？',
+      t('settings:vault.importConfirmTitle'),
+      t('settings:vault.importConfirmBody'),
     );
     if (!ok) return;
     setVaultBusy('import');
@@ -621,20 +652,23 @@ export function SettingsPage() {
       const res = await invoke<VaultImportResult>('vault_import_backup', { srcPath });
       await refreshVaultStats();
       window.dispatchEvent(new CustomEvent('bvt:vault-imported', { detail: res }));
-      const summary = `已导入 ${res.overrides} 条覆写记录与 ${res.lists} 个清单。`;
+      const summary = t('settings:vault.importSummary', {
+        overrides: res.overrides,
+        lists: res.lists,
+      });
       setVaultBanner({
         kind: 'ok',
-        badge: '已导入',
+        badge: t('settings:vault.importBadgeOk'),
         detail: summary,
       });
-      await information('导入成功', summary);
+      await information(t('settings:vault.importOkTitle'), summary);
     } catch (e) {
       setVaultBanner({
         kind: 'err',
-        badge: '导入失败',
+        badge: t('settings:vault.importBadgeErr'),
         detail: String(e),
       });
-      await error('导入备份失败', String(e));
+      await error(t('settings:vault.importErrTitle'), String(e));
     } finally {
       setVaultBusy(null);
     }
@@ -646,13 +680,19 @@ export function SettingsPage() {
       const res = await invoke<VaultCheckResult>('vault_check');
       setVaultBanner({
         kind: res.ok ? 'ok' : 'err',
-        badge: res.ok ? '完整' : '异常',
-        detail: res.detail || (res.ok ? '索引库完整性校验通过。' : '索引库完整性校验未通过。'),
+        badge: res.ok
+          ? t('settings:vault.checkBadgeOk')
+          : t('settings:vault.checkBadgeErr'),
+        detail:
+          res.detail ||
+          (res.ok
+            ? t('settings:vault.checkOkDefault')
+            : t('settings:vault.checkErrDefault')),
       });
     } catch (e) {
       setVaultBanner({
         kind: 'err',
-        badge: '校验失败',
+        badge: t('settings:vault.checkBadgeFail'),
         detail: String(e),
       });
     } finally {
@@ -667,13 +707,17 @@ export function SettingsPage() {
       await refreshVaultStats();
       setVaultBanner({
         kind: compacted ? 'ok' : 'warn',
-        badge: compacted ? '已压缩' : '未压缩',
-        detail: compacted ? '索引库已完成压缩与空间回收。' : '索引库当前无需压缩或暂未执行。',
+        badge: compacted
+          ? t('settings:vault.compactBadgeOk')
+          : t('settings:vault.compactBadgeSkip'),
+        detail: compacted
+          ? t('settings:vault.compactOkDetail')
+          : t('settings:vault.compactSkipDetail'),
       });
     } catch (e) {
       setVaultBanner({
         kind: 'err',
-        badge: '压缩失败',
+        badge: t('settings:vault.compactBadgeErr'),
         detail: String(e),
       });
     } finally {
@@ -684,8 +728,8 @@ export function SettingsPage() {
   async function toggleOfficialTakeover(next: boolean) {
     if (next) {
       const ok = await confirmation(
-        '开启官方协议接管',
-        '开启后 BOOTH 页面官方 BLM 按钮将由本工具打开，关闭后恢复原设置。\n\n开启前会备份当前用户（HKCU）原协议键值，是否继续？',
+        t('settings:protocol.confirmOfficialTitle'),
+        t('settings:protocol.confirmOfficialBody'),
       );
       if (!ok) return;
     }
@@ -696,15 +740,17 @@ export function SettingsPage() {
       });
       setProto(updated);
       await information(
-        next ? '已开启官方协议接管' : '已关闭官方协议接管',
         next
-          ? '已备份原 HKCU 注册表项并将 booth-library-manager:// 指向本工具。'
+          ? t('settings:protocol.officialEnabledTitle')
+          : t('settings:protocol.officialDisabledTitle'),
+        next
+          ? t('settings:protocol.officialEnabledBody', { scheme: updated.officialScheme })
           : updated.registryChanged === false
-            ? '已关闭接管开关。检测到当前 HKCU 协议项已指向其他程序，未改动注册表，原备份已保留。'
-            : '已按备份恢复原 HKCU 协议设置。',
+            ? t('settings:protocol.officialDisabledChangedBody')
+            : t('settings:protocol.officialDisabledUnchangedBody'),
       );
     } catch (e) {
-      await error('协议设置失败', String(e));
+      await error(t('settings:protocol.errTitle'), String(e));
     } finally {
       setProtoBusy(false);
     }
@@ -713,8 +759,10 @@ export function SettingsPage() {
   async function togglePortableToolScheme(next: boolean) {
     if (next) {
       const ok = await confirmation(
-        '注册便携版自建协议',
-        '将仅在当前用户（HKCU）注册 booth-vault-toolhub:// 指向当前便携版程序，并备份原值；取消注册时仅清理本便携版写入的项，不影响安装版。是否继续？',
+        t('settings:protocol.confirmPortableTitle'),
+        t('settings:protocol.confirmPortableBody', {
+          scheme: proto?.toolScheme ?? 'booth-vault-toolhub',
+        }),
       );
       if (!ok) return;
     }
@@ -725,15 +773,17 @@ export function SettingsPage() {
       });
       setProto(updated);
       await information(
-        next ? '已注册便携版协议' : '已取消便携版协议注册',
         next
-          ? '已将当前用户（HKCU）的 booth-vault-toolhub:// 指向本便携版。'
+          ? t('settings:protocol.portableEnabledTitle')
+          : t('settings:protocol.portableDisabledTitle'),
+        next
+          ? t('settings:protocol.portableEnabledBody', { scheme: updated.toolScheme })
           : updated.registryChanged === false
-            ? '检测到当前 HKCU 自建协议项已指向其他程序，未改动注册表，原备份已保留。'
-            : '已恢复或清理当前用户（HKCU）的自建协议项。',
+            ? t('settings:protocol.portableDisabledChangedBody')
+            : t('settings:protocol.portableDisabledUnchangedBody'),
       );
     } catch (e) {
-      await error('便携版协议操作失败', String(e));
+      await error(t('settings:protocol.portableErrTitle'), String(e));
     } finally {
       setProtoBusy(false);
     }
@@ -746,12 +796,12 @@ export function SettingsPage() {
     try {
       const dir = await open({
         directory: true,
-        title: '选择 BOOTH 归档根目录',
+        title: t('settings:archive.pickTitle'),
         defaultPath: effectiveRoot || undefined,
       });
       if (dir) setBoothRoot(String(dir));
     } catch (e) {
-      await error('无法选择目录', String(e));
+      await error(t('settings:archive.pickErrTitle'), String(e));
     }
   }
 
@@ -787,41 +837,66 @@ export function SettingsPage() {
   return (
     <PageShell>
       <PageTitle
-        title="设置"
-        desc="目录、连接和交互修改后自动保存。"
+        title={t('settings:page.title')}
+        desc={t('settings:page.desc')}
         actions={
           <Row>
             <SecondaryButton type="button" onClick={() => rerunOnboarding('setup')}>
-              重跑初始配置
+              {t('settings:page.rerunSetup')}
             </SecondaryButton>
             <SecondaryButton type="button" onClick={() => rerunOnboarding('features')}>
-              功能导览（6 步）
+              {t('settings:page.rerunTour')}
             </SecondaryButton>
           </Row>
         }
       />
 
       <Section>
-        <PanelLabel>主题</PanelLabel>
+        <PanelLabel>{t('settings:language.title')}</PanelLabel>
+        <PrefRow>
+          <PrefInfo>
+            <strong>{t('settings:language.label')}</strong>
+            <span>{t('settings:language.hint')}</span>
+          </PrefInfo>
+          <LanguageSelect
+            value={locale}
+            aria-label={t('settings:language.label')}
+            onChange={(e) => setLocale(e.target.value as AppLocaleSetting)}
+          >
+            {LOCALE_OPTIONS.map((code) => (
+              <option key={code} value={code}>
+                {t(`settings:language.options.${code}`)}
+              </option>
+            ))}
+          </LanguageSelect>
+        </PrefRow>
+      </Section>
+
+      <Section>
+        <PanelLabel>{t('settings:theme.title')}</PanelLabel>
         <ThemeGrid>
-        {THEME_ORDER.map((t) => {
-          const pal = THEMES[t][resolved];
-          const active = theme === t;
+        {THEME_ORDER.map((themeKey) => {
+          const pal = THEMES[themeKey][resolved];
+          const active = theme === themeKey;
           return (
             <ThemeCard
-              key={t}
+              key={themeKey}
               type="button"
               $active={active}
               $bg={pal.surface}
               $border={pal.border}
-              $motif={motifSidebarSrc(t, resolved)}
-              onClick={() => setTheme(t)}
+              $motif={motifSidebarSrc(themeKey, resolved)}
+              onClick={() => setTheme(themeKey)}
             >
               <CardHead>
-                <span className="mark" dangerouslySetInnerHTML={{ __html: brandMark(t, pal.accent) }} />
+                <span className="mark" dangerouslySetInnerHTML={{ __html: brandMark(themeKey, pal.accent) }} />
                 <div>
-                  <div className="name" style={{ color: pal.text }}>{THEME_NAMES[t]}</div>
-                  <div className="hint" style={{ color: pal.text3 }}>{THEME_HINTS[t]}</div>
+                  <div className="name" style={{ color: pal.text }}>
+                    {t(`settings:theme.names.${themeKey}`)}
+                  </div>
+                  <div className="hint" style={{ color: pal.text3 }}>
+                    {t(`settings:theme.hints.${themeKey}`)}
+                  </div>
                 </div>
               </CardHead>
               <Swatches>
@@ -836,11 +911,16 @@ export function SettingsPage() {
       </Section>
 
       <Section>
-        <PanelLabel>明暗</PanelLabel>
+        <PanelLabel>{t('settings:appearance.modeTitle')}</PanelLabel>
         <SegSlider
-          options={['亮色', '系统', '深色']}
+          options={[
+            t('settings:appearance.modeLight'),
+            t('settings:appearance.modeSystem'),
+            t('settings:appearance.modeDark'),
+          ]}
           value={mode === 'dark' ? 2 : mode === 'system' ? 1 : 0}
           accent={THEMES[theme][resolved].accent}
+          itemWidth={80}
           onChange={(i) => {
             if (i === 1) setMode('system');
             else setMode(i === 0 ? 'light' : 'dark');
@@ -849,8 +929,8 @@ export function SettingsPage() {
       </Section>
 
       <Section>
-        <PanelLabel>程序图标</PanelLabel>
-        <Muted>和主题分开选，侧栏主印和窗口图标用这一张。</Muted>
+        <PanelLabel>{t('settings:appearance.iconTitle')}</PanelLabel>
+        <Muted>{t('settings:appearance.iconHint')}</Muted>
         <IconGrid>
           {APP_ICON_ORDER.map((id) => (
               <IconCard
@@ -862,7 +942,9 @@ export function SettingsPage() {
                 onClick={() => setAppIcon(id)}
               >
                 <img className="preview" src={APP_ICON_SRC[id]} alt="" />
-                <div className="name" style={{ color: pal.text }}>{APP_ICON_NAMES[id]}</div>
+                <div className="name" style={{ color: pal.text }}>
+                  {t(`settings:appearance.iconNames.${id}`)}
+                </div>
               </IconCard>
           ))}
         </IconGrid>
@@ -877,47 +959,52 @@ export function SettingsPage() {
       </Section>
 
       <Section data-tour="archive-root">
-        <PanelLabel>归档目录</PanelLabel>
-        <Notice>
-          请先选好素材保存位置（非常重要）。VRChat 素材动辄占用数十 GB，若保留默认的 Documents\BOOTH Vault 容易占满系统 C 盘，建议选择大容量非系统盘或已有老库。指向已有老库只会建立索引，绝不会移动或覆盖你的原有文件。
-        </Notice>
+        <PanelLabel>{t('settings:archive.title')}</PanelLabel>
+        <Notice>{t('settings:archive.notice')}</Notice>
         <Row>
           <Input
             value={boothRoot}
             onChange={(e) => setBoothRoot(e.target.value)}
-            aria-label="归档目录"
+            aria-label={t('settings:archive.ariaLabel')}
             style={{ flex: 1, minWidth: 200 }}
-            placeholder={defaultBoothRoot || 'BOOTH 归档根目录'}
+            placeholder={defaultBoothRoot || t('settings:archive.placeholder')}
           />
-          <SecondaryButton onClick={() => void pickRoot()}>浏览</SecondaryButton>
+          <SecondaryButton onClick={() => void pickRoot()}>
+            {t('settings:archive.browse')}
+          </SecondaryButton>
         </Row>
         <div>
-          <Muted>当前生效目录{boothRoot ? '' : '（默认）'}</Muted>
-          <PathValue>{effectiveRoot || '尚未读取到归档目录'}</PathValue>
+          <Muted>
+            {boothRoot
+              ? t('settings:archive.currentLabel')
+              : t('settings:archive.currentDefaultLabel')}
+          </Muted>
+          <PathValue>{effectiveRoot || t('settings:archive.unset')}</PathValue>
         </div>
         <Muted style={{ fontVariantNumeric: 'tabular-nums' }}>
-          当前存储目录所在磁盘剩余空间：
-          {diskFreeBytes !== null ? formatBytes(diskFreeBytes) : '暂不可用，请确认目录或磁盘可访问'}
+          {diskFreeBytes !== null
+            ? t('settings:archive.diskFreeLabel', { size: formatBytes(diskFreeBytes) })
+            : t('settings:archive.diskFreeUnavailable')}
         </Muted>
       </Section>
 
       <Section data-tour="extension-deeplink">
-        <PanelLabel>浏览器扩展与深链</PanelLabel>
+        <PanelLabel>{t('settings:protocol.sectionTitle')}</PanelLabel>
         {proto ? (
           <>
             <Muted>{proto.platformNote}</Muted>
             <Row style={{ marginTop: 'var(--bvt-s2)', flexWrap: 'wrap', gap: 'var(--bvt-s3)' }}>
               <Muted>
-                自建协议 <code>{proto.toolScheme}://</code>：
+                {t('settings:protocol.toolSchemeLabel', { scheme: proto.toolScheme })}
                 {proto.runtimeRegistrationSupported
                   ? proto.toolSchemeRegistered
-                    ? '已关联到当前程序'
-                    : '未关联'
+                    ? t('settings:protocol.toolSchemeRegistered')
+                    : t('settings:protocol.toolSchemeUnregistered')
                   : proto.platform === 'macos'
                     ? proto.toolSchemeRegistered
-                      ? '由打包产物 Info.plist 提供，未在运行期校验'
-                      : '由打包产物 Info.plist 提供，未在运行期校验（当前非 .app 路径）'
-                    : '当前平台暂不支持'}
+                      ? t('settings:protocol.toolSchemeMacos')
+                      : t('settings:protocol.toolSchemeMacosNonApp')
+                    : t('settings:protocol.toolSchemeUnsupported')}
               </Muted>
               {proto.runtimeRegistrationSupported && proto.isPortable && (
                 <SecondaryButton
@@ -925,8 +1012,8 @@ export function SettingsPage() {
                   onClick={() => void togglePortableToolScheme(!proto.toolSchemeHkcuRegistered)}
                 >
                   {proto.toolSchemeHkcuRegistered
-                    ? '取消便携版协议注册'
-                    : '注册便携版自建协议（HKCU）'}
+                    ? t('settings:protocol.portableUnregister')
+                    : t('settings:protocol.portableRegister')}
                 </SecondaryButton>
               )}
             </Row>
@@ -938,43 +1025,49 @@ export function SettingsPage() {
                     disabled={protoBusy}
                     onChange={(e) => void toggleOfficialTakeover(e.target.checked)}
                   />
-                  接管官方协议 <code>{proto.officialScheme}://</code>（默认关闭，免应用 Cookie）
+                  {t('settings:protocol.officialTakeoverLabel', { scheme: proto.officialScheme })}
                 </CheckLabel>
               </Row>
             )}
           </>
         ) : (
-          <Muted>正在读取协议关联状态…</Muted>
+          <Muted>{t('settings:protocol.loadingStatus')}</Muted>
         )}
         <ExtensionInstallGuide />
       </Section>
 
       <Section data-tour="optional-preferences">
-        <PanelLabel>Cookie（备选）、代理与交互偏好</PanelLabel>
+        <PanelLabel>{t('settings:preferences.sectionTitle')}</PanelLabel>
         <PrefList>
           <PrefRow>
             <PrefInfo>
-              <strong>双击卡片动作</strong>
-              <span>Enter 始终打开所在文件夹，空格始终打开预览灯箱</span>
+              <strong>{t('settings:preferences.doubleClickTitle')}</strong>
+              <span>{t('settings:preferences.doubleClickHint')}</span>
             </PrefInfo>
             <SegSlider
-              options={['预览灯箱', '所在文件夹']}
+              options={[
+                t('settings:preferences.doubleClickPreview'),
+                t('settings:preferences.doubleClickFolder'),
+              ]}
               value={doubleClick === 'folder' ? 1 : 0}
               accent={pal.accent}
-              itemWidth={96}
+              itemWidth={120}
               onChange={(i) => setDoubleClick(i === 1 ? 'folder' : 'preview')}
             />
           </PrefRow>
           <PrefRow>
             <PrefInfo>
-              <strong>窄屏侧栏形态</strong>
-              <span>窗口较窄时保留图标栏或完全收起侧栏，把空间留给画廊</span>
+              <strong>{t('settings:preferences.collapseTitle')}</strong>
+              <span>{t('settings:preferences.collapseHint')}</span>
             </PrefInfo>
             <SegSlider
-              options={['保留图标栏', '完全收起']}
+              options={[
+                t('settings:preferences.collapseRail'),
+                t('settings:preferences.collapseHidden'),
+              ]}
               value={collapseMode === 'hidden' ? 1 : 0}
               accent={pal.accent}
-              itemWidth={96}
+              itemWidth={120}
               onChange={(i) => setCollapseMode(i === 1 ? 'hidden' : 'rail')}
             />
           </PrefRow>
@@ -982,41 +1075,39 @@ export function SettingsPage() {
         <PanelLabel extra={
           <CheckLabel>
             <Checkbox checked={proxy} onChange={(e) => setProxy(e.target.checked)} />
-            启用
+            {t('settings:proxy.enable')}
           </CheckLabel>
         }>
-          网络代理
+          {t('settings:proxy.title')}
         </PanelLabel>
-        <Muted>留空则按系统代理走。修改后会自动保存，Cookie 检测也使用当前输入。</Muted>
+        <Muted>{t('settings:proxy.hint')}</Muted>
         <Input
           value={proxyUrl}
           onChange={(e) => setProxyUrl(e.target.value)}
           disabled={!proxy}
-          placeholder="http://127.0.0.1:7890"
-          aria-label="代理地址"
+          placeholder={t('settings:proxy.placeholder')}
+          aria-label={t('settings:proxy.ariaLabel')}
         />
-        <PanelLabel>Booth Cookie</PanelLabel>
+        <PanelLabel>{t('settings:cookie.title')}</PanelLabel>
         {Boolean(extensionConnection?.at || lastHandoffAt) ? (
           <StatusHint $tone="ok">
-            ✓ 浏览器扩展已连通，常规单文件免费下载免填 Cookie；仅整店下载、CLI 调用或批量补全时需要填写。
+            ✓ {t('settings:cookie.statusConnected')}
           </StatusHint>
         ) : cookie.trim().length > 0 ? (
           <StatusHint $tone="info">
-            已填写 Cookie，可用于 BOOTH 下载；之后随时可在上方启用浏览器扩展以体验免 Cookie 下载。
+            {t('settings:cookie.statusFilled')}
           </StatusHint>
         ) : (
           <Notice>
-            当前既未连通扩展，也未填写 Cookie。你仍可浏览与整理本地库，但无法从 BOOTH 下载商品；请在上方启用扩展，或在此填写 Cookie。
+            {t('settings:cookie.statusMissing')}
           </Notice>
         )}
         <CookieHelp>
-          没有使用扩展回传时，免费文件下载也需要登录 Cookie，只存本地。可跳过此步。
+          {t('settings:cookie.helpIntro')}
           <br />
-          <b>获取方式</b>：在 BOOTH 任意页面按 <b>F12</b> → <b>Application</b> →
-          <b> Storage → Cookies → https://booth.pm</b>，全选复制表格并粘贴到这里。
-          也支持 Network 请求中的 <code>Cookie</code> 行或 <b>Copy as cURL</b> 整段。
+          {t('settings:cookie.helpSteps')}
           <br />
-          登录态依赖 <code>_plaza_session_nktz7u</code>。Cookie 会过期，下载报错时可重新检测。
+          {t('settings:cookie.helpSessionNote')}
         </CookieHelp>
         <Input
           type="password"
@@ -1025,12 +1116,12 @@ export function SettingsPage() {
             setCookie(e.target.value);
             setCk(null);
           }}
-          placeholder="可选：从浏览器复制 BOOTH 登录 Cookie"
-          aria-label="BOOTH Cookie"
+          placeholder={t('settings:cookie.placeholder')}
+          aria-label={t('settings:cookie.ariaLabel')}
         />
         <Row style={{ marginTop: 'var(--bvt-s2)' }}>
           <SecondaryButton onClick={() => void doCheckCookie()} disabled={ckBusy}>
-            {ckBusy ? '检测中…' : '检测 Cookie'}
+            {ckBusy ? t('settings:cookie.checking') : t('settings:cookie.check')}
           </SecondaryButton>
           {ck && (
             <CkResult $ok={ck.ok}>
@@ -1048,16 +1139,16 @@ export function SettingsPage() {
               checked={keepFailedDownloads}
               onChange={(e) => setKeepFailedDownloads(e.target.checked)}
             />
-            保留
+            {t('settings:failedDownloads.toggle')}
           </CheckLabel>
         }>
-          失败临时文件
+          {t('settings:failedDownloads.title')}
         </PanelLabel>
-        <Muted>下载失败时保留 .part 供取证，只存本地。</Muted>
+        <Muted>{t('settings:failedDownloads.hint')}</Muted>
       </Section>
 
       <Section>
-        <PanelLabel>说明文加权</PanelLabel>
+        <PanelLabel>{t('settings:descBonus.title')}</PanelLabel>
         <Row>
           <Input
             type="number"
@@ -1065,7 +1156,8 @@ export function SettingsPage() {
             value={descWordBonus}
             onChange={(e) => setDescWordBonus(Number(e.target.value) || 0)}
             style={{ maxWidth: 120 }}
-            placeholder="每命中词加分"
+            placeholder={t('settings:descBonus.wordBonusPlaceholder')}
+            aria-label={t('settings:descBonus.wordBonusPlaceholder')}
           />
           <Input
             type="number"
@@ -1074,65 +1166,62 @@ export function SettingsPage() {
             value={descMaxWords}
             onChange={(e) => setDescMaxWords(Number(e.target.value) || 0)}
             style={{ maxWidth: 120 }}
-            placeholder="最多计词数"
+            placeholder={t('settings:descBonus.maxWordsPlaceholder')}
+            aria-label={t('settings:descBonus.maxWordsPlaceholder')}
           />
         </Row>
-        <Muted>
-          均为 0 = 不参与评分（默认）。开启后说明文中命中的检索词参与选优；加分 × 词数不得超过 100。
-        </Muted>
+        <Muted>{t('settings:descBonus.hint')}</Muted>
       </Section>
 
       <Section>
-        <PanelLabel>托盘常驻与剪贴板识别</PanelLabel>
+        <PanelLabel>{t('settings:desktop.title')}</PanelLabel>
         <PrefList>
           <PrefRow>
             <PrefInfo>
-              <strong>启用系统托盘常驻</strong>
-              <span>在系统通知区域显示托盘图标，提供快捷打开与暂停识别菜单（默认关闭）</span>
+              <strong>{t('settings:desktop.trayTitle')}</strong>
+              <span>{t('settings:desktop.trayHint')}</span>
             </PrefInfo>
             <ToggleSwitch
               checked={trayEnabled}
-              aria-label="启用系统托盘常驻"
+              aria-label={t('settings:desktop.trayTitle')}
               onChange={(e) => setDesktopPrefs({ trayEnabled: e.target.checked })}
             />
           </PrefRow>
           <PrefRow $disabled={!trayEnabled}>
             <PrefInfo>
-              <strong>关闭窗口时最小化到托盘</strong>
-              <span>点击主窗口关闭按钮时隐藏至托盘而非退出；仅在启用托盘常驻后可用</span>
+              <strong>{t('settings:desktop.closeToTrayTitle')}</strong>
+              <span>{t('settings:desktop.closeToTrayHint')}</span>
             </PrefInfo>
             <ToggleSwitch
               checked={closeToTray}
               disabled={!trayEnabled}
-              aria-label="关闭窗口时最小化到托盘"
+              aria-label={t('settings:desktop.closeToTrayTitle')}
               onChange={(e) => setDesktopPrefs({ closeToTray: e.target.checked })}
             />
           </PrefRow>
           <PrefRow>
             <PrefInfo>
-              <strong>监听剪贴板中的 BOOTH 链接</strong>
-              <span>复制 BOOTH 商品、店铺或深链 URL 时在右下角弹出无焦点提示条（默认关闭）</span>
+              <strong>{t('settings:desktop.clipboardTitle')}</strong>
+              <span>{t('settings:desktop.clipboardHint')}</span>
             </PrefInfo>
             <ToggleSwitch
               checked={clipboardEnabled}
-              aria-label="监听剪贴板中的 BOOTH 链接"
+              aria-label={t('settings:desktop.clipboardTitle')}
               onChange={(e) => setDesktopPrefs({ clipboardEnabled: e.target.checked })}
             />
           </PrefRow>
         </PrefList>
-        <StatusHint $tone="info">
-          隐私说明：剪贴板识别默认关闭，启用后仅在本地内存中解析链接，不会上传、落盘或记录剪贴板内容；非 BOOTH 链接会立即丢弃，应用自身复制的链接也会自动忽略，且绝不自动触发下载。
-        </StatusHint>
+        <StatusHint $tone="info">{t('settings:desktop.privacyNote')}</StatusHint>
       </Section>
 
       <Section>
-        <PanelLabel>Vault 守护进程</PanelLabel>
+        <PanelLabel>{t('settings:daemon.title')}</PanelLabel>
         <DaemonRow>
           <DaemonMeta>
             {daemonState === 'loading' && (
               <>
-                <Badge kind="wait">检测中</Badge>
-                <Muted>正在读取守护进程状态…</Muted>
+                <Badge kind="wait">{t('settings:daemon.checking')}</Badge>
+                <Muted>{t('settings:daemon.loading')}</Muted>
               </>
             )}
             {daemonState === 'ready' && daemon && (() => {
@@ -1144,28 +1233,46 @@ export function SettingsPage() {
               return (
                 <>
                   <Badge kind={errMsg || !vaultReady ? 'warn' : 'ok'}>
-                    {errMsg || !vaultReady ? '异常' : '运行中'}
+                    {errMsg || !vaultReady
+                      ? t('settings:daemon.abnormal')
+                      : t('settings:daemon.running')}
                   </Badge>
-                  {daemon.pid !== undefined && <span>PID {daemon.pid}</span>}
-                  {daemon.version && <Muted>v{daemon.version}</Muted>}
-                  <Muted>Vault {vaultReady ? '就绪' : '未就绪'}</Muted>
-                  <Muted>缓存 {cacheReady ? '就绪' : '未就绪'}</Muted>
-                  {activeJobs > 0 && <Muted>活跃任务 {activeJobs}</Muted>}
-                  {uptime !== undefined && <Muted>已运行 {formatUptime(uptime)}</Muted>}
+                  {daemon.pid !== undefined && (
+                    <span>{t('settings:daemon.pid', { pid: daemon.pid })}</span>
+                  )}
+                  {daemon.version && (
+                    <Muted>{t('settings:daemon.version', { version: daemon.version })}</Muted>
+                  )}
+                  <Muted>
+                    {vaultReady
+                      ? t('settings:daemon.vaultReady')
+                      : t('settings:daemon.vaultNotReady')}
+                  </Muted>
+                  <Muted>
+                    {cacheReady
+                      ? t('settings:daemon.cacheReady')
+                      : t('settings:daemon.cacheNotReady')}
+                  </Muted>
+                  {activeJobs > 0 && (
+                    <Muted>{t('settings:daemon.activeJobs', { count: activeJobs })}</Muted>
+                  )}
+                  {uptime !== undefined && (
+                    <Muted>{t('settings:daemon.uptime', { duration: formatUptime(uptime) })}</Muted>
+                  )}
                   {errMsg && <CkResult $ok={false}>{errMsg}</CkResult>}
                 </>
               );
             })()}
             {daemonState === 'stopped' && (
               <>
-                <Badge kind="wait">未运行</Badge>
-                <Muted>Vault 守护进程暂未启动</Muted>
+                <Badge kind="wait">{t('settings:daemon.stopped')}</Badge>
+                <Muted>{t('settings:daemon.stoppedHint')}</Muted>
               </>
             )}
             {daemonState === 'unavailable' && (
               <>
-                <Badge kind="wait">不可用</Badge>
-                <Muted>当前环境未连接 Vault 守护进程</Muted>
+                <Badge kind="wait">{t('settings:daemon.unavailable')}</Badge>
+                <Muted>{t('settings:daemon.unavailableHint')}</Muted>
               </>
             )}
           </DaemonMeta>
@@ -1174,7 +1281,7 @@ export function SettingsPage() {
             disabled={daemonBusy}
             onClick={() => void refreshDaemonStatus()}
           >
-            {daemonBusy ? '刷新中…' : '刷新'}
+            {daemonBusy ? t('settings:daemon.refreshing') : t('settings:daemon.refresh')}
           </SecondaryButton>
         </DaemonRow>
       </Section>
@@ -1187,40 +1294,42 @@ export function SettingsPage() {
               disabled={vaultBusy !== null}
               onClick={() => void refreshVaultStats(true)}
             >
-              {vaultBusy === 'stats' ? '刷新中…' : '刷新统计'}
+              {vaultBusy === 'stats'
+                ? t('settings:vault.refreshingStats')
+                : t('settings:vault.refreshStats')}
             </SecondaryButton>
           }
         >
-          元数据备份与索引维护
+          {t('settings:vault.title')}
         </PanelLabel>
         {vaultStatsState === 'ready' && vaultStats ? (
           <VaultStatsGrid>
             <VaultStatCard>
-              <div className="label">已索引商品</div>
+              <div className="label">{t('settings:vault.statItems')}</div>
               <div className="value">{vaultStats.item_count}</div>
             </VaultStatCard>
             <VaultStatCard>
-              <div className="label">自定义覆写</div>
+              <div className="label">{t('settings:vault.statOverrides')}</div>
               <div className="value">{vaultStats.override_count}</div>
             </VaultStatCard>
             <VaultStatCard>
-              <div className="label">清单数量</div>
+              <div className="label">{t('settings:vault.statLists')}</div>
               <div className="value">{vaultStats.list_count}</div>
             </VaultStatCard>
             <VaultStatCard>
-              <div className="label">未索引条目</div>
+              <div className="label">{t('settings:vault.statUnindexed')}</div>
               <div className="value">{vaultStats.unindexed_count}</div>
             </VaultStatCard>
             <VaultStatCard>
-              <div className="label">索引库大小</div>
+              <div className="label">{t('settings:vault.statSize')}</div>
               <div className="value">{formatBytes(vaultStats.db_bytes)}</div>
             </VaultStatCard>
           </VaultStatsGrid>
         ) : (
           <Muted>
             {vaultStatsState === 'loading'
-              ? '正在读取索引统计…'
-              : '暂未读取到索引统计，请确认 Vault 守护进程可用。'}
+              ? t('settings:vault.statsLoading')
+              : t('settings:vault.statsUnavailable')}
           </Muted>
         )}
         <Row>
@@ -1229,28 +1338,36 @@ export function SettingsPage() {
             disabled={vaultBusy !== null}
             onClick={() => void handleExportBackup()}
           >
-            {vaultBusy === 'export' ? '导出中…' : '导出备份 JSON'}
+            {vaultBusy === 'export'
+              ? t('settings:vault.exporting')
+              : t('settings:vault.export')}
           </SecondaryButton>
           <SecondaryButton
             type="button"
             disabled={vaultBusy !== null}
             onClick={() => void handleImportBackup()}
           >
-            {vaultBusy === 'import' ? '导入中…' : '导入备份 JSON'}
+            {vaultBusy === 'import'
+              ? t('settings:vault.importing')
+              : t('settings:vault.import')}
           </SecondaryButton>
           <SecondaryButton
             type="button"
             disabled={vaultBusy !== null}
             onClick={() => void handleVaultCheck()}
           >
-            {vaultBusy === 'check' ? '检查中…' : '检查完整性'}
+            {vaultBusy === 'check'
+              ? t('settings:vault.checking')
+              : t('settings:vault.check')}
           </SecondaryButton>
           <SecondaryButton
             type="button"
             disabled={vaultBusy !== null}
             onClick={() => void handleVaultCompact()}
           >
-            {vaultBusy === 'compact' ? '压缩中…' : '压缩索引库'}
+            {vaultBusy === 'compact'
+              ? t('settings:vault.compacting')
+              : t('settings:vault.compact')}
           </SecondaryButton>
         </Row>
         {vaultBanner && (
@@ -1264,27 +1381,32 @@ export function SettingsPage() {
       </Section>
 
       <Section>
-        <PanelLabel>软件版本</PanelLabel>
+        <PanelLabel>{t('settings:update.title')}</PanelLabel>
         <VersionCard>
         <div className="ver">{info?.local_version || '…'}</div>
         <div className="sub">
-          {checking && '正在查询 GitHub Releases…'}
-          {!checking && info?.error && `查不到：${info.error}`}
+          {checking && t('settings:update.checking')}
+          {!checking && info?.error && t('settings:update.error', { error: info.error })}
           {!checking && info && !info.error && info.has_update && (
-            <>有新版本 {info.remote_version}{info.release_title ? ` · ${info.release_title}` : ''}</>
+            info.release_title
+              ? t('settings:update.availableWithTitle', {
+                  version: info.remote_version,
+                  title: info.release_title,
+                })
+              : t('settings:update.available', { version: info.remote_version })
           )}
-          {!checking && info && !info.error && !info.has_update && '已是最新'}
+          {!checking && info && !info.error && !info.has_update && t('settings:update.upToDate')}
         </div>
         {info?.release_body && info.has_update && (
           <div className="notes">{info.release_body}</div>
         )}
           <Row style={{ marginTop: 'var(--bvt-s3)' }}>
             <SecondaryButton onClick={() => void check(proxy)} disabled={checking}>
-              {checking ? '检查中…' : '检查更新'}
+              {checking ? t('settings:update.checkingBtn') : t('settings:update.check')}
             </SecondaryButton>
             {info?.url && (
               <SecondaryButton onClick={() => void openUrl(info.url)}>
-                打开发布页
+                {t('settings:update.openRelease')}
               </SecondaryButton>
             )}
           </Row>
@@ -1293,17 +1415,19 @@ export function SettingsPage() {
 
       <Section>
         <Muted>
-          {saveState === 'saving' && '正在自动保存…'}
-          {saveState === 'saved' && '更改已自动保存到本地配置。'}
-          {saveState === 'error' && '自动保存失败，请检查目录权限后使用下方按钮重试。'}
-          {saveState === 'idle' && '修改目录、代理或 Cookie 后会自动保存。'}
+          {saveState === 'saving' && t('settings:save.saving')}
+          {saveState === 'saved' && t('settings:save.saved')}
+          {saveState === 'error' && t('settings:save.error')}
+          {saveState === 'idle' && t('settings:save.idle')}
         </Muted>
         <AccentButton
           style={{ alignSelf: 'flex-start' }}
           disabled={saveState === 'saving'}
           onClick={() => void persistConfig(true)}
         >
-          {saveState === 'saving' ? '保存中…' : '立即保存设置'}
+          {saveState === 'saving'
+            ? t('settings:save.buttonSaving')
+            : t('settings:save.button')}
         </AccentButton>
       </Section>
 

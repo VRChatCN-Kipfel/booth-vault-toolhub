@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
+import { useTranslation } from 'react-i18next';
 import {
   useCallback,
   useEffect,
@@ -36,6 +37,7 @@ import { openItemFolder } from '../lib/itemActions';
 import { coverUrl, previewImageUrl } from '../lib/coverUrl';
 import { boothItemUrl } from '../lib/booth';
 import { formatBytes } from '../lib/format';
+import i18n from '../i18n';
 import { GhostButton } from './ui';
 
 interface ItemFileEntry {
@@ -92,8 +94,8 @@ function cacheKey(value: unknown): string | null {
 }
 
 function formatDate(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '未知';
-  return new Date(seconds * 1000).toLocaleString('zh-CN', { hour12: false });
+  if (!Number.isFinite(seconds) || seconds <= 0) return i18n.t('common:status.unknown');
+  return new Date(seconds * 1000).toLocaleString(i18n.language || 'zh-CN', { hour12: false });
 }
 
 const Overlay = styled.div<{ $closing: boolean }>`
@@ -471,6 +473,7 @@ function AssetImage({
   onVisible: (imageKey: string) => Promise<string>;
   onActivate: () => void;
 }) {
+  const { t } = useTranslation('gallery');
   const hostRef = useRef<HTMLButtonElement>(null);
   const [visible, setVisible] = useState(cached);
   const [src, setSrc] = useState('');
@@ -519,20 +522,30 @@ function AssetImage({
     <TreeButton
       ref={hostRef}
       type="button"
-      title={error ? `${alt}：${error}` : `预览 ${alt}`}
-      aria-label={loading ? `正在提取 ${alt}` : `预览 ${alt}`}
+      title={error ? `${alt}：${error}` : t('quickLook.previewLabel', { name: alt })}
+      aria-label={
+        loading
+          ? t('quickLook.extractingLabel', { name: alt })
+          : t('quickLook.previewLabel', { name: alt })
+      }
       onClick={onActivate}
     >
       <Thumb>
         {src && !error ? (
-          <img src={src} alt="" loading="lazy" decoding="async" onError={() => setError('图片无法解码或已失效')} />
+          <img
+            src={src}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            onError={() => setError(t('quickLook.imageDecodeFailed'))}
+          />
         ) : loading ? (
           <LoaderCircle className="spin" aria-hidden />
         ) : (
           <ImageIcon aria-hidden />
         )}
       </Thumb>
-      {error && <span className="node-size">不可用</span>}
+      {error && <span className="node-size">{t('quickLook.unavailable')}</span>}
     </TreeButton>
   );
 }
@@ -558,6 +571,7 @@ function TreeNode({
   onVisible: (imageKey: string) => Promise<string>;
   onPreview: (node: AssetTreeNode) => void;
 }) {
+  const { t } = useTranslation('gallery');
   const open = expanded.has(node.path);
   const imageKey = node.preview_key;
   return (
@@ -567,7 +581,11 @@ function TreeNode({
           <ExpandButton
             type="button"
             $open={open}
-            aria-label={`${open ? '收起' : '展开'} ${node.name}`}
+            aria-label={
+              open
+                ? t('quickLook.collapseNode', { name: node.name })
+                : t('quickLook.expandNode', { name: node.name })
+            }
             aria-expanded={open}
             onClick={() => onToggle(node.path)}
           >
@@ -603,6 +621,7 @@ function TreeNode({
 }
 
 function LargePreview({ node, url }: { node: AssetTreeNode; url: string }) {
+  const { t } = useTranslation('gallery');
   const [zoom, setZoom] = useState(1);
   const [checker, setChecker] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -617,10 +636,10 @@ function LargePreview({ node, url }: { node: AssetTreeNode; url: string }) {
       <PreviewArea
         $checker={checker}
         onWheel={onWheel}
-        aria-label={`${node.name} 大图预览，滚轮缩放`}
+        aria-label={t('quickLook.largePreviewAria', { name: node.name })}
       >
         {failed ? (
-          <State><ImageOff aria-hidden /><span>预览图无法加载</span></State>
+          <State><ImageOff aria-hidden /><span>{t('quickLook.previewFailed')}</span></State>
         ) : (
           <img
             src={url}
@@ -632,12 +651,12 @@ function LargePreview({ node, url }: { node: AssetTreeNode; url: string }) {
         )}
       </PreviewArea>
       <PreviewTools>
-        <IconButton type="button" aria-label="缩小预览图" disabled={zoom <= MIN_ZOOM} onClick={() => setZoom((v) => clampZoom(v / 1.25))}><Minus /></IconButton>
+        <IconButton type="button" aria-label={t('quickLook.zoomOut')} disabled={zoom <= MIN_ZOOM} onClick={() => setZoom((v) => clampZoom(v / 1.25))}><Minus /></IconButton>
         <span>{Math.round(zoom * 100)}%</span>
-        <IconButton type="button" aria-label="放大预览图" disabled={zoom >= MAX_ZOOM} onClick={() => setZoom((v) => clampZoom(v * 1.25))}><Plus /></IconButton>
-        <IconButton type="button" aria-label="重置预览图缩放" onClick={() => setZoom(1)}><RotateCcw /></IconButton>
+        <IconButton type="button" aria-label={t('quickLook.zoomIn')} disabled={zoom >= MAX_ZOOM} onClick={() => setZoom((v) => clampZoom(v * 1.25))}><Plus /></IconButton>
+        <IconButton type="button" aria-label={t('quickLook.zoomReset')} onClick={() => setZoom(1)}><RotateCcw /></IconButton>
         <GhostButton type="button" aria-pressed={checker} onClick={() => setChecker((v) => !v)}>
-          {checker ? '关闭透明底' : '显示透明底'}
+          {checker ? t('quickLook.checkerHide') : t('quickLook.checkerShow')}
         </GhostButton>
       </PreviewTools>
     </>
@@ -645,6 +664,7 @@ function LargePreview({ node, url }: { node: AssetTreeNode; url: string }) {
 }
 
 export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: string; onClose: () => void }) {
+  const { t } = useTranslation(['gallery', 'common']);
   const rootRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
@@ -786,17 +806,17 @@ export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: 
     const cached = cacheKey(tree?.cached_previews[imageKey]);
     const known = loadedPreviews.current.get(imageKey) ?? cached;
     if (known) return Promise.resolve(known);
-    if (expectedArchive !== archiveRef.current) return Promise.reject(new Error('压缩包已切换，请重新选择图片'));
+    if (expectedArchive !== archiveRef.current) return Promise.reject(new Error(i18n.t('gallery:quickLook.archiveSwitched')));
     const task = previewQueue.current.then(async () => {
       const existing = loadedPreviews.current.get(imageKey);
       if (existing) return existing;
-      if (expectedArchive !== archiveRef.current) throw new Error('压缩包已切换，请重新选择图片');
+      if (expectedArchive !== archiveRef.current) throw new Error(i18n.t('gallery:quickLook.archiveSwitched'));
       const relativeKey = await invoke<string>('extract_archive_preview_image', {
         archivePath: expectedArchive,
         key: imageKey,
       });
       const safeKey = cacheKey(relativeKey);
-      if (!safeKey) throw new Error('预览缓存键格式异常');
+      if (!safeKey) throw new Error(i18n.t('gallery:quickLook.badCacheKey'));
       if (expectedArchive === archiveRef.current) loadedPreviews.current.set(imageKey, safeKey);
       return safeKey;
     });
@@ -834,7 +854,9 @@ export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: 
 
   const openBooth = () => {
     setActionError('');
-    void openUrl(boothItemUrl(item.meta.item_id)).catch((err) => setActionError(`打开 BOOTH 页失败：${messageOf(err)}`));
+    void openUrl(boothItemUrl(item.meta.item_id)).catch((err) =>
+      setActionError(t('gallery:quickLook.openBoothFailed', { error: messageOf(err) })),
+    );
   };
 
   const repair = () => {
@@ -844,16 +866,16 @@ export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: 
 
   let content: ReactNode;
   if (loadingFiles) {
-    content = <State role="status"><LoaderCircle className="spin" /><span>正在读取商品目录…</span></State>;
+    content = <State role="status"><LoaderCircle className="spin" /><span>{t('gallery:quickLook.loadingFiles')}</span></State>;
   } else if (filesError) {
     content = (
       <State role="alert">
         <span>{filesError}</span>
-        <GhostButton type="button" onClick={() => setFilesVersion((v) => v + 1)}><RotateCcw />重试</GhostButton>
+        <GhostButton type="button" onClick={() => setFilesVersion((v) => v + 1)}><RotateCcw />{t('common:actions.retry')}</GhostButton>
       </State>
     );
   } else if (files.length === 0) {
-    content = <State><FileIcon /><span>商品目录中没有可展示的文件</span></State>;
+    content = <State><FileIcon /><span>{t('gallery:quickLook.emptyFiles')}</span></State>;
   } else if (fileMode === 'grid') {
     content = (
       <FileGrid>
@@ -888,65 +910,71 @@ export function QuickLook({ item, base, onClose }: { item: EffectiveItem; base: 
           <HeaderCover>
             {item.meta.has_cover && !coverFailed ? (
               <img src={coverUrl(item.meta.item_id, item.meta.modified_at)} alt="" onError={() => setCoverFailed(true)} />
-            ) : <State><ImageOff aria-label="无封面" /></State>}
+            ) : <State><ImageOff aria-label={t('gallery:quickLook.noCover')} /></State>}
           </HeaderCover>
           <Heading>
             <h1 id="quick-look-title" title={item.meta.title || item.meta.item_id}>{item.meta.title || item.meta.item_id}</h1>
-            <div><Store size={13} aria-hidden /><span>{item.meta.shop_name || '未知店铺'} · #{item.meta.item_id}</span></div>
+            <div><Store size={13} aria-hidden /><span>{item.meta.shop_name || t('common:status.unknownShop')} · #{item.meta.item_id}</span></div>
           </Heading>
           <Actions>
-            <GhostButton type="button" onClick={() => void openItemFolder(item)}><FolderOpen /><span className="action-label">打开目录</span></GhostButton>
-            <GhostButton type="button" onClick={openBooth}><ExternalLink /><span className="action-label">BOOTH 页</span></GhostButton>
-            <GhostButton type="button" onClick={repair}><Wrench /><span className="action-label">修复图标</span></GhostButton>
-            <IconButton ref={closeRef} type="button" aria-label="关闭资产预览" title="关闭（Space / Esc）" onClick={requestClose}><X /></IconButton>
+            <GhostButton type="button" onClick={() => void openItemFolder(item)}><FolderOpen /><span className="action-label">{t('gallery:quickLook.openFolder')}</span></GhostButton>
+            <GhostButton type="button" onClick={openBooth}><ExternalLink /><span className="action-label">{t('gallery:quickLook.boothPage')}</span></GhostButton>
+            <GhostButton type="button" onClick={repair}><Wrench /><span className="action-label">{t('gallery:quickLook.repairIcon')}</span></GhostButton>
+            <IconButton ref={closeRef} type="button" aria-label={t('gallery:quickLook.closeAria')} title={t('gallery:quickLook.closeTitle')} onClick={requestClose}><X /></IconButton>
           </Actions>
         </Header>
-        {actionError && <InlineError role="alert"><span>{actionError}</span><IconButton type="button" aria-label="关闭错误提示" onClick={() => setActionError('')}><X /></IconButton></InlineError>}
+        {actionError && <InlineError role="alert"><span>{actionError}</span><IconButton type="button" aria-label={t('gallery:quickLook.closeErrorAria')} onClick={() => setActionError('')}><X /></IconButton></InlineError>}
         <Body>
           <Pane>
             <PaneHeader>
-              <h2>商品文件</h2><span>{files.length} 项</span>
-              <IconButton type="button" $active={fileMode === 'grid'} aria-label="网格显示文件" aria-pressed={fileMode === 'grid'} onClick={() => setFileMode('grid')}><Grid2X2 /></IconButton>
-              <IconButton type="button" $active={fileMode === 'list'} aria-label="列表显示文件" aria-pressed={fileMode === 'list'} onClick={() => setFileMode('list')}><List /></IconButton>
+              <h2>{t('gallery:quickLook.filesTitle')}</h2><span>{t('gallery:quickLook.filesCount', { count: files.length })}</span>
+              <IconButton type="button" $active={fileMode === 'grid'} aria-label={t('gallery:quickLook.gridViewAria')} aria-pressed={fileMode === 'grid'} onClick={() => setFileMode('grid')}><Grid2X2 /></IconButton>
+              <IconButton type="button" $active={fileMode === 'list'} aria-label={t('gallery:quickLook.listViewAria')} aria-pressed={fileMode === 'list'} onClick={() => setFileMode('list')}><List /></IconButton>
             </PaneHeader>
             <Scroll>{content}</Scroll>
           </Pane>
           <Pane>
             <PaneHeader>
-              <h2>包内资产</h2>
-              {tree && <span title={tree.truncated ? '条目过多，仅显示可安全解析的部分' : undefined}>{tree.total_entries} 项{tree.truncated ? ' · 已截断' : ''}</span>}
-              {selectedFile?.isArchive && <IconButton type="button" aria-label="重新读取压缩包" title="重新读取压缩包" disabled={loadingTree} onClick={() => setTreeVersion((v) => v + 1)}><RotateCcw /></IconButton>}
+              <h2>{t('gallery:quickLook.assetsTitle')}</h2>
+              {tree && (
+                <span title={tree.truncated ? t('gallery:quickLook.entriesTruncatedTitle') : undefined}>
+                  {tree.truncated
+                    ? t('gallery:quickLook.entriesCountTruncated', { count: tree.total_entries })
+                    : t('gallery:quickLook.entriesCount', { count: tree.total_entries })}
+                </span>
+              )}
+              {selectedFile?.isArchive && <IconButton type="button" aria-label={t('gallery:quickLook.reloadArchive')} title={t('gallery:quickLook.reloadArchive')} disabled={loadingTree} onClick={() => setTreeVersion((v) => v + 1)}><RotateCcw /></IconButton>}
             </PaneHeader>
             {!selectedFile ? (
-              <State><Archive /><span>在左侧选择 zip 或 unitypackage 查看包内资产</span></State>
+              <State><Archive /><span>{t('gallery:quickLook.selectArchiveHint')}</span></State>
             ) : !selectedFile.isArchive ? (
-              <State><FileIcon /><span>{selectedFile.name}<br />此文件不支持包内目录树预览</span></State>
+              <State><FileIcon /><span>{selectedFile.name}<br />{t('gallery:quickLook.unsupportedArchive')}</span></State>
             ) : (
               <>
                 <Scroll>
                   {loadingTree ? (
-                    <State role="status"><LoaderCircle className="spin" /><span>正在读取压缩包目录树…<br />大型 unitypackage 需要完整遍历，可能稍慢</span></State>
+                    <State role="status"><LoaderCircle className="spin" /><span style={{ whiteSpace: 'pre-line' }}>{t('gallery:quickLook.loadingTree')}</span></State>
                   ) : treeError ? (
-                    <State role="alert"><span>{treeError}</span><GhostButton type="button" onClick={() => setTreeVersion((v) => v + 1)}><RotateCcw />重试</GhostButton></State>
+                    <State role="alert"><span>{treeError}</span><GhostButton type="button" onClick={() => setTreeVersion((v) => v + 1)}><RotateCcw />{t('common:actions.retry')}</GhostButton></State>
                   ) : tree && tree.tree.length > 0 ? (
                     <>
-                      {tree.truncated && <Notice>条目超过安全预览上限，目录树已截断。未显示的图片不会被提取。</Notice>}
+                      {tree.truncated && <Notice>{t('gallery:quickLook.truncatedNotice')}</Notice>}
                       <Tree>
                         {tree.tree.map((node) => (
                           <TreeNode key={node.path} node={node} depth={0} expanded={expanded} onToggle={toggleNode} selectedPath={previewNode?.path ?? null} onSelect={(selected) => { if (selected.preview_key) void showPreview(selected); }} cachedPreviews={tree.cached_previews} onVisible={loadImage} onPreview={(selected) => void showPreview(selected)} />
                         ))}
                       </Tree>
                     </>
-                  ) : <State><Archive /><span>压缩包中没有可展示的资产路径</span></State>}
+                  ) : <State><Archive /><span>{t('gallery:quickLook.emptyTree')}</span></State>}
                 </Scroll>
                 {previewNode && (
                   <>
-                    <PaneHeader><h2 title={previewNode.path}>{previewNode.name}</h2><IconButton type="button" aria-label="关闭大图预览" onClick={() => { setPreviewNode(null); setPreviewUrl(''); setPreviewError(''); }}><X /></IconButton></PaneHeader>
+                    <PaneHeader><h2 title={previewNode.path}>{t('gallery:quickLook.previewTitle', { name: previewNode.name })}</h2><IconButton type="button" aria-label={t('gallery:quickLook.closePreview')} onClick={() => { setPreviewNode(null); setPreviewUrl(''); setPreviewError(''); }}><X /></IconButton></PaneHeader>
                     {previewError ? (
-                      <State role="alert"><span>{previewError}</span><GhostButton type="button" onClick={() => void showPreview(previewNode)}><RotateCcw />重试</GhostButton></State>
+                      <State role="alert"><span>{previewError}</span><GhostButton type="button" onClick={() => void showPreview(previewNode)}><RotateCcw />{t('common:actions.retry')}</GhostButton></State>
                     ) : previewUrl ? (
                       <LargePreview key={`${selectedFile.path}:${previewNode.path}`} node={previewNode} url={previewUrl} />
-                    ) : <State role="status"><LoaderCircle className="spin" /><span>正在按需提取预览图…</span></State>}
+                    ) : <State role="status"><LoaderCircle className="spin" /><span>{t('gallery:quickLook.extractingPreview')}</span></State>}
                   </>
                 )}
               </>

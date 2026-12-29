@@ -1,4 +1,5 @@
 import { useEffect, useMemo, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useDroppable } from '@dnd-kit/core';
 import styled, { css, keyframes } from 'styled-components';
 import {
@@ -25,7 +26,7 @@ import {
 import { useListStore, type VaultList } from '../store/listStore';
 import { confirmation } from './Dialog';
 import { ListDialog } from './ListDialog';
-import { APP_ICON_SRC, FONTS, motifSidebarSrc, THEME_NAMES, THEMES } from '../theme/themes';
+import { APP_ICON_SRC, FONTS, motifSidebarSrc, THEMES } from '../theme/themes';
 import { brandMark } from '../theme/chrome';
 import { ModeToggle } from './ModeToggle';
 import { usePreferences } from '../store/preferences';
@@ -722,6 +723,7 @@ export function Sidebar({
   active: string;
   onNavigate: (key: string) => void;
 }) {
+  const { t } = useTranslation(['nav', 'common']);
   const { theme, mode, systemTheme, motifImage, appIcon, cycleTheme } = useThemeStore();
   const vaultItems = useVaultStore((s) => s.items);
   const categoryFilter = useVaultStore((s) => s.categoryFilter);
@@ -757,7 +759,7 @@ export function Sidebar({
     let alert = 0;
 
     for (const item of vaultItems) {
-      const cat = effectiveCategory(item) || '未分类';
+      const cat = effectiveCategory(item) || t('common:status.uncategorized');
       catMap.set(cat, (catMap.get(cat) ?? 0) + 1);
       if (item.meta.added_at >= cutoff) recent += 1;
       const isMissing = item.meta.missing_three_piece.length > 0;
@@ -774,7 +776,7 @@ export function Sidebar({
       recentCount: recent,
       alertCount: alert,
     };
-  }, [vaultItems]);
+  }, [vaultItems, t]);
 
   const isAllActive =
     active === 'gallery' && activeListId === null && categoryFilter === null && quickFilter === 'all';
@@ -786,7 +788,10 @@ export function Sidebar({
   const isAlertActive = active === 'updates';
 
   const handleDeleteList = async (list: VaultList) => {
-    const ok = await confirmation('删除合集', `确定删除合集「${list.name}」吗？\n删除后可通过撤销提示恢复。`);
+    const ok = await confirmation(
+      t('nav:sidebar.deleteListTitle'),
+      t('nav:sidebar.deleteListConfirm', { name: list.name }),
+    );
     if (!ok) return;
     try {
       await deleteList(list.id);
@@ -794,6 +799,9 @@ export function Sidebar({
       return;
     }
   };
+
+  const currentThemeName = t(`common:theme.names.${theme}`);
+  const currentThemeLabel = t('common:theme.label', { name: currentThemeName });
 
   return (
     <Wrap $collapsed={sidebarCollapsed} $hidden={hidden} aria-hidden={hidden}>
@@ -803,8 +811,8 @@ export function Sidebar({
           <BrandLeft>
             <Seal src={APP_ICON_SRC[appIcon]} alt="" />
             <BrandText $collapsed={sidebarCollapsed}>
-              <span className="zh">展位库</span>
-              <span className="en">BOOTH VAULT</span>
+              <span className="zh">{t('common:brand.name')}</span>
+              <span className="en">{t('common:brand.english').toUpperCase()}</span>
             </BrandText>
           </BrandLeft>
           <CollapseBtn
@@ -813,23 +821,23 @@ export function Sidebar({
               if (sidebarCollapsed && collapseMode === 'hidden') setCollapseMode('rail');
               toggleSidebar();
             }}
-            title={sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
-            aria-label={sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
+            title={sidebarCollapsed ? t('nav:sidebar.expand') : t('nav:sidebar.collapse')}
+            aria-label={sidebarCollapsed ? t('nav:sidebar.expand') : t('nav:sidebar.collapse')}
           >
             {sidebarCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
           </CollapseBtn>
         </BrandRow>
 
-        <Nav aria-label="主导航">
+        <Nav aria-label={t('nav:sidebar.ariaLabel')}>
           <Section>
-            <SectionLabel $collapsed={sidebarCollapsed}>藏品</SectionLabel>
+            <SectionLabel $collapsed={sidebarCollapsed}>{t('nav:sidebar.sections.vault')}</SectionLabel>
 
             <NavItem
               type="button"
               $active={isAllActive}
               $collapsed={sidebarCollapsed}
               aria-current={isAllActive ? 'page' : undefined}
-              title={`全部藏品（${vaultItems.length}）`}
+              title={t('nav:sidebar.items.allTitle', { count: vaultItems.length })}
               onClick={() => {
                 setActiveList(null);
                 setCategoryFilter(null);
@@ -840,7 +848,7 @@ export function Sidebar({
               <NavIconWrap>
                 <LayoutGrid />
               </NavIconWrap>
-              <NavLabel $collapsed={sidebarCollapsed}>全部藏品</NavLabel>
+              <NavLabel $collapsed={sidebarCollapsed}>{t('nav:sidebar.items.all')}</NavLabel>
               {vaultItems.length > 0 ? (
                 <NavCount $collapsed={sidebarCollapsed}>{vaultItems.length}</NavCount>
               ) : (
@@ -853,7 +861,7 @@ export function Sidebar({
               $active={isRecentActive}
               $collapsed={sidebarCollapsed}
               aria-current={isRecentActive ? 'page' : undefined}
-              title="最近入库"
+              title={t('nav:sidebar.items.recent')}
               onClick={() => {
                 setActiveList(null);
                 setCategoryFilter(null);
@@ -865,7 +873,7 @@ export function Sidebar({
               <NavIconWrap>
                 <Clock />
               </NavIconWrap>
-              <NavLabel $collapsed={sidebarCollapsed}>最近入库</NavLabel>
+              <NavLabel $collapsed={sidebarCollapsed}>{t('nav:sidebar.items.recent')}</NavLabel>
               {recentCount > 0 && (
                 <NavCount $collapsed={sidebarCollapsed}>{recentCount}</NavCount>
               )}
@@ -876,7 +884,11 @@ export function Sidebar({
               $active={isAlertActive}
               $collapsed={sidebarCollapsed}
               aria-current={isAlertActive ? 'page' : undefined}
-              title={alertCount > 0 ? `更新提醒（${alertCount}）` : '更新提醒'}
+              title={
+                alertCount > 0
+                  ? t('nav:sidebar.items.updatesCountTitle', { count: alertCount })
+                  : t('nav:sidebar.items.updates')
+              }
               onClick={() => {
                 onNavigate('updates');
               }}
@@ -885,7 +897,7 @@ export function Sidebar({
                 <Bell />
                 {alertCount > 0 && <NavDot $collapsed={sidebarCollapsed} $tone="warn" aria-hidden />}
               </NavIconWrap>
-              <NavLabel $collapsed={sidebarCollapsed}>更新提醒</NavLabel>
+              <NavLabel $collapsed={sidebarCollapsed}>{t('nav:sidebar.items.updates')}</NavLabel>
               {alertCount > 0 && (
                 <NavBadge $collapsed={sidebarCollapsed} $tone="warn">
                   {alertCount > 99 ? '99+' : alertCount}
@@ -896,11 +908,11 @@ export function Sidebar({
 
           <CategorySection $collapsed={sidebarCollapsed}>
             <SectionLabel $collapsed={sidebarCollapsed}>
-              <span>分类</span>
+              <span>{t('nav:sidebar.sections.categories')}</span>
               {categories.length > 0 && <span>{categories.length}</span>}
             </SectionLabel>
             {categories.length === 0 ? (
-              <EmptyCategoryHint>暂无分类</EmptyCategoryHint>
+              <EmptyCategoryHint>{t('nav:sidebar.emptyCategories')}</EmptyCategoryHint>
             ) : (
               categories.map(([cat, count]) => {
                 const catActive = active === 'gallery' && activeListId === null && categoryFilter === cat;
@@ -908,7 +920,7 @@ export function Sidebar({
                   <CategoryItem
                     type="button"
                     $active={catActive}
-                    title={`${cat}（${count}）`}
+                    title={t('nav:sidebar.countTitle', { name: cat, count })}
                     onClick={() => {
                       setActiveList(null);
                       if (categoryFilter === cat && activeListId === null) {
@@ -931,18 +943,18 @@ export function Sidebar({
 
           <CategorySection $collapsed={sidebarCollapsed}>
             <SectionLabel $collapsed={sidebarCollapsed}>
-              <span>合集</span>
+              <span>{t('nav:sidebar.sections.lists')}</span>
               <SectionAddBtn
                 type="button"
-                aria-label="新建合集"
-                title="新建合集"
+                aria-label={t('nav:sidebar.createList')}
+                title={t('nav:sidebar.createList')}
                 onClick={() => openCreateDialog('manual')}
               >
                 <Plus size={12} aria-hidden />
               </SectionAddBtn>
             </SectionLabel>
             {lists.length === 0 ? (
-              <EmptyCategoryHint>暂无合集</EmptyCategoryHint>
+              <EmptyCategoryHint>{t('nav:sidebar.emptyLists')}</EmptyCategoryHint>
             ) : (
               lists.map((list) => {
                 const listActive = active === 'gallery' && activeListId === list.id;
@@ -954,7 +966,10 @@ export function Sidebar({
                     title={
                       isSmart && list.kind.type === 'smart'
                         ? `${list.name} · ${list.kind.query}`
-                        : `${list.name}（${list.kind.type === 'manual' ? list.kind.item_ids.length : 0}）`
+                        : t('nav:sidebar.countTitle', {
+                            name: list.name,
+                            count: list.kind.type === 'manual' ? list.kind.item_ids.length : 0,
+                          })
                     }
                     onClick={() => {
                       setCategoryFilter(null);
@@ -971,8 +986,8 @@ export function Sidebar({
                     <ListActions onClick={(e) => e.stopPropagation()}>
                       <ListActionBtn
                         type="button"
-                        aria-label={`编辑合集 ${list.name}`}
-                        title="编辑合集"
+                        aria-label={t('nav:sidebar.editListLabel', { name: list.name })}
+                        title={t('nav:sidebar.editList')}
                         onClick={() => openEditDialog(list)}
                       >
                         <Pencil size={11} aria-hidden />
@@ -980,8 +995,8 @@ export function Sidebar({
                       <ListActionBtn
                         type="button"
                         className="danger"
-                        aria-label={`删除合集 ${list.name}`}
-                        title="删除合集"
+                        aria-label={t('nav:sidebar.deleteListLabel', { name: list.name })}
+                        title={t('nav:sidebar.deleteList')}
                         onClick={() => void handleDeleteList(list)}
                       >
                         <Trash2 size={11} aria-hidden />
@@ -1004,7 +1019,7 @@ export function Sidebar({
           <RailDivider $collapsed={sidebarCollapsed} />
 
           <Section>
-            <SectionLabel $collapsed={sidebarCollapsed}>工具</SectionLabel>
+            <SectionLabel $collapsed={sidebarCollapsed}>{t('nav:sidebar.sections.tools')}</SectionLabel>
             {items.map((it, i) => {
               const hasBadge = Boolean(it.badge && it.badge > 0);
               const showDot = hasBadge || Boolean(it.dot);
@@ -1070,13 +1085,13 @@ export function Sidebar({
             type="button"
             $collapsed={sidebarCollapsed}
             onClick={cycleTheme}
-            title={`主题 · ${THEME_NAMES[theme]}`}
+            title={currentThemeLabel}
           >
             <span
               className="mark"
               dangerouslySetInnerHTML={{ __html: brandMark(theme, pal.accent) }}
             />
-            <span className="name">主题 · {THEME_NAMES[theme]}</span>
+            <span className="name">{currentThemeLabel}</span>
           </ThemeSwitch>
           <ModeSlot $collapsed={sidebarCollapsed}>
             <ModeToggle />

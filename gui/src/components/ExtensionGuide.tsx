@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import styled, { keyframes } from 'styled-components';
 import { ExternalLink, GripVertical, Undo2 } from 'lucide-react';
 import { AccentButton, Input, SecondaryButton } from './ui';
 import {
-  formatExtensionClient,
   usePreferences,
   type ExtensionClientInfo,
   type ExtensionClientKind,
@@ -346,17 +346,7 @@ const ModalButtons = styled.div`
   margin-top: var(--bvt-s2);
 `;
 
-function formatPillClient(client: ExtensionClientInfo): string {
-  const defaultLabel =
-    client.kind === 'firefox'
-      ? 'Firefox'
-      : client.kind === 'userscript'
-        ? '油猴脚本'
-        : 'Chromium';
-  return client.handler?.trim() || defaultLabel;
-}
-
-async function copyText(value: string): Promise<void> {
+async function copyText(value: string, copyDeniedMessage: string): Promise<void> {
   if (navigator.clipboard?.writeText) {
     await navigator.clipboard.writeText(value);
     return;
@@ -370,12 +360,36 @@ async function copyText(value: string): Promise<void> {
   field.select();
   const copied = document.execCommand('copy');
   field.remove();
-  if (!copied) throw new Error('浏览器未允许复制');
+  if (!copied) throw new Error(copyDeniedMessage);
 }
 
 export function ExtensionInstallGuide() {
+  const { t, i18n } = useTranslation(['settings']);
   const extensionConnection = usePreferences((s) => s.extensionConnection);
   const lastHandoffAt = usePreferences((s) => s.lastHandoffAt);
+
+  const formatPillClient = (client: ExtensionClientInfo): string => {
+    const defaultLabel =
+      client.kind === 'firefox'
+        ? t('settings:extension.clients.firefox')
+        : client.kind === 'userscript'
+          ? t('settings:extension.clients.userscript')
+          : t('settings:extension.clients.chromium');
+    return client.handler?.trim() || defaultLabel;
+  };
+
+  const formatClientLabel = (client: ExtensionClientInfo): string => {
+    const kindLabel =
+      client.kind === 'firefox'
+        ? t('settings:extension.clients.firefoxLabel')
+        : client.kind === 'userscript'
+          ? t('settings:extension.clients.userscriptLabel')
+          : t('settings:extension.clients.chromiumLabel');
+    const base = client.handler ? `${kindLabel} · ${client.handler}` : kindLabel;
+    return client.version
+      ? t('settings:extension.clients.withVersion', { base, version: client.version })
+      : base;
+  };
 
   const [policyStatus, setPolicyStatus] = useState<ExtensionPolicyStatus | null>(null);
   const [userscriptInfo, setUserscriptInfo] = useState<UserscriptUrlInfo | null>(null);
@@ -519,11 +533,14 @@ export function ExtensionInstallGuide() {
     const parts: string[] = [];
     if (prefix) parts.push(prefix);
     try {
-      await copyText(meta.url);
-      parts.push(`已复制 ${meta.url}`);
+      await copyText(meta.url, t('settings:extension.feedback.copyDenied'));
+      parts.push(t('settings:extension.feedback.copied', { url: meta.url }));
     } catch {
-      parts.push(`未能自动复制，请手动输入 ${meta.url}`);
+      parts.push(t('settings:extension.feedback.copyFailed', { url: meta.url }));
     }
+    const isEn = i18n.language.startsWith('en');
+    const sep = isEn ? '. ' : '，';
+    const end = isEn ? '.' : '。';
     try {
       const res = await invoke<InstallGuideOpenResult>('open_extension_install_guide', {
         browser,
@@ -532,13 +549,15 @@ export function ExtensionInstallGuide() {
       });
       parts.push(
         res.launched
-          ? `已在 ${meta.label} 打开安装引导页`
-          : `未检测到 ${meta.label}，请在地址栏手动粘贴打开`,
+          ? t('settings:extension.feedback.opened', { browser: meta.label })
+          : t('settings:extension.feedback.browserNotFound', { browser: meta.label }),
       );
-      setFeedback({ tone: 'ok', text: `${parts.join('，')}。` });
+      setFeedback({ tone: 'ok', text: `${parts.join(sep)}${end}` });
     } catch (e) {
-      parts.push(`打开 ${meta.label} 失败（${String(e)}），请手动粘贴地址`);
-      setFeedback({ tone: 'err', text: `${parts.join('，')}。` });
+      parts.push(
+        t('settings:extension.feedback.openFailed', { browser: meta.label, error: String(e) }),
+      );
+      setFeedback({ tone: 'err', text: `${parts.join(sep)}${end}` });
     }
   }
 
@@ -548,7 +567,7 @@ export function ExtensionInstallGuide() {
     const meta = BROWSER_META[browser];
     const trimmed = extensionIdInput.trim();
     if (trimmed.length > 0 && !EXTENSION_ID_RE.test(trimmed)) {
-      setModalError('扩展 ID 格式无效，须为 32 位小写字母 a-p。');
+      setModalError(t('settings:extension.modal.invalidId'));
       return;
     }
 
@@ -569,13 +588,18 @@ export function ExtensionInstallGuide() {
             ? 'already'
             : 'skipped';
         prefix = res.alreadyPresent
-          ? `${meta.label} 白名单已包含该扩展 ID`
-          : `已写入 ${meta.label} 白名单${res.valueName ? `（项 ${res.valueName}）` : ''}`;
+          ? t('settings:extension.feedback.allowlistAlready', { browser: meta.label })
+          : res.valueName
+            ? t('settings:extension.feedback.allowlistWrittenNamed', {
+                browser: meta.label,
+                name: res.valueName,
+              })
+            : t('settings:extension.feedback.allowlistWritten', { browser: meta.label });
       }
       setModalBrowser(null);
       await copyAndOpen(browser, 'crx', allowlistState, setCard1Feedback, prefix);
     } catch (e) {
-      setModalError(`写入白名单失败：${String(e)}`);
+      setModalError(t('settings:extension.feedback.allowlistWriteErr', { error: String(e) }));
     } finally {
       setBusy(false);
     }
@@ -590,13 +614,16 @@ export function ExtensionInstallGuide() {
       setCard1Feedback({
         tone: 'ok',
         text: removed
-          ? `已撤销本应用写入的 ${meta.label} 白名单项。`
-          : `未发现需撤销的 ${meta.label} 白名单项（外部策略未被改动）。`,
+          ? t('settings:extension.feedback.allowlistRemoved', { browser: meta.label })
+          : t('settings:extension.feedback.allowlistNoneToRemove', { browser: meta.label }),
       });
     } catch (e) {
       setCard1Feedback({
         tone: 'err',
-        text: `撤销 ${meta.label} 白名单失败：${String(e)}`,
+        text: t('settings:extension.feedback.allowlistRemoveErr', {
+          browser: meta.label,
+          error: String(e),
+        }),
       });
     } finally {
       setBusy(false);
@@ -617,34 +644,44 @@ export function ExtensionInstallGuide() {
     const pillState: 'idle' | 'waiting' | 'connected' =
       pingState === 'waiting' ? 'waiting' : connected ? 'connected' : 'idle';
 
-    let label = '等待扩展连接';
+    let label = t('settings:extension.status.waiting');
     if (pillState === 'waiting') {
-      label = '检测中…';
+      label = t('settings:extension.status.checking');
     } else if (matchedClient) {
-      label = `已连通 · ${formatPillClient(matchedClient)}`;
+      label = t('settings:extension.status.connectedWithClient', {
+        client: formatPillClient(matchedClient),
+      });
     } else if (legacyConnected) {
-      label = '已连通';
+      label = t('settings:extension.status.connected');
     }
 
-    let title = '点击发起零副作用连通检测';
+    let title = t('settings:extension.status.titleIdle');
     if (pillState === 'waiting') {
-      title = '正在等待浏览器扩展回传，请留意浏览器新标签页或协议弹窗。';
+      title = t('settings:extension.status.titleWaiting');
     } else if (connected) {
       const detailParts: string[] = [];
       detailParts.push(
-        matchedClient ? formatExtensionClient(matchedClient) : '旧版扩展（未上报身份）',
+        matchedClient
+          ? formatClientLabel(matchedClient)
+          : t('settings:extension.status.legacyClient'),
       );
       if (extensionConnection) {
-        detailParts.push(extensionConnection.via === 'ping' ? '主动握手' : '商品页回传');
+        detailParts.push(
+          extensionConnection.via === 'ping'
+            ? t('settings:extension.status.viaPing')
+            : t('settings:extension.status.viaHandoff'),
+        );
         if (typeof extensionConnection.elapsedMs === 'number') {
           detailParts.push(`${extensionConnection.elapsedMs}ms`);
         }
       }
       const connectedAt = extensionConnection?.at ?? lastHandoffAt;
       if (connectedAt) {
-        detailParts.push(new Date(connectedAt).toLocaleString('zh-CN'));
+        detailParts.push(new Date(connectedAt).toLocaleString(i18n.language));
       }
-      title = `${detailParts.join(' · ')}\n点击重新检测`;
+      title = t('settings:extension.status.titleConnected', {
+        detail: detailParts.join(' · '),
+      });
     }
 
     return (
@@ -652,7 +689,7 @@ export function ExtensionInstallGuide() {
         type="button"
         $state={pillState}
         disabled={pingState === 'waiting'}
-        aria-label={`${label}（点击检测扩展连通性）`}
+        aria-label={t('settings:extension.status.ariaLabel', { label })}
         title={title}
         onClick={() => void triggerPing()}
       >
@@ -675,8 +712,8 @@ export function ExtensionInstallGuide() {
         <Option>
           <OptionRow>
             <OptionInfo>
-              <OptionTitle>Edge / Chrome · 离线 CRX</OptionTitle>
-              <Description>自动写入当前用户白名单，重启浏览器后拖入 CRX</Description>
+              <OptionTitle>{t('settings:extension.crx.title')}</OptionTitle>
+              <Description>{t('settings:extension.crx.desc')}</Description>
             </OptionInfo>
             <RowControls>
               {renderStatusPill('crx')}
@@ -687,7 +724,7 @@ export function ExtensionInstallGuide() {
                   onClick={() => openAllowlistModal('edge')}
                 >
                   <ExternalLink aria-hidden />
-                  前往 Edge
+                  {t('settings:extension.actions.openEdge')}
                 </SecondaryButton>
                 <SecondaryButton
                   type="button"
@@ -695,7 +732,7 @@ export function ExtensionInstallGuide() {
                   onClick={() => openAllowlistModal('chrome')}
                 >
                   <ExternalLink aria-hidden />
-                  前往 Chrome
+                  {t('settings:extension.actions.openChrome')}
                 </SecondaryButton>
                 {policyStatus?.edgeWritten && (
                   <SecondaryButton
@@ -704,7 +741,7 @@ export function ExtensionInstallGuide() {
                     onClick={() => void revokeAllowlist('edge')}
                   >
                     <Undo2 aria-hidden />
-                    撤销 Edge
+                    {t('settings:extension.actions.revokeEdge')}
                   </SecondaryButton>
                 )}
                 {policyStatus?.chromeWritten && (
@@ -714,7 +751,7 @@ export function ExtensionInstallGuide() {
                     onClick={() => void revokeAllowlist('chrome')}
                   >
                     <Undo2 aria-hidden />
-                    撤销 Chrome
+                    {t('settings:extension.actions.revokeChrome')}
                   </SecondaryButton>
                 )}
               </ActionRow>
@@ -727,8 +764,8 @@ export function ExtensionInstallGuide() {
         <Option>
           <OptionRow>
             <OptionInfo>
-              <OptionTitle>Edge / Chrome · 开发者模式加载</OptionTitle>
-              <Description>解压 chromium-unpacked.zip，开启开发者模式加载已解压缩的扩展（免注册表）</Description>
+              <OptionTitle>{t('settings:extension.unpacked.title')}</OptionTitle>
+              <Description>{t('settings:extension.unpacked.desc')}</Description>
             </OptionInfo>
             <RowControls>
               {renderStatusPill('unpacked')}
@@ -739,7 +776,7 @@ export function ExtensionInstallGuide() {
                   onClick={() => void copyAndOpen('edge', 'unpacked', null, setCard2Feedback)}
                 >
                   <ExternalLink aria-hidden />
-                  前往 Edge
+                  {t('settings:extension.actions.openEdge')}
                 </SecondaryButton>
                 <SecondaryButton
                   type="button"
@@ -747,7 +784,7 @@ export function ExtensionInstallGuide() {
                   onClick={() => void copyAndOpen('chrome', 'unpacked', null, setCard2Feedback)}
                 >
                   <ExternalLink aria-hidden />
-                  前往 Chrome
+                  {t('settings:extension.actions.openChrome')}
                 </SecondaryButton>
               </ActionRow>
             </RowControls>
@@ -759,8 +796,8 @@ export function ExtensionInstallGuide() {
         <Option>
           <OptionRow>
             <OptionInfo>
-              <OptionTitle>Firefox · XPI / 临时调试</OptionTitle>
-              <Description>正式版安装签名 XPI，开发测试可在调试页临时载入</Description>
+              <OptionTitle>{t('settings:extension.firefox.title')}</OptionTitle>
+              <Description>{t('settings:extension.firefox.desc')}</Description>
             </OptionInfo>
             <RowControls>
               {renderStatusPill('firefox')}
@@ -771,7 +808,7 @@ export function ExtensionInstallGuide() {
                   onClick={() => void copyAndOpen('firefox', 'firefox', null, setCard3Feedback)}
                 >
                   <ExternalLink aria-hidden />
-                  前往附加组件
+                  {t('settings:extension.actions.openFirefox')}
                 </SecondaryButton>
               </ActionRow>
             </RowControls>
@@ -783,8 +820,8 @@ export function ExtensionInstallGuide() {
         <Option>
           <OptionRow>
             <OptionInfo>
-              <OptionTitle>油猴用户脚本</OptionTitle>
-              <Description>安装 Tampermonkey / Violentmonkey 后打开 .user.js（免白名单）</Description>
+              <OptionTitle>{t('settings:extension.userscript.title')}</OptionTitle>
+              <Description>{t('settings:extension.userscript.desc')}</Description>
             </OptionInfo>
             <RowControls>
               {renderStatusPill('userscript')}
@@ -796,8 +833,8 @@ export function ExtensionInstallGuide() {
                   aria-disabled={!userscriptAvailable}
                   title={
                     userscriptAvailable
-                      ? '拖进浏览器标签栏直装，或点击打开安装引导页'
-                      : '未找到已打包的 booth-vault-toolhub-helper.user.js'
+                      ? t('settings:extension.userscript.dragTitle')
+                      : t('settings:extension.userscript.missingTitle')
                   }
                   onDragStart={(e) => {
                     if (!userscriptAvailable || !userscriptInfo) {
@@ -813,7 +850,7 @@ export function ExtensionInstallGuide() {
                     if (!userscriptAvailable || !userscriptInfo) {
                       setCard4Feedback({
                         tone: 'err',
-                        text: '未找到已打包的 booth-vault-toolhub-helper.user.js，请先运行打包脚本。',
+                        text: t('settings:extension.userscript.missingErr'),
                       });
                       return;
                     }
@@ -826,20 +863,20 @@ export function ExtensionInstallGuide() {
                         setCard4Feedback({
                           tone: 'ok',
                           text: res.launched
-                            ? '已在 Edge 打开油猴脚本安装引导页。'
-                            : '未检测到 Edge，请将此按钮拖进浏览器标签栏直装。',
+                            ? t('settings:extension.userscript.openOk')
+                            : t('settings:extension.userscript.openMissingBrowser'),
                         });
                       })
                       .catch((err) => {
                         setCard4Feedback({
                           tone: 'err',
-                          text: `打开安装引导页失败（${String(err)}）。`,
+                          text: t('settings:extension.userscript.openErr', { error: String(err) }),
                         });
                       });
                   }}
                 >
                   <GripVertical aria-hidden />
-                  把我拖进浏览器
+                  {t('settings:extension.userscript.dragLabel')}
                 </DragInstallLink>
               </ActionRow>
             </RowControls>
@@ -849,18 +886,20 @@ export function ExtensionInstallGuide() {
           )}
         </Option>
         {pingState === 'timeout' && (
-          <WarnBanner>
-            15 秒内未收到扩展回传。请确认扩展已启用、允许在 booth.pm 运行、已接受浏览器外部协议弹窗（便携版需先在上方注册 HKCU 协议）。
-          </WarnBanner>
+          <WarnBanner>{t('settings:extension.feedback.pingTimeout')}</WarnBanner>
         )}
         {pingState === 'error' && pingError && (
-          <Feedback $tone="err">检测发起失败：{pingError}</Feedback>
+          <Feedback $tone="err">
+            {t('settings:extension.feedback.pingErr', { error: pingError })}
+          </Feedback>
         )}
         {extensionConnection && multiClientCount > 1 && (
           <WarnBanner>
-            检测到多个扩展或脚本同时回传（
-            {extensionConnection.clients.map(formatExtensionClient).join('、')}
-            ），建议仅保留一个启用以避免重复触发。
+            {t('settings:extension.feedback.multiClients', {
+              clients: extensionConnection.clients
+                .map(formatClientLabel)
+                .join(i18n.language.startsWith('en') ? ', ' : '、'),
+            })}
           </WarnBanner>
         )}
       </Guide>
@@ -879,25 +918,26 @@ export function ExtensionInstallGuide() {
               aria-labelledby="bvt-ext-allowlist-title"
             >
               <ModalTitle id="bvt-ext-allowlist-title">
-                前往 {activeMeta.label} 安装离线扩展
+                {t('settings:extension.modal.title', { browser: activeMeta.label })}
               </ModalTitle>
               <ModalWarning>
-                点击「复制并继续前往」将把扩展 ID 写入{' '}
-                <code>{activeMeta.policyKey}</code>，复制{' '}
-                <code>{activeMeta.url}</code> 并尝试打开 {activeMeta.label} 扩展页。
+                {t('settings:extension.modal.warning', {
+                  policyKey: activeMeta.policyKey,
+                  url: activeMeta.url,
+                  browser: activeMeta.label,
+                })}
                 <br />
-                写入后浏览器会显示「由你的组织管理」，可随时通过「撤销 {activeMeta.label}{' '}
-                白名单」一键恢复。非域控 Windows 上的 Chrome 仍可能忽略 HKCU 策略。
+                {t('settings:extension.modal.warningNote', { browser: activeMeta.label })}
               </ModalWarning>
               <FieldLabel>
-                <span>扩展 ID（可选）</span>
+                <span>{t('settings:extension.modal.idLabel')}</span>
                 <Input
                   value={extensionIdInput}
                   onChange={(e) => {
                     setExtensionIdInput(e.target.value);
                     setModalError(null);
                   }}
-                  placeholder="32 位扩展 ID（a-p，正式版自动填充；留空则仅复制并打开扩展页）"
+                  placeholder={t('settings:extension.modal.idPlaceholder')}
                   spellCheck={false}
                   autoComplete="off"
                 />
@@ -909,14 +949,16 @@ export function ExtensionInstallGuide() {
                   disabled={busy}
                   onClick={() => setModalBrowser(null)}
                 >
-                  取消
+                  {t('settings:extension.modal.cancel')}
                 </SecondaryButton>
                 <AccentButton
                   type="button"
                   disabled={busy}
                   onClick={() => void confirmAllowlistAndOpen()}
                 >
-                  {busy ? '处理中…' : '复制并继续前往'}
+                  {busy
+                    ? t('settings:extension.modal.busy')
+                    : t('settings:extension.modal.confirm')}
                 </AccentButton>
               </ModalButtons>
             </ModalPanel>

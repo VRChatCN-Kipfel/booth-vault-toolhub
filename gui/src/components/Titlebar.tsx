@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled, { css, keyframes } from 'styled-components';
 import { ArrowDown, Check, Minus, Square, X } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -266,6 +267,7 @@ export interface TitlebarProps {
 }
 
 export function Titlebar({ onOpenTransfers }: TitlebarProps) {
+  const { t } = useTranslation(['nav', 'common']);
   const info = useUpdateStore((s) => s.info);
   const goTo = useUiStore((s) => s.goTo);
   const tasks = useTaskStore((s) => s.tasks);
@@ -354,9 +356,11 @@ export function Titlebar({ onOpenTransfers }: TitlebarProps) {
     }
   }
 
+  const activeSummary = `${activeFilename}${pct !== null ? ` · ${pct}%` : ''}${speed ? ` · ${speed}` : ''}`;
+
   return (
     <Bar data-tauri-drag-region>
-      <Title data-tauri-drag-region>展位库 · BOOTH VAULT</Title>
+      <Title data-tauri-drag-region>{t('common:brand.full')}</Title>
       <Right data-tour="titlebar-right">
         {primary && (
           <DownloadCapsule
@@ -364,8 +368,8 @@ export function Titlebar({ onOpenTransfers }: TitlebarProps) {
             $done={false}
             $closing={false}
             onClick={openTransfers}
-            title={`${activeFilename}${pct !== null ? ` · ${pct}%` : ''}${speed ? ` · ${speed}` : ''}（点击查看传输）`}
-            aria-label="查看当前下载传输"
+            title={t('nav:titlebar.activeDownloadTitle', { summary: activeSummary })}
+            aria-label={t('nav:titlebar.activeDownloadLabel')}
           >
             <ArrowDown className="dl-icon" aria-hidden />
             <span className="fname">{activeFilename}</span>
@@ -404,14 +408,16 @@ export function Titlebar({ onOpenTransfers }: TitlebarProps) {
             $done
             $closing={completed.closing}
             onClick={openTransfers}
-            title={`${completed.filename} 已完成（点击查看传输）`}
-            aria-label="下载已完成，点击查看传输"
+            title={t('nav:titlebar.doneDownloadTitle', { filename: completed.filename })}
+            aria-label={t('nav:titlebar.doneDownloadLabel')}
           >
             <Check className="ok-icon" aria-hidden />
             <span className="fname">{completed.filename}</span>
             <span className="sep">·</span>
             <span className="stat">
-              {completed.count > 1 ? `已完成 ${completed.count} 项` : '已完成'}
+              {completed.count > 1
+                ? t('nav:titlebar.completedMultiple', { count: completed.count })
+                : t('nav:titlebar.completedSingle')}
             </span>
             <CapsuleTrack aria-hidden>
               <CapsuleFill $done $indeterminate={false} style={{ width: '100%' }} />
@@ -419,9 +425,11 @@ export function Titlebar({ onOpenTransfers }: TitlebarProps) {
           </DownloadCapsule>
         )}
         {ver && (
-          <Meta type="button" onClick={() => goTo('settings')} title="软件更新">
+          <Meta type="button" onClick={() => goTo('settings')} title={t('nav:titlebar.updates')}>
             {info?.has_update && <span className="dot" />}
-            {info?.has_update ? `有新版本 ${info.remote_version}` : ver}
+            {info?.has_update
+              ? t('nav:titlebar.updateAvailable', { version: info.remote_version })
+              : ver}
           </Meta>
         )}
         {!isMac && <WinControls />}
@@ -431,16 +439,33 @@ export function Titlebar({ onOpenTransfers }: TitlebarProps) {
 }
 
 function WinControls() {
+  const { t } = useTranslation('nav');
   const win = getCurrentWindow();
   return (
     <Controls>
-      <CtrlBtn type="button" onClick={() => void win.minimize()} title="最小化" aria-label="最小化">
+      <CtrlBtn
+        type="button"
+        onClick={() => void win.minimize()}
+        title={t('titlebar.minimize')}
+        aria-label={t('titlebar.minimize')}
+      >
         <Minus />
       </CtrlBtn>
-      <CtrlBtn type="button" onClick={() => void win.toggleMaximize()} title="最大化" aria-label="最大化">
+      <CtrlBtn
+        type="button"
+        onClick={() => void win.toggleMaximize()}
+        title={t('titlebar.maximize')}
+        aria-label={t('titlebar.maximize')}
+      >
         <Square />
       </CtrlBtn>
-      <CtrlBtn className="close" type="button" onClick={() => void win.close()} title="关闭" aria-label="关闭">
+      <CtrlBtn
+        className="close"
+        type="button"
+        onClick={() => void win.close()}
+        title={t('titlebar.close')}
+        aria-label={t('titlebar.close')}
+      >
         <X />
       </CtrlBtn>
     </Controls>

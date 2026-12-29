@@ -7,6 +7,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { createPortal } from 'react-dom';
 import { AccentButton, SecondaryButton } from './ui';
@@ -109,6 +110,7 @@ const Buttons = styled.div`
 
 /** 弹窗宿主（App 挂载一次）。 */
 export function DialogHost() {
+  const { t } = useTranslation('common');
   const [state, setState] = useState<ThemeDialogState | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
@@ -177,11 +179,11 @@ export function DialogHost() {
         <Buttons>
           {isAsk ? (
             <>
-              <SecondaryButton onClick={() => dismiss('取消')}>取消</SecondaryButton>
-              <AccentButton onClick={() => dismiss('确定')}>确定</AccentButton>
+              <SecondaryButton onClick={() => dismiss('取消')}>{t('actions.cancel')}</SecondaryButton>
+              <AccentButton onClick={() => dismiss('确定')}>{t('actions.ok')}</AccentButton>
             </>
           ) : (
-            <AccentButton onClick={() => dismiss('OK')}>确定</AccentButton>
+            <AccentButton onClick={() => dismiss('OK')}>{t('actions.ok')}</AccentButton>
           )}
         </Buttons>
       </Dialog>

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
+import i18n from '../i18n';
 import { platform } from '../lib/platform';
 
 export interface ItemMeta {
@@ -64,20 +65,20 @@ export type SortOrder =
   | 'size_asc';
 
 export const SORT_OPTIONS: ReadonlyArray<{ value: SortOrder; label: string }> = [
-  { value: 'added_desc', label: '入库时间（最新）' },
-  { value: 'added_asc', label: '入库时间（最早）' },
-  { value: 'modified_desc', label: '修改时间（最新）' },
-  { value: 'modified_asc', label: '修改时间（最早）' },
-  { value: 'name_asc', label: '标题（A → Z）' },
-  { value: 'name_desc', label: '标题（Z → A）' },
-  { value: 'shop_asc', label: '店铺（A → Z）' },
-  { value: 'shop_desc', label: '店铺（Z → A）' },
-  { value: 'published_desc', label: '发售时间（最新）' },
-  { value: 'published_asc', label: '发售时间（最早）' },
-  { value: 'id_desc', label: 'ID（降序）' },
-  { value: 'id_asc', label: 'ID（升序）' },
-  { value: 'size_desc', label: '体积（从大到小）' },
-  { value: 'size_asc', label: '体积（从小到大）' },
+  { value: 'added_desc', get label() { return i18n.t('gallery:sort.added_desc'); } },
+  { value: 'added_asc', get label() { return i18n.t('gallery:sort.added_asc'); } },
+  { value: 'modified_desc', get label() { return i18n.t('gallery:sort.modified_desc'); } },
+  { value: 'modified_asc', get label() { return i18n.t('gallery:sort.modified_asc'); } },
+  { value: 'name_asc', get label() { return i18n.t('gallery:sort.name_asc'); } },
+  { value: 'name_desc', get label() { return i18n.t('gallery:sort.name_desc'); } },
+  { value: 'shop_asc', get label() { return i18n.t('gallery:sort.shop_asc'); } },
+  { value: 'shop_desc', get label() { return i18n.t('gallery:sort.shop_desc'); } },
+  { value: 'published_desc', get label() { return i18n.t('gallery:sort.published_desc'); } },
+  { value: 'published_asc', get label() { return i18n.t('gallery:sort.published_asc'); } },
+  { value: 'id_desc', get label() { return i18n.t('gallery:sort.id_desc'); } },
+  { value: 'id_asc', get label() { return i18n.t('gallery:sort.id_asc'); } },
+  { value: 'size_desc', get label() { return i18n.t('gallery:sort.size_desc'); } },
+  { value: 'size_asc', get label() { return i18n.t('gallery:sort.size_asc'); } },
 ];
 
 export interface MigrationFailure {

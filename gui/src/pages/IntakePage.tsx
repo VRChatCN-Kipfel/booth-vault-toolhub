@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { FolderInput, Link2, Search } from 'lucide-react';
 import { PageTitle } from '../components/PageTitle';
@@ -73,41 +74,30 @@ const TabPanel = styled.div`
 `;
 
 
-const TABS: Array<{
+const TAB_DEFS: Array<{
   key: IntakeTab;
-  label: string;
   icon: typeof Link2;
-  desc: string;
 }> = [
-  {
-    key: 'links',
-    label: '批量链接',
-    icon: Link2,
-    desc: '粘贴商品链接、聊天记录或店铺地址，确认后下载免费文件；深链仍需单独确认。',
-  },
-  {
-    key: 'drag',
-    label: '文件入库',
-    icon: FolderInput,
-    desc: '从任意页面拖入目录或压缩包，由引擎逐个判定身份后再归档；也可点选文件。',
-  },
-  {
-    key: 'search',
-    label: '实验检索',
-    icon: Search,
-    desc: '没有 ID 的文件按名字检索，同名不同价或分差过小时由你人工选择。',
-  },
+  { key: 'links', icon: Link2 },
+  { key: 'drag', icon: FolderInput },
+  { key: 'search', icon: Search },
 ];
 
 export function IntakePage({ tab }: { tab: IntakeTab }) {
+  const { t } = useTranslation('tasks');
   const goTo = useUiStore((s) => s.goTo);
-  const active = TABS.find((item) => item.key === tab) ?? TABS[0];
+  const tabs = TAB_DEFS.map((item) => ({
+    ...item,
+    label: t(`intake.tabs.${item.key}`),
+    desc: t(`intake.desc.${item.key}`),
+  }));
+  const active = tabs.find((item) => item.key === tab) ?? tabs[0];
   return (
     <Workbench data-tour="intake-workbench">
       <WorkbenchHead>
-        <PageTitle title="整理入库" desc={active.desc} />
-        <Tabs data-tour="intake-tabs" role="tablist" aria-label="整理入库方式">
-          {TABS.map((item) => (
+        <PageTitle title={t('intake.title')} desc={active.desc} />
+        <Tabs data-tour="intake-tabs" role="tablist" aria-label={t('intake.tabsAriaLabel')}>
+          {tabs.map((item) => (
             <Tab
               key={item.key}
               type="button"

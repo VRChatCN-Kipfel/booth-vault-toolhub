@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { driver, type DriveStep, type Driver, type DriverHook, type PopoverDOM, type Side } from 'driver.js';
 import 'driver.js/dist/driver.css';
 import { createGlobalStyle } from 'styled-components';
+import i18n from '../i18n';
 import { useUiStore } from '../store/uiStore';
 import { useDeeplinkStore } from '../store/deeplinkStore';
 import { useAppConfigStore } from '../store/appConfigStore';
@@ -17,12 +18,34 @@ import {
 type TourPage = 'settings' | 'gallery' | 'links' | 'audit';
 type SoftGateCase = 'extension' | 'cookie' | 'none';
 
+type OnboardingTitleKey =
+  | 'nav:onboarding.setup.archiveRootTitle'
+  | 'nav:onboarding.setup.extensionTitle'
+  | 'nav:onboarding.setup.optionalTitle'
+  | 'nav:onboarding.features.searchTitle'
+  | 'nav:onboarding.features.intakeTitle'
+  | 'nav:onboarding.features.intakeTabsTitle'
+  | 'nav:onboarding.features.galleryTitle'
+  | 'nav:onboarding.features.inspectorTitle'
+  | 'nav:onboarding.features.auditTitle';
+
+type OnboardingDescKey =
+  | 'nav:onboarding.setup.archiveRootDesc'
+  | 'nav:onboarding.setup.extensionDesc'
+  | 'nav:onboarding.setup.optionalDesc'
+  | 'nav:onboarding.features.searchDesc'
+  | 'nav:onboarding.features.intakeDesc'
+  | 'nav:onboarding.features.intakeTabsDesc'
+  | 'nav:onboarding.features.galleryDesc'
+  | 'nav:onboarding.features.inspectorDesc'
+  | 'nav:onboarding.features.auditDesc';
+
 interface PhaseStepDef {
   page: TourPage;
   element: string;
   fallbackElement?: string;
-  title: string;
-  description: string;
+  titleKey: OnboardingTitleKey;
+  descKey: OnboardingDescKey;
   side: Side;
   align?: 'start' | 'center' | 'end';
   popoverClass?: string;
@@ -36,9 +59,8 @@ const SETUP_STEPS: readonly PhaseStepDef[] = [
   {
     page: 'settings',
     element: '[data-tour="archive-root"]',
-    title: '先选好你的资产老家（重要）',
-    description:
-      'VRChat 素材动辄占用数十 GB，若保留默认的 Documents\\BOOTH Vault 容易占满系统 C 盘，建议选择大容量非系统盘或已有老库。指向已有老库只会建立索引，绝不会移动或覆盖你的原有文件。修改后会自动保存。',
+    titleKey: 'nav:onboarding.setup.archiveRootTitle',
+    descKey: 'nav:onboarding.setup.archiveRootDesc',
     side: 'left',
     align: 'start',
     popoverClass: 'bvt-onboarding-popover bvt-onboarding-popover--left',
@@ -49,9 +71,8 @@ const SETUP_STEPS: readonly PhaseStepDef[] = [
   {
     page: 'settings',
     element: '[data-tour="extension-deeplink"]',
-    title: '启用浏览器扩展（强烈推荐 · 免 Cookie 一键入库）',
-    description:
-      '这是最省心的核心入口：装好后，逛 BOOTH 商品页时点击按钮即可借浏览器登录态直接下载并自动分类归档，全程无需手动提取或维护易过期的 Cookie。在右侧任选一种方式安装，然后点击该行「等待扩展连接」即可实时检测。',
+    titleKey: 'nav:onboarding.setup.extensionTitle',
+    descKey: 'nav:onboarding.setup.extensionDesc',
     side: 'left',
     align: 'start',
     popoverClass: 'bvt-onboarding-popover bvt-onboarding-popover--left',
@@ -62,9 +83,8 @@ const SETUP_STEPS: readonly PhaseStepDef[] = [
   {
     page: 'settings',
     element: '[data-tour="optional-preferences"]',
-    title: 'Cookie（备选）、代理与交互偏好',
-    description:
-      '可在此配置网络代理、双击与窄屏侧栏偏好，以及备选的 BOOTH Cookie。所有设置均可随时在设置页调整。',
+    titleKey: 'nav:onboarding.setup.optionalTitle',
+    descKey: 'nav:onboarding.setup.optionalDesc',
     side: 'left',
     align: 'start',
     popoverClass: 'bvt-onboarding-popover bvt-onboarding-popover--left',
@@ -78,34 +98,30 @@ const FEATURE_STEPS: readonly PhaseStepDef[] = [
   {
     page: 'gallery',
     element: '[data-tour="search-bar"]',
-    title: '结构化检索',
-    description:
-      '按 Ctrl+K 或 / 快速聚焦搜索栏；支持筛选胶囊与 tag: / shop: / status: 等语法。在空输入开头按 Backspace 可还原上一个胶囊，点击 (i) 随时查语法与补全。',
+    titleKey: 'nav:onboarding.features.searchTitle',
+    descKey: 'nav:onboarding.features.searchDesc',
     side: 'bottom',
   },
   {
     page: 'gallery',
     element: '[data-tour="intake"]',
-    title: '极速入库入口',
-    description:
-      '点击「入库」打开工作台；非输入状态下全局按 Ctrl+V 可直接解析剪贴板里的链接或聊天记录，也可以把压缩包或文件夹直接拖入窗口。',
+    titleKey: 'nav:onboarding.features.intakeTitle',
+    descKey: 'nav:onboarding.features.intakeDesc',
     side: 'bottom',
   },
   {
     page: 'links',
     element: '[data-tour="intake-tabs"]',
     fallbackElement: '[data-tour="intake-workbench"]',
-    title: '统一入库三标签工作台',
-    description:
-      '在「批量链接」粘贴商品或店铺地址，在「文件入库」归档本地压缩包与文件夹，在「实验检索」按名称人工消歧没有 ID 的文件。',
+    titleKey: 'nav:onboarding.features.intakeTabsTitle',
+    descKey: 'nav:onboarding.features.intakeTabsDesc',
     side: 'bottom',
   },
   {
     page: 'gallery',
     element: '[data-tour="gallery-viewport"]',
-    title: '画廊浏览与 Space 资产灯箱',
-    description:
-      '单击选中卡片，双击打开或预览（可在设置中切换）。按 Space 预览压缩包文件树与贴图缩放；当前若为空库，先入库几件藏品即可体验。',
+    titleKey: 'nav:onboarding.features.galleryTitle',
+    descKey: 'nav:onboarding.features.galleryDesc',
     side: 'left',
     align: 'start',
     popoverClass: 'bvt-onboarding-popover bvt-onboarding-popover--left',
@@ -114,9 +130,8 @@ const FEATURE_STEPS: readonly PhaseStepDef[] = [
   {
     page: 'gallery',
     element: '[data-tour="inspector-panel"]',
-    title: '右侧检视与传输双模栏',
-    description:
-      '在「详情」覆写分类、标签、R-18 等个人元数据（不覆盖官方信息），在「传输」查看实时下载。顶部标题栏右侧胶囊也会随时展示活跃下载进度。',
+    titleKey: 'nav:onboarding.features.inspectorTitle',
+    descKey: 'nav:onboarding.features.inspectorDesc',
     side: 'left',
     beforeEnter: () => {
       useVaultStore.getState().openInspector('detail');
@@ -126,9 +141,8 @@ const FEATURE_STEPS: readonly PhaseStepDef[] = [
   {
     page: 'audit',
     element: '[data-tour="audit-shell"]',
-    title: '批量整理与目录巡检',
-    description:
-      '画廊支持多选、拖拽卡片到左侧分类并附带 4 秒撤销。在「目录巡检」可一键修复封面/图标三件套、纠正错位并检测远程版本更新。',
+    titleKey: 'nav:onboarding.features.auditTitle',
+    descKey: 'nav:onboarding.features.auditDesc',
     side: 'left',
     align: 'start',
     popoverClass: 'bvt-onboarding-popover bvt-onboarding-popover--left',
@@ -441,12 +455,14 @@ function getExtensionState(): { connected: boolean; summary: string } {
   if (clients.length > 0) {
     return {
       connected: true,
-      summary: `✓ 已连通：${clients.map(formatExtensionClient).join(' / ')}`,
+      summary: i18n.t('nav:onboarding.live.extConnected', {
+        clients: clients.map(formatExtensionClient).join(' / '),
+      }),
     };
   }
   return {
     connected: true,
-    summary: '✓ 已连通（旧版扩展未上报身份）',
+    summary: i18n.t('nav:onboarding.live.extConnectedLegacy'),
   };
 }
 
@@ -539,8 +555,8 @@ function buildSteps(defs: readonly PhaseStepDef[]): DriveStep[] {
       return target ?? document.body;
     },
     popover: {
-      title: def.title,
-      description: def.description,
+      title: i18n.t(def.titleKey),
+      description: i18n.t(def.descKey),
       side: def.side,
       ...(def.align ? { align: def.align } : {}),
       popoverClass: def.popoverClass ?? 'bvt-onboarding-popover',
@@ -683,12 +699,12 @@ export function Onboarding({ ready }: { ready: boolean }) {
         }`;
         statusEl.textContent = ext.connected
           ? ext.summary
-          : '尚未检测到扩展回传，安装后点击对应行的「等待扩展连接」即可实时测试。';
+          : i18n.t('nav:onboarding.live.extNotDetected');
         extrasEl.hidden = true;
         extrasEl.replaceChildren();
         activePopover.nextButton.textContent = ext.connected
-          ? '下一步（已连通 ✓）'
-          : '暂不装扩展，去配 Cookie →';
+          ? i18n.t('nav:onboarding.live.nextExtConnected')
+          : i18n.t('nav:onboarding.live.nextExtSkipped');
         if (allowRefresh && lastLayoutKey && lastLayoutKey !== layoutKey) {
           scheduleRefresh();
         }
@@ -705,44 +721,41 @@ export function Onboarding({ ready }: { ready: boolean }) {
 
         if (gate === 'extension') {
           statusEl.className = 'bvt-onboarding-status bvt-onboarding-status--ok';
-          statusEl.textContent =
-            '✓ 浏览器扩展已连通，常规单文件免费下载免填 Cookie（仅整店下载、CLI 或批量补全时需要）。';
-          activePopover.nextButton.textContent = '继续功能导览（6 步）';
+          statusEl.textContent = i18n.t('nav:onboarding.live.gateExtension');
+          activePopover.nextButton.textContent = i18n.t('nav:onboarding.doneSetup');
 
           const galleryBtn = document.createElement('button');
           galleryBtn.type = 'button';
           galleryBtn.className = 'bvt-onboarding-secondary';
-          galleryBtn.textContent = '直接进入画廊';
+          galleryBtn.textContent = i18n.t('nav:onboarding.live.goToGallery');
           galleryBtn.addEventListener('click', completeSetupToGallery);
           extrasEl.appendChild(galleryBtn);
         } else if (gate === 'cookie') {
           statusEl.className = 'bvt-onboarding-status bvt-onboarding-status--info';
-          statusEl.textContent =
-            '已填写 Cookie，可用于 BOOTH 下载；之后随时可回到上方启用浏览器扩展以体验免 Cookie 下载。';
-          activePopover.nextButton.textContent = '继续功能导览（6 步）';
+          statusEl.textContent = i18n.t('nav:onboarding.live.gateCookie');
+          activePopover.nextButton.textContent = i18n.t('nav:onboarding.doneSetup');
 
           const galleryBtn = document.createElement('button');
           galleryBtn.type = 'button';
           galleryBtn.className = 'bvt-onboarding-secondary';
-          galleryBtn.textContent = '直接进入画廊';
+          galleryBtn.textContent = i18n.t('nav:onboarding.live.goToGallery');
           galleryBtn.addEventListener('click', completeSetupToGallery);
           extrasEl.appendChild(galleryBtn);
         } else {
           statusEl.className = 'bvt-onboarding-status bvt-onboarding-status--warn';
-          statusEl.textContent =
-            '当前既未连通扩展也未填写 Cookie——你仍可浏览与整理本地库，但无法从 BOOTH 下载商品。推荐返回上一步启用扩展，或在此填写 Cookie。';
-          activePopover.nextButton.textContent = '返回上一步启用扩展';
+          statusEl.textContent = i18n.t('nav:onboarding.live.gateNone');
+          activePopover.nextButton.textContent = i18n.t('nav:onboarding.live.gateNoneNext');
 
           const localOnlyLink = document.createElement('button');
           localOnlyLink.type = 'button';
           localOnlyLink.className = 'bvt-onboarding-link';
-          localOnlyLink.textContent = '仅管理本地库，稍后再配';
+          localOnlyLink.textContent = i18n.t('nav:onboarding.live.localOnlyLater');
           localOnlyLink.addEventListener('click', completeSetupToGallery);
 
           const laterTourLink = document.createElement('button');
           laterTourLink.type = 'button';
           laterTourLink.className = 'bvt-onboarding-link';
-          laterTourLink.textContent = '稍后再配，先看功能导览';
+          laterTourLink.textContent = i18n.t('nav:onboarding.live.laterSeeTour');
           laterTourLink.addEventListener('click', transitionSetupToFeatures);
 
           extrasEl.append(localOnlyLink, laterTourLink);
@@ -793,7 +806,7 @@ export function Onboarding({ ready }: { ready: boolean }) {
       const found = await navigateAndScroll(defs[target], abort.signal);
       if (runRef.current !== run || abort.signal.aborted) return;
       if (!found) {
-        controller.nudge('页面尚未就绪，请再试一次；也可以跳过引导。');
+        controller.nudge(i18n.t('nav:onboarding.notReady'));
         return;
       }
       currentStep = target;
@@ -826,7 +839,7 @@ export function Onboarding({ ready }: { ready: boolean }) {
       const skipBtn = document.createElement('button');
       skipBtn.type = 'button';
       skipBtn.className = 'bvt-onboarding-skip';
-      skipBtn.textContent = '跳过引导';
+      skipBtn.textContent = i18n.t('nav:onboarding.skip');
       skipBtn.addEventListener('click', skip);
       popover.wrapper.appendChild(skipBtn);
 
@@ -838,21 +851,24 @@ export function Onboarding({ ready }: { ready: boolean }) {
       animate: !prefersReducedMotion(),
       smoothScroll: !prefersReducedMotion(),
       showProgress: true,
-      progressText:
+      progressText: i18n.t(
+        phase === 'setup' ? 'nav:onboarding.progressSetup' : 'nav:onboarding.progressFeatures',
+        { interpolation: { prefix: '__BVT_RAW__' } },
+      ),
+      nextBtnText: i18n.t('common:actions.next'),
+      prevBtnText: i18n.t('common:actions.prev'),
+      doneBtnText:
         phase === 'setup'
-          ? '初始配置 · 第 {{current}} / {{total}} 步'
-          : '功能导览 · 第 {{current}} / {{total}} 步',
-      nextBtnText: '下一步',
-      prevBtnText: '上一步',
-      doneBtnText: phase === 'setup' ? '继续功能导览（6 步）' : '完成导览',
-      closeBtnLabel: '暂时关闭引导',
+          ? i18n.t('nav:onboarding.doneSetup')
+          : i18n.t('nav:onboarding.doneFeatures'),
+      closeBtnLabel: i18n.t('nav:onboarding.closeLabel'),
       popoverClass: 'bvt-onboarding-popover',
       stagePadding: 10,
       stageRadius: 12,
       overlayClickBehavior: 'none',
       waitForElement: 3000,
       onElementMissing: (_element, _step, { driver: controller, cause }) => {
-        if (cause === 'timeout') controller.nudge('页面尚未就绪，请再试一次；也可以跳过引导。');
+        if (cause === 'timeout') controller.nudge(i18n.t('nav:onboarding.notReady'));
       },
       onNextClick,
       onPrevClick,

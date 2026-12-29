@@ -1,4 +1,5 @@
 import styled from 'styled-components';
+import { useTranslation } from 'react-i18next';
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import { boothItemUrl, extractBoothId } from '../lib/booth';
 import { TextButton } from './ui';
@@ -10,6 +11,7 @@ const Wrap = styled.span`
 `;
 
 export function QueueActions({ id, path }: { id: string; path?: string }) {
+  const { t } = useTranslation('common');
   const boothId = extractBoothId(id);
   if (!boothId && !path) return null;
   return (
@@ -23,7 +25,7 @@ export function QueueActions({ id, path }: { id: string; path?: string }) {
               void navigator.clipboard.writeText(boothId);
             }}
           >
-            复制
+            {t('actions.copy')}
           </TextButton>
           <TextButton
             type="button"
@@ -32,7 +34,7 @@ export function QueueActions({ id, path }: { id: string; path?: string }) {
               void openUrl(boothItemUrl(boothId));
             }}
           >
-            打开
+            {t('actions.open')}
           </TextButton>
         </>
       )}
@@ -44,7 +46,7 @@ export function QueueActions({ id, path }: { id: string; path?: string }) {
             void revealItemInDir(path);
           }}
         >
-          文件夹
+          {t('actions.folder')}
         </TextButton>
       )}
     </Wrap>

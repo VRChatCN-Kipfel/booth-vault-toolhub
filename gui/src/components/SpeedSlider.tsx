@@ -3,6 +3,7 @@
  * 刻度/标签按档位集合映射到线性索引，天然对齐。
  */
 
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import {
   useThemeStore, ANIM_STOPS, stopIndex,
@@ -94,6 +95,7 @@ const TickLabel = styled.span<{ $idx: number }>`
 const LABEL_IDX = [0, 3, 6, 8];
 
 export function SpeedSlider() {
+  const { t } = useTranslation(['settings']);
   const { animSpeed, setAnimSpeed } = useThemeStore();
   const shownIdx = stopIndex(animSpeed);
   const shown = ANIM_STOPS[shownIdx];
@@ -101,7 +103,7 @@ export function SpeedSlider() {
   return (
     <Wrap>
       <Head>
-        <Label>动画速度</Label>
+        <Label>{t('settings:appearance.animSpeedTitle')}</Label>
         <Value>{shown}x</Value>
       </Head>
       <Track>

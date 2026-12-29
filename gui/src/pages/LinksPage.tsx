@@ -3,6 +3,7 @@
  */
 
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import {
   AccentButton, SecondaryButton, TextArea, Input, ObsPanel, ProgressBar, Badge, PanelLabel,
@@ -20,6 +21,7 @@ const QueueList = styled(ObsPanel)`
 `;
 
 export function LinksPage() {
+  const { t } = useTranslation('tasks');
   const boothRoot = useAppConfigStore((s) => s.boothRoot);
   const cookie = useAppConfigStore((s) => s.cookie);
   const latest = useLatestTask('download');
@@ -44,8 +46,8 @@ export function LinksPage() {
       return [...(current.trim() ? [current.trimEnd()] : []), ...additions].join('\n');
     });
     if (pending.shop) setShop(pending.shop);
-    setHint(pending.text || pending.shop ? '已识别粘贴内容，请确认后开始归档' : '');
-  }, [pendingDownloadInput, consumeDownloadInput]);
+    setHint(pending.text || pending.shop ? t('links.pastedHint') : '');
+  }, [pendingDownloadInput, consumeDownloadInput, t]);
 
   const running = starting || task?.status === 'running';
   const queue = task?.items ?? [];
@@ -55,7 +57,7 @@ export function LinksPage() {
 
   async function start() {
     if (!text.trim() && !shop.trim()) {
-      setHint('未解析到有效商品 ID，也未填写店铺');
+      setHint(t('links.noIdHint'));
       return;
     }
     setHint('');
@@ -72,7 +74,7 @@ export function LinksPage() {
           dryRun,
           cookie: cookie || null,
         },
-        { sourceTag: '批量链接' },
+        { sourceTag: t('links.sourceTag') },
       );
     } catch (e) {
       setHint(String(e));
@@ -84,10 +86,10 @@ export function LinksPage() {
   return (
     <PageShell>
       <Section>
-        <PanelLabel>来源</PanelLabel>
+        <PanelLabel>{t('links.sourceLabel')}</PanelLabel>
         <TextArea
           rows={6}
-          placeholder={'粘贴含 BOOTH 商品链接的文本（如聊天记录）…\n非输入状态下也可直接 Ctrl+V 识别并带回这里\n支持全 locale 链接：https://booth.pm/ja/items/1234567\n也支持裸 ID：1234567'}
+          placeholder={t('links.textareaPlaceholder')}
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
@@ -95,20 +97,20 @@ export function LinksPage() {
           <Input
             value={shop}
             onChange={(e) => setShop(e.target.value)}
-            placeholder="店铺 URL 或子域名（可选）"
+            placeholder={t('links.shopPlaceholder')}
             style={{ flex: 1, minWidth: 180 }}
             disabled={running}
           />
           <Input
             value={limit}
             onChange={(e) => setLimit(e.target.value.replace(/[^\d]/g, ''))}
-            placeholder="上限"
+            placeholder={t('links.limitPlaceholder')}
             style={{ width: 88 }}
             disabled={running}
           />
           <CheckLabel>
             <Checkbox checked={dryRun} onChange={(e) => setDryRun(e.target.checked)} disabled={running} />
-            预览（不下载）
+            {t('links.dryRunLabel')}
           </CheckLabel>
         </Row>
       </Section>
@@ -116,16 +118,18 @@ export function LinksPage() {
       <Section>
         <Row>
           <AccentButton onClick={() => void start()} disabled={running || (!text.trim() && !shop.trim())}>
-            {dryRun ? '预览' : '开始归档'}
+            {dryRun ? t('links.startPreview') : t('links.startDownload')}
           </AccentButton>
           <SecondaryButton onClick={() => { setText(''); setShop(''); setLimit(''); }} disabled={running}>
-            清空
+            {t('links.clear')}
           </SecondaryButton>
           {running && latest && (
-            <SecondaryButton onClick={() => void cancelTask(latest.id)}>取消</SecondaryButton>
+            <SecondaryButton onClick={() => void cancelTask(latest.id)}>{t('links.cancel')}</SecondaryButton>
           )}
           {latest && task?.status === 'done' && failed.length > 0 && (
-            <SecondaryButton onClick={() => void retryFailed(latest.id)}>重试失败（{failed.length}）</SecondaryButton>
+            <SecondaryButton onClick={() => void retryFailed(latest.id)}>
+              {t('links.retryFailed', { count: failed.length })}
+            </SecondaryButton>
           )}
           <Counter>{done}/{total}</Counter>
           {hint && <Muted>{hint}</Muted>}
@@ -136,7 +140,7 @@ export function LinksPage() {
       </Section>
 
       <FlexSection>
-        <PanelLabel>下载队列</PanelLabel>
+        <PanelLabel>{t('links.queueLabel')}</PanelLabel>
         <QueueList>
           {queue.map((it, i) => (
             <ListRow key={`${it.id}-${i}`}>
@@ -147,7 +151,7 @@ export function LinksPage() {
             </ListRow>
           ))}
           {queue.length === 0 && (
-            <EmptyState title={hint || '还没有队列'} hint="贴入链接或填写店铺后开始归档" />
+            <EmptyState title={hint || t('links.emptyTitle')} hint={t('links.emptyHint')} />
           )}
         </QueueList>
       </FlexSection>

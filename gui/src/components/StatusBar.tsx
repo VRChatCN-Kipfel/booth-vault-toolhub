@@ -3,6 +3,7 @@
  */
 
 import { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { useUiStore } from '../store/uiStore';
 import { useUpdateStore } from '../store/updateStore';
@@ -92,6 +93,7 @@ function statusBarKey(tasks: Record<string, TaskRecord>): string {
 }
 
 export function StatusBar() {
+  const { t } = useTranslation(['nav', 'common']);
   const status = useUiStore((s) => s.status);
   const goTo = useUiStore((s) => s.goTo);
   const info = useUpdateStore((s) => s.info);
@@ -111,24 +113,24 @@ export function StatusBar() {
       <StatusText>{status || '\u00A0'}</StatusText>
       {n > 0 && (
         <TextButton type="button" onClick={() => setOpen((v) => !v)}>
-          {n} 个任务进行中
+          {t('nav:statusBar.runningTasks', { count: n })}
         </TextButton>
       )}
       {n === 0 && list.length > 0 && (
         <TextButton type="button" onClick={() => setOpen((v) => !v)}>
-          {list.length} 个任务可重试
+          {t('nav:statusBar.retryableTasks', { count: list.length })}
         </TextButton>
       )}
       {info?.has_update && (
         <TextButton type="button" onClick={() => goTo('settings')}>
-          {info.remote_version} 可更新
+          {t('nav:statusBar.updateAvailable', { version: info.remote_version })}
         </TextButton>
       )}
       {open && (
         <Pop>
-          {list.length === 0 && <PopRow>没有进行中的任务</PopRow>}
-          {list.map(([id, t]) => {
-            const dl = isDownloadKind(t.kind);
+          {list.length === 0 && <PopRow>{t('nav:statusBar.noRunningTasks')}</PopRow>}
+          {list.map(([id, tItem]) => {
+            const dl = isDownloadKind(tItem.kind);
             return (
               <PopRow
                 key={id}
@@ -142,9 +144,9 @@ export function StatusBar() {
                     : undefined
                 }
               >
-                <span className="lab">{t.label}</span>
-                <span className="meta">{taskProgressLabel(t)}</span>
-                {t.status === 'running' && (
+                <span className="lab">{tItem.label}</span>
+                <span className="meta">{taskProgressLabel(tItem)}</span>
+                {tItem.status === 'running' && (
                   <TextButton
                     type="button"
                     onClick={(e) => {
@@ -152,10 +154,10 @@ export function StatusBar() {
                       void cancelTask(id);
                     }}
                   >
-                    取消
+                    {t('common:actions.cancel')}
                   </TextButton>
                 )}
-                {t.status === 'done' && failedItems(t).length > 0 && (
+                {tItem.status === 'done' && failedItems(tItem).length > 0 && (
                   <TextButton
                     type="button"
                     onClick={(e) => {
@@ -163,13 +165,13 @@ export function StatusBar() {
                       void retryFailed(id);
                     }}
                   >
-                    重试
+                    {t('common:actions.retry')}
                   </TextButton>
                 )}
               </PopRow>
             );
           })}
-          {list.some(([, t]) => isDownloadKind(t.kind)) && (
+          {list.some(([, tItem]) => isDownloadKind(tItem.kind)) && (
             <PopFooter>
               <TextButton
                 type="button"
@@ -178,7 +180,7 @@ export function StatusBar() {
                   goTo('downloads');
                 }}
               >
-                前往下载管理
+                {t('nav:statusBar.openDownloads')}
               </TextButton>
             </PopFooter>
           )}

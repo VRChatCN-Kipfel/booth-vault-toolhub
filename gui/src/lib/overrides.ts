@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import i18n from '../i18n';
 import { useAppConfigStore } from '../store/appConfigStore';
 import { useUiStore } from '../store/uiStore';
 import { showUndo } from '../store/undoStore';
@@ -57,7 +58,7 @@ function configFingerprint(): string {
 
 function assertSameLibrary(fingerprint: string): void {
   if (configFingerprint() !== fingerprint) {
-    throw new Error('归档目录已切换，本次修改已停止，请在当前库中重试');
+    throw new Error(i18n.t('tasks:overrides.librarySwitched'));
   }
 }
 
@@ -166,7 +167,7 @@ function restoreSnapshot(item: EffectiveItem, snapshot: OverrideSnapshot): UserO
 async function latestItem(base: string | null, itemId: string): Promise<EffectiveItem> {
   const item = await invoke<EffectiveItem | null>('vault_get_item', { base, itemId });
   if (!item) {
-    throw new Error(`商品 #${itemId} 尚未进入可写索引，请先刷新画廊`);
+    throw new Error(i18n.t('tasks:overrides.notIndexed', { itemId }));
   }
   return item;
 }
@@ -185,13 +186,14 @@ function errorText(error: unknown): string {
 }
 
 function defaultMessage(patch: OverridesPatch, count: number): string {
-  if (count === 1 && patch.tags !== undefined) return '已更新标签';
-  const suffix = count > 1 ? `（${count} 项）` : '';
-  if (patch.category !== undefined) return `已更新分类${suffix}`;
-  if (patch.subCategory !== undefined) return `已更新小类${suffix}`;
-  if (patch.isAdult !== undefined) return `已更新年龄分级${suffix}`;
-  if (patch.note !== undefined) return `已更新备注${suffix}`;
-  return `已更新标签${suffix}`;
+  if (count === 1 && patch.tags !== undefined) return i18n.t('tasks:overrides.updatedTags');
+  let label: string;
+  if (patch.category !== undefined) label = i18n.t('tasks:overrides.updatedField.category');
+  else if (patch.subCategory !== undefined) label = i18n.t('tasks:overrides.updatedField.subCategory');
+  else if (patch.isAdult !== undefined) label = i18n.t('tasks:overrides.updatedField.isAdult');
+  else if (patch.note !== undefined) label = i18n.t('tasks:overrides.updatedField.note');
+  else label = i18n.t('tasks:overrides.updatedField.tags');
+  return count > 1 ? i18n.t('tasks:overrides.updatedWithCount', { label, count }) : label;
 }
 
 async function undoSnapshots(
@@ -209,7 +211,7 @@ async function undoSnapshots(
         assertSameLibrary(fingerprint);
         const current = await latestItem(base, snapshot.itemId);
         if (current.meta.root_key !== snapshot.rootKey) {
-          throw new Error('藏品已不属于原归档库');
+          throw new Error(i18n.t('tasks:overrides.notInOriginalLibrary'));
         }
         if (!patchStillCurrent(current, snapshot)) {
           skippedCount += 1;
@@ -218,20 +220,23 @@ async function undoSnapshots(
         await writeOverrides(base, snapshot.itemId, restoreSnapshot(current, snapshot));
         restoredCount += 1;
       } catch (error) {
-        failures.push(`#${snapshot.itemId}：${errorText(error)}`);
+        failures.push(`#${snapshot.itemId}: ${errorText(error)}`);
       }
     }
 
     try {
       await refreshIfCurrent(base, fingerprint);
     } catch (error) {
-      failures.push(`刷新列表失败：${errorText(error)}`);
+      failures.push(i18n.t('tasks:overrides.refreshFailed', { error: errorText(error) }));
     }
 
-    const parts = [`已撤销 ${restoredCount} 项修改`];
-    if (skippedCount > 0) parts.push(`${skippedCount} 项已再次修改，未覆盖`);
-    if (failures.length > 0) parts.push(`${failures.length} 项失败：${failures[0]}`);
-    useUiStore.getState().setStatus(parts.join('；'));
+    const parts = [i18n.t('tasks:overrides.undoDone', { count: restoredCount })];
+    if (skippedCount > 0) parts.push(i18n.t('tasks:overrides.undoSkipped', { count: skippedCount }));
+    if (failures.length > 0) {
+      parts.push(i18n.t('tasks:overrides.undoFailed', { count: failures.length, error: failures[0] }));
+    }
+    const sep = i18n.resolvedLanguage?.startsWith('en') ? '; ' : '；';
+    useUiStore.getState().setStatus(parts.join(sep));
     return failures.length === 0;
   });
 }
@@ -245,7 +250,7 @@ async function mutate(
     const items = [...new Map(inputItems.map((item) => [item.meta.item_id, item])).values()];
     if (items.length === 0) return false;
     if (new Set(items.map((item) => item.meta.root_key)).size > 1) {
-      useUiStore.getState().setStatus('不能跨归档库批量修改，请重新选择同一库中的藏品');
+      useUiStore.getState().setStatus(i18n.t('tasks:overrides.crossLibrary'));
       return false;
     }
 
@@ -262,7 +267,7 @@ async function mutate(
           assertSameLibrary(fingerprint);
           const current = await latestItem(base, item.meta.item_id);
           if (current.meta.root_key !== rootKey) {
-            throw new Error('藏品不属于当前归档库');
+            throw new Error(i18n.t('tasks:overrides.notInCurrentLibrary'));
           }
           const patch = typeof resolver === 'function' ? resolver(current) : resolver;
           staticPatch = patch;
@@ -280,7 +285,7 @@ async function mutate(
             expected: next,
           });
         } catch (error) {
-          failures.push(`#${item.meta.item_id}：${errorText(error)}`);
+          failures.push(`#${item.meta.item_id}: ${errorText(error)}`);
         }
       }
 
@@ -288,11 +293,13 @@ async function mutate(
         try {
           await refreshIfCurrent(base, fingerprint);
         } catch (error) {
-          failures.push(`刷新列表失败：${errorText(error)}`);
+          failures.push(i18n.t('tasks:overrides.refreshFailed', { error: errorText(error) }));
         }
         if (snapshots.some((snapshot) => snapshot.touched.length > 0)) {
           let message = options.message ?? defaultMessage(staticPatch ?? {}, snapshots.length);
-          if (failures.length > 0) message += `；${failures.length} 项失败`;
+          if (failures.length > 0) {
+            message = i18n.t('tasks:overrides.withFailures', { label: message, count: failures.length });
+          }
           showUndo(message, async () => {
             await undoSnapshots(snapshots, base, fingerprint);
           });
@@ -301,14 +308,23 @@ async function mutate(
 
       if (failures.length > 0) {
         useUiStore.getState().setStatus(
-          `${snapshots.length > 0 ? `已修改 ${snapshots.length} 项；` : ''}${failures.length} 项未修改：${failures[0]}`,
+          snapshots.length > 0
+            ? i18n.t('tasks:overrides.partialModified', {
+                done: snapshots.length,
+                failed: failures.length,
+                error: failures[0],
+              })
+            : i18n.t('tasks:overrides.allFailed', {
+                failed: failures.length,
+                error: failures[0],
+              }),
         );
       } else if (snapshots.length === 0) {
-        useUiStore.getState().setStatus('内容没有变化');
+        useUiStore.getState().setStatus(i18n.t('tasks:overrides.noChange'));
       }
       return snapshots.length > 0;
     } catch (error) {
-      useUiStore.getState().setStatus(`保存覆写失败：${errorText(error)}`);
+      useUiStore.getState().setStatus(i18n.t('tasks:overrides.saveFailed', { error: errorText(error) }));
       return false;
     }
   });
@@ -332,7 +348,7 @@ export async function addTag(
   await mutate(
     items,
     (item) => ({ official: item.meta, tags: [...effectiveTags(item), value] }),
-    { ...options, message: options?.message ?? `已添加标签「${value}」` },
+    { ...options, message: options?.message ?? i18n.t('tasks:overrides.addedTag', { tag: value }) },
   );
 }
 
@@ -346,7 +362,7 @@ export async function removeTag(
   await mutate(
     items,
     (item) => ({ official: item.meta, tags: effectiveTags(item).filter((itemTag) => itemTag !== value) }),
-    { ...options, message: options?.message ?? `已删除标签「${value}」` },
+    { ...options, message: options?.message ?? i18n.t('tasks:overrides.removedTag', { tag: value }) },
   );
 }
 
@@ -357,12 +373,15 @@ export async function changeCategory(
 ): Promise<void> {
   const value = category.trim();
   if (!value) {
-    useUiStore.getState().setStatus('分类不能为空');
+    useUiStore.getState().setStatus(i18n.t('tasks:overrides.emptyCategory'));
     return;
   }
   await mutate(
     items,
     { category: value },
-    { ...options, message: options?.message ?? `已将 ${items.length} 项分类改为「${value}」` },
+    {
+      ...options,
+      message: options?.message ?? i18n.t('tasks:overrides.changedCategory', { count: items.length, category: value }),
+    },
   );
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled, { keyframes } from 'styled-components';
 import { invoke } from '@tauri-apps/api/core';
 import {
@@ -62,29 +63,45 @@ interface CompletionItem {
   insert_text: string;
 }
 
+type SyntaxKey =
+  | 'and'
+  | 'or'
+  | 'exclude'
+  | 'name'
+  | 'shop'
+  | 'cat'
+  | 'sub'
+  | 'tag'
+  | 'desc'
+  | 'age'
+  | 'id'
+  | 'ext'
+  | 'status'
+  | 'phrase'
+  | 'group';
+
 interface SyntaxTip {
-  label: string;
+  key: SyntaxKey;
   example: string;
   insert: string;
-  hint?: string;
 }
 
 const SYNTAX_TIPS: SyntaxTip[] = [
-  { label: '与 (AND)', example: 'term1 term2', insert: ' ', hint: '空格默认且' },
-  { label: '或 (OR)', example: 'term1 OR term2', insert: 'OR ', hint: '必须大写 OR' },
-  { label: '排除', example: '-term', insert: '-' },
-  { label: '商品名', example: 'name:振袖', insert: 'name:' },
-  { label: '店铺名', example: 'shop:Memem', insert: 'shop:' },
-  { label: '分类', example: 'cat:3Dモデル', insert: 'cat:', hint: '支持中文/日文/自定义' },
-  { label: '小类', example: 'sub:3D衣装', insert: 'sub:' },
-  { label: '标签', example: 'tag:キプフェル', insert: 'tag:' },
-  { label: '简介', example: 'desc:lilToon', insert: 'desc:' },
-  { label: '年龄分级', example: 'age:all / age:adult', insert: 'age:all' },
-  { label: '商品 ID', example: 'id:9502788', insert: 'id:' },
-  { label: '文件格式', example: 'ext:unitypackage', insert: 'ext:' },
-  { label: '库健康状态', example: 'status:ok / missing / unindexed', insert: 'status:' },
-  { label: '含空格短语', example: '"white make up"', insert: '""' },
-  { label: '括号组合', example: 'A -(B OR C)', insert: '-()' },
+  { key: 'and', example: 'term1 term2', insert: ' ' },
+  { key: 'or', example: 'term1 OR term2', insert: 'OR ' },
+  { key: 'exclude', example: '-term', insert: '-' },
+  { key: 'name', example: 'name:振袖', insert: 'name:' },
+  { key: 'shop', example: 'shop:Memem', insert: 'shop:' },
+  { key: 'cat', example: 'cat:3Dモデル', insert: 'cat:' },
+  { key: 'sub', example: 'sub:3D衣装', insert: 'sub:' },
+  { key: 'tag', example: 'tag:キプフェル', insert: 'tag:' },
+  { key: 'desc', example: 'desc:lilToon', insert: 'desc:' },
+  { key: 'age', example: 'age:all / age:adult', insert: 'age:all' },
+  { key: 'id', example: 'id:9502788', insert: 'id:' },
+  { key: 'ext', example: 'ext:unitypackage', insert: 'ext:' },
+  { key: 'status', example: 'status:ok / missing / unindexed', insert: 'status:' },
+  { key: 'phrase', example: '"white make up"', insert: '""' },
+  { key: 'group', example: 'A -(B OR C)', insert: '-()' },
 ];
 
 const popoverIn = keyframes`
@@ -653,6 +670,7 @@ export function GalleryTopbar({
   filteredCount,
   className,
 }: GalleryTopbarProps) {
+  const { t } = useTranslation('gallery');
   const anchorRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [stripOpen, setStripOpen] = useState(true);
@@ -978,8 +996,8 @@ export function GalleryTopbar({
                   }
                 }
               }}
-              placeholder="搜索标题、店铺或语法：tag:衣装 shop:xxx status:missing"
-              aria-label="搜索藏品"
+              placeholder={t('topbar.searchPlaceholder')}
+              aria-label={t('topbar.searchAria')}
               aria-invalid={Boolean(queryError)}
             />
             {visibleQuery ? (
@@ -991,8 +1009,8 @@ export function GalleryTopbar({
                   setCompletions([]);
                   inputRef.current?.focus();
                 }}
-                aria-label="清空搜索"
-                title="清空搜索"
+                aria-label={t('topbar.clearSearch')}
+                title={t('topbar.clearSearch')}
               >
                 <X size={13} />
               </ClearBtn>
@@ -1007,24 +1025,24 @@ export function GalleryTopbar({
                 setSyntaxOpen((v) => !v);
                 setCompletions([]);
               }}
-              aria-label="搜索语法速查"
-              title="搜索语法速查"
+              aria-label={t('topbar.syntaxHelp')}
+              title={t('topbar.syntaxHelp')}
             >
               <Info size={14} />
             </HelpBtn>
           </SearchWrap>
 
           {queryChips.length > 0 && (
-            <QueryChipList aria-label="已固化搜索筛选">
+            <QueryChipList aria-label={t('topbar.pinnedChipsAria')}>
               {queryChips.map((chip) => (
                 <QueryChip
                   key={chip.id}
-                  title={`${chip.token} · 点击还原文字，Backspace 还原末尾胶囊`}
+                  title={t('topbar.chipTitle', { token: chip.token })}
                 >
                   <QueryChipRestore
                     type="button"
                     onClick={() => restoreChip(chip)}
-                    aria-label={`筛选 ${chip.token}，点击还原文字`}
+                    aria-label={t('topbar.chipRestoreAria', { token: chip.token })}
                   >
                     <span className="label">
                       <span className="field">{chip.negated ? `-${chip.field}` : chip.field}:</span>
@@ -1034,8 +1052,8 @@ export function GalleryTopbar({
                   <QueryChipRemove
                     type="button"
                     onClick={() => removeChip(chip)}
-                    aria-label={`移除筛选 ${chip.token}`}
-                    title="移除筛选"
+                    aria-label={t('topbar.chipRemoveAria', { token: chip.token })}
+                    title={t('topbar.chipRemoveTitle')}
                   >
                     <X size={11} aria-hidden />
                   </QueryChipRemove>
@@ -1045,31 +1063,31 @@ export function GalleryTopbar({
           )}
 
           {syntaxOpen && (
-            <GlassPopover role="dialog" data-bvt-popover="true" aria-label="搜索语法速查">
+            <GlassPopover role="dialog" data-bvt-popover="true" aria-label={t('topbar.syntaxHelp')}>
               <PopoverHead>
-                <span>结构化搜索语法（点击示例可直接填入）</span>
-                <span>Esc 关闭</span>
+                <span>{t('topbar.syntaxHeader')}</span>
+                <span>{t('topbar.syntaxClose')}</span>
               </PopoverHead>
               {SYNTAX_TIPS.map((tip) => (
                 <SyntaxRow
-                  key={tip.label}
+                  key={tip.key}
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => insertSyntaxSnippet(tip.insert)}
                 >
-                  <span className="lbl">{tip.label}</span>
+                  <span className="lbl">{t(`syntax.${tip.key}.label`)}</span>
                   <span className="code">{tip.example}</span>
-                  <span className="hint">{tip.hint ?? ''}</span>
+                  <span className="hint">{t(`syntax.${tip.key}.hint`, { defaultValue: '' })}</span>
                 </SyntaxRow>
               ))}
             </GlassPopover>
           )}
 
           {!syntaxOpen && completions.length > 0 && (
-            <GlassPopover role="listbox" data-bvt-popover="true" aria-label="搜索建议">
+            <GlassPopover role="listbox" data-bvt-popover="true" aria-label={t('topbar.completionsAria')}>
               <PopoverHead>
-                <span>候选补全（↑↓ 选择 · Tab / Enter 固化）</span>
-                <span>{completions.length} 项</span>
+                <span>{t('topbar.completionsHeader')}</span>
+                <span>{t('topbar.completionsCount', { count: completions.length })}</span>
               </PopoverHead>
               {completions.map((c, idx) => (
                 <CompRow
@@ -1096,7 +1114,7 @@ export function GalleryTopbar({
         <ControlsGroup>
           <AccentButton type="button" data-tour="intake" onClick={onOpenIntake} disabled={!onOpenIntake}>
             <Plus size={14} />
-            入库
+            {t('topbar.intake')}
           </AccentButton>
 
           {onRefresh && (
@@ -1104,8 +1122,8 @@ export function GalleryTopbar({
               type="button"
               onClick={onRefresh}
               disabled={migrationRunning}
-              aria-label="重扫本地目录索引"
-              title="重扫本地目录索引（刷新封面、体积与三件套状态）"
+              aria-label={t('topbar.rescanAria')}
+              title={t('topbar.rescanTitle')}
             >
               <RefreshCw size={14} />
             </IconToggleBtn>
@@ -1114,23 +1132,23 @@ export function GalleryTopbar({
           <SortSelect
             value={sortOrder}
             onChange={(e) => setSortOrder(e.target.value as SortOrder)}
-            aria-label="排序方式"
-            title="排序方式"
+            aria-label={t('topbar.sortAria')}
+            title={t('topbar.sortAria')}
           >
             {SORT_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
-                {opt.label}
+                {t(`sort.${opt.value}`)}
               </option>
             ))}
           </SortSelect>
 
-          <SegGroup role="group" aria-label="视图模式">
+          <SegGroup role="group" aria-label={t('topbar.viewModeAria')}>
             <SegBtn
               type="button"
               $active={viewMode === 'grid'}
               onClick={() => setViewMode('grid')}
-              aria-label="封面网格"
-              title="封面网格"
+              aria-label={t('topbar.viewGrid')}
+              title={t('topbar.viewGrid')}
             >
               <LayoutGrid size={14} />
             </SegBtn>
@@ -1138,21 +1156,21 @@ export function GalleryTopbar({
               type="button"
               $active={viewMode === 'list'}
               onClick={() => setViewMode('list')}
-              aria-label="紧凑列表"
-              title="紧凑列表"
+              aria-label={t('topbar.viewList')}
+              title={t('topbar.viewList')}
             >
               <List size={14} />
             </SegBtn>
           </SegGroup>
 
-          <ZoomWrap $disabled={viewMode !== 'grid'} title={`卡片宽度 ${cardWidth}px`}>
+          <ZoomWrap $disabled={viewMode !== 'grid'} title={t('topbar.cardWidthTitle', { width: cardWidth })}>
             <RangeInput
               min={CARD_WIDTH_MIN}
               max={CARD_WIDTH_MAX}
               step={4}
               value={cardWidth}
               onChange={(e) => setCardWidth(Number(e.target.value))}
-              aria-label="封面缩放"
+              aria-label={t('topbar.cardZoomAria')}
             />
           </ZoomWrap>
 
@@ -1160,8 +1178,8 @@ export function GalleryTopbar({
             type="button"
             $active={stripOpen}
             onClick={() => setStripOpen((v) => !v)}
-            aria-label={stripOpen ? '收起快捷筛选' : '展开快捷筛选'}
-            title={stripOpen ? '收起快捷筛选' : '展开快捷筛选'}
+            aria-label={stripOpen ? t('topbar.collapseFilters') : t('topbar.expandFilters')}
+            title={stripOpen ? t('topbar.collapseFilters') : t('topbar.expandFilters')}
           >
             <SlidersHorizontal size={14} />
             {!stripOpen && hasAnyQuickFilter && <ActiveDot aria-hidden />}
@@ -1171,8 +1189,8 @@ export function GalleryTopbar({
             type="button"
             $active={inspectorOpen}
             onClick={toggleInspector}
-            aria-label={inspectorOpen ? '收起右侧检视栏' : '展开右侧检视栏'}
-            title={inspectorOpen ? '收起右侧检视栏' : '展开右侧检视栏'}
+            aria-label={inspectorOpen ? t('topbar.collapseInspector') : t('topbar.expandInspector')}
+            title={inspectorOpen ? t('topbar.collapseInspector') : t('topbar.expandInspector')}
           >
             {inspectorOpen ? <PanelRightClose size={15} /> : <PanelRight size={15} />}
             {activeDownloads > 0 && <CountBadge>{activeDownloads}</CountBadge>}
@@ -1183,24 +1201,24 @@ export function GalleryTopbar({
       {queryError && (
         <QueryErrorRow role="alert">
           <AlertCircle size={13} aria-hidden />
-          <span>查询语法错误：{queryError}</span>
+          <span>{t('topbar.queryError', { error: queryError })}</span>
         </QueryErrorRow>
       )}
 
       {stripOpen && (
-        <PillStrip aria-label="快捷筛选">
+        <PillStrip aria-label={t('topbar.quickFiltersAria')}>
           <Pill
             type="button"
             $active={allAgeActive}
             onClick={() => setQuery(toggleFieldToken(query, 'age:all'))}
           >
             <ShieldCheck size={12} />
-            全年龄
+            {t('topbar.filterAllAges')}
           </Pill>
 
           <Pill type="button" $active={hideAdult} onClick={() => setHideAdult(!hideAdult)}>
             <EyeOff size={12} />
-            隐藏 R-18
+            {t('topbar.filterHideAdult')}
           </Pill>
 
           <Pill
@@ -1209,7 +1227,7 @@ export function GalleryTopbar({
             $tone="warn"
             onClick={() => setQuickFilter(quickFilter === 'missing' ? 'all' : 'missing')}
           >
-            缺三件套
+            {t('topbar.filterMissing')}
             {missingCount > 0 && <span className="cnt">{missingCount}</span>}
           </Pill>
 
@@ -1218,13 +1236,13 @@ export function GalleryTopbar({
             $active={quickFilter === 'unindexed'}
             onClick={() => setQuickFilter(quickFilter === 'unindexed' ? 'all' : 'unindexed')}
           >
-            待补齐
+            {t('topbar.filterUnindexed')}
             {unindexedCount > 0 && <span className="cnt">{unindexedCount}</span>}
           </Pill>
 
           {categoryFilter && (
             <Pill type="button" $active onClick={() => setCategoryFilter(null)}>
-              类目：{categoryFilter}
+              {t('topbar.filterCategory', { category: categoryFilter })}
               <X size={11} />
             </Pill>
           )}
@@ -1241,7 +1259,7 @@ export function GalleryTopbar({
                     type="button"
                     $active={active}
                     onClick={() => setQuery(toggleFieldToken(query, token))}
-                    title={`切换筛选 ${token}`}
+                    title={t('topbar.tagToggleTitle', { token })}
                   >
                     #{tag}
                     <span className="cnt">{count}</span>
@@ -1253,7 +1271,7 @@ export function GalleryTopbar({
 
           {filteredCount !== undefined && (
             <CountMeta>
-              {filteredCount} / {items.length} 件
+              {t('topbar.filteredCount', { filtered: filteredCount, total: items.length })}
             </CountMeta>
           )}
         </PillStrip>

@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 import { useAppConfigStore } from '../store/appConfigStore';
 import { itemAbsPath, type EffectiveItem } from '../store/vaultStore';
 import { runTask } from './task';
@@ -10,7 +11,7 @@ export function repairItems(items: EffectiveItem[]): Promise<void> {
     const { boothRoot, defaultBoothRoot } = useAppConfigStore.getState();
     const root = boothRoot || defaultBoothRoot;
     if (!root) {
-      useUiStore.getState().setStatus('请先在设置页确认归档目录');
+      useUiStore.getState().setStatus(i18n.t('tasks:repair.noRootForRepair'));
       return;
     }
     const seen = new Set<string>();
@@ -24,10 +25,10 @@ export function repairItems(items: EffectiveItem[]): Promise<void> {
     try {
       await runTask('repair_icons', { dirs }, {
         kind: 'audit_fix',
-        label: `修复三件套 · ${dirs.length} 项`,
+        label: i18n.t('tasks:repair.repairLabel', { count: dirs.length }),
       });
     } catch (error) {
-      useUiStore.getState().setStatus(`修复失败：${String(error)}`);
+      useUiStore.getState().setStatus(i18n.t('tasks:repair.repairFailed', { error: String(error) }));
     }
   });
   return repairQueue;

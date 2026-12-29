@@ -6,6 +6,7 @@
  */
 
 import { useRef, type ChangeEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { MOTIF_DEFAULT, MOTIF_MAX, useThemeStore } from '../store/themeStore';
 import { Muted, PanelLabel, RangeInput, Row, SecondaryButton, TextButton } from './ui';
@@ -38,6 +39,7 @@ const Hidden = styled.input`
 `;
 
 export function MotifSetting() {
+  const { t } = useTranslation(['settings']);
   const { motifOpacity, motifImage, setMotifOpacity, setMotifImage } = useThemeStore();
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -47,39 +49,56 @@ export function MotifSetting() {
     e.target.value = '';
     if (!file) return;
     if (!file.type.startsWith('image/')) {
-      void error('换图失败', '请选择图片文件。');
+      void error(t('settings:appearance.motifErrTitle'), t('settings:appearance.motifErrType'));
       return;
     }
     if (file.size > MAX_BYTES) {
-      void error('图片过大', `请选择小于 ${MAX_BYTES / 1024 / 1024} MB 的图片。`);
+      void error(
+        t('settings:appearance.motifErrSizeTitle'),
+        t('settings:appearance.motifErrSize', { maxMb: MAX_BYTES / 1024 / 1024 }),
+      );
       return;
     }
     const reader = new FileReader();
     reader.onload = () => setMotifImage(String(reader.result));
-    reader.onerror = () => void error('换图失败', '读取图片失败。');
+    reader.onerror = () => void error(t('settings:appearance.motifErrTitle'), t('settings:appearance.motifErrRead'));
     reader.readAsDataURL(file);
   }
 
   return (
     <Wrap>
-      <PanelLabel extra={<Value>{Math.round(motifOpacity * 100)}%</Value>}>背景花纹</PanelLabel>
-      <Muted>侧栏纹样的浓淡；调到 0 即纯色。</Muted>
+      <PanelLabel extra={<Value>{Math.round(motifOpacity * 100)}%</Value>}>
+        {t('settings:appearance.motifTitle')}
+      </PanelLabel>
+      <Muted>{t('settings:appearance.motifHint')}</Muted>
       <Slider>
         <RangeInput
           min={0}
           max={Math.round(MOTIF_MAX * 100)}
           step={1}
           value={Math.round(motifOpacity * 100)}
-          aria-label="背景花纹浓淡"
+          aria-label={t('settings:appearance.motifAriaLabel')}
           onChange={(e) => setMotifOpacity(Number(e.target.value) / 100)}
         />
       </Slider>
       <Row>
-        <SecondaryButton onClick={() => fileRef.current?.click()}>更换图片</SecondaryButton>
-        {motifImage && <TextButton onClick={() => setMotifImage(null)}>恢复自带纹样</TextButton>}
-        <Muted>{motifImage ? '正在用自定义图片' : '正在用主题自带纹样'}</Muted>
+        <SecondaryButton onClick={() => fileRef.current?.click()}>
+          {t('settings:appearance.motifChange')}
+        </SecondaryButton>
+        {motifImage && (
+          <TextButton onClick={() => setMotifImage(null)}>
+            {t('settings:appearance.motifResetImage')}
+          </TextButton>
+        )}
+        <Muted>
+          {motifImage
+            ? t('settings:appearance.motifCustomActive')
+            : t('settings:appearance.motifDefaultActive')}
+        </Muted>
         {motifOpacity !== MOTIF_DEFAULT && (
-          <TextButton onClick={() => setMotifOpacity(MOTIF_DEFAULT)}>浓淡复位</TextButton>
+          <TextButton onClick={() => setMotifOpacity(MOTIF_DEFAULT)}>
+            {t('settings:appearance.motifResetOpacity')}
+          </TextButton>
         )}
       </Row>
       <Hidden ref={fileRef} type="file" accept="image/*" onChange={onPick} />

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
@@ -125,6 +126,7 @@ const TERMINAL_JOB_STATES = new Set([
 const UNINDEXED_PREVIEW_LIMIT = 60;
 
 export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps) {
+  const { t } = useTranslation('tasks');
   const boothRoot = useAppConfigStore((s) => s.boothRoot);
   const defaultBoothRoot = useAppConfigStore((s) => s.defaultBoothRoot);
   const cookie = useAppConfigStore((s) => s.cookie);
@@ -183,10 +185,10 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
   const openBoothPage = useCallback(
     (itemId: string) => {
       void openUrl(boothItemUrl(itemId)).catch((err) => {
-        setStatus(`打开链接失败：${String(err)}`);
+        setStatus(t('updates.openUrlFailed', { error: String(err) }));
       });
     },
-    [setStatus],
+    [setStatus, t],
   );
 
   const stopPolling = useCallback(() => {
@@ -253,7 +255,9 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
       byId.set(id, {
         id,
         title: item.meta.title || id,
-        badge: hasMissingFree ? `缺 ${item.meta.missing_free_count} 免费文件` : '可更新',
+        badge: hasMissingFree
+          ? t('updates.remote.badgeMissingFree', { count: item.meta.missing_free_count })
+          : t('updates.remote.badgeUpdateable'),
         detail: verPair,
         folder: effectiveRoot ? itemAbsPath(effectiveRoot, item) : undefined,
       });
@@ -263,13 +267,13 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
       byId.set(taskItem.id, {
         id: taskItem.id,
         title: taskItem.message || taskItem.id,
-        badge: '可更新',
+        badge: t('updates.remote.badgeUpdateable'),
         detail: '',
         folder: taskItem.path,
       });
     }
     return [...byId.values()];
-  }, [outdatedItems, versionTask?.task.items, effectiveRoot]);
+  }, [outdatedItems, versionTask?.task.items, effectiveRoot, t]);
 
   const verTask = versionTask?.task;
   const verPct =
@@ -285,10 +289,10 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
     try {
       await runTask('version_audit', { base: effectiveBase }, {
         kind: 'version_audit',
-        label: '版本巡检',
+        label: t('updates.remote.auditLabel'),
       });
     } catch (err) {
-      setStatus(`启动版本巡检失败：${String(err)}`);
+      setStatus(t('updates.remote.auditFailed', { error: String(err) }));
     } finally {
       setStartingVer(false);
     }
@@ -297,17 +301,20 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
   const handleBackfill = async (folders: string[]) => {
     if (folders.length === 0 || backfillRunning) return;
     if (!cookie.trim()) {
-      void information('需要 Cookie', '免费文件补全需要登录 Cookie，请先前往设置页填写。');
+      void information(t('updates.cookieRequiredTitle'), t('updates.cookieRequiredBody'));
       return;
     }
     setStartingBackfill(true);
     try {
       await runTask('backfill_free', { folders, cookie: cookie || null }, {
         kind: 'backfill_free',
-        label: folders.length === 1 ? '补免费文件' : `补免费文件 · ${folders.length} 项`,
+        label:
+          folders.length === 1
+            ? t('updates.remote.backfillLabelOne')
+            : t('updates.remote.backfillLabelMany', { count: folders.length }),
       });
     } catch (err) {
-      setStatus(`补全免费文件失败：${String(err)}`);
+      setStatus(t('updates.remote.backfillFailed', { error: String(err) }));
     } finally {
       setStartingBackfill(false);
     }
@@ -348,13 +355,25 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
             stopPolling();
             setEnrichJob(null);
             if (st.state === 'rate_limited') {
-              setStatus(`元数据补齐因风控暂停：${st.error || '请稍后重试'}`);
+              setStatus(
+                t('updates.enrich.rateLimited', {
+                  error: st.error || t('updates.enrich.rateLimitedFallback'),
+                }),
+              );
             } else if (st.state === 'cancelled') {
-              setStatus('已取消元数据补齐');
+              setStatus(t('updates.enrich.cancelled'));
             } else if (st.state === 'failed' || st.state === 'error') {
-              setStatus(`元数据补齐失败：${st.error || st.message || '请检查网络状态'}`);
+              setStatus(
+                t('updates.enrich.failed', {
+                  error: st.error || st.message || t('updates.enrich.failedFallback'),
+                }),
+              );
             } else {
-              const summary = `元数据补齐完成：成功 ${st.succeeded ?? st.done}，跳过 ${st.skipped ?? 0}，失败 ${st.failed}`;
+              const summary = t('updates.enrich.doneSummary', {
+                succeeded: st.succeeded ?? st.done,
+                skipped: st.skipped ?? 0,
+                failed: st.failed,
+              });
               setStatus(summary);
             }
             void loadItems(effectiveBase, { silent: true });
@@ -362,11 +381,11 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
         } catch (err) {
           stopPolling();
           setEnrichJob(null);
-          setStatus(`查询补齐任务失败：${String(err)}`);
+          setStatus(t('updates.enrich.queryFailed', { error: String(err) }));
         }
       }, 500);
     } catch (err) {
-      setStatus(`启动元数据补齐失败：${String(err)}`);
+      setStatus(t('updates.enrich.startFailed', { error: String(err) }));
     }
   };
 
@@ -377,9 +396,9 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
     setEnrichJob(null);
     try {
       await invoke('vault_cancel_job', { jobId });
-      setStatus('已取消元数据补齐');
+      setStatus(t('updates.enrich.cancelled'));
     } catch (err) {
-      setStatus(`取消元数据补齐失败：${String(err)}`);
+      setStatus(t('updates.enrich.cancelFailed', { error: String(err) }));
     }
   };
 
@@ -397,8 +416,8 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
   return (
     <PageShell>
       <PageTitle
-        title="更新提醒"
-        desc="集中查看远端版本更新、缺失免费文件、缺失三件套与待补齐元数据。"
+        title={t('updates.title')}
+        desc={t('updates.desc')}
         actions={
           <Row>
             <SecondaryButton
@@ -407,11 +426,11 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
               onClick={() => void loadItems(effectiveBase, { silent: false })}
             >
               <RefreshCw size={14} aria-hidden />
-              刷新
+              {t('updates.refresh')}
             </SecondaryButton>
             <SecondaryButton type="button" onClick={() => navigate('audit')}>
               <ClipboardCheck size={14} aria-hidden />
-              目录巡检
+              {t('updates.goToAudit')}
             </SecondaryButton>
           </Row>
         }
@@ -421,11 +440,11 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
         <PanelLabel
           extra={
             <Badge kind={updateRows.length > 0 ? 'warn' : 'ok'}>
-              {updateRows.length} 项
+              {t('updates.countBadge', { count: updateRows.length })}
             </Badge>
           }
         >
-          远端更新 / 缺失免费文件
+          {t('updates.remote.title')}
         </PanelLabel>
         <Row>
           <AccentButton
@@ -433,11 +452,11 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
             disabled={verRunning || !effectiveRoot}
             onClick={() => void handleVersionAudit()}
           >
-            {verRunning ? '检查中…' : '检查远端更新'}
+            {verRunning ? t('updates.remote.checking') : t('updates.remote.check')}
           </AccentButton>
           {verRunning && versionTask && (
             <SecondaryButton type="button" onClick={() => void cancelTask(versionTask.id)}>
-              取消
+              {t('updates.actions.cancel')}
             </SecondaryButton>
           )}
           <SecondaryButton
@@ -445,16 +464,18 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
             disabled={backfillRunning || backfillFolders.length === 0}
             onClick={() => void handleBackfill(backfillFolders)}
           >
-            {backfillRunning ? '补全中…' : `全部补免费文件（${backfillFolders.length}）`}
+            {backfillRunning
+              ? t('updates.remote.backfilling')
+              : t('updates.remote.backfillAll', { count: backfillFolders.length })}
           </SecondaryButton>
           {backfillRunning && backfillTask && (
             <SecondaryButton type="button" onClick={() => void cancelTask(backfillTask.id)}>
-              取消
+              {t('updates.actions.cancel')}
             </SecondaryButton>
           )}
           <Muted>
             {verTask?.status === 'done'
-              ? `上次巡检发现 ${verTask.updateable || updateRows.length} 项可更新`
+              ? t('updates.remote.lastResult', { count: verTask.updateable || updateRows.length })
               : verRunning
                 ? `${verTask?.done ?? 0} / ${verTask?.total ?? 0}`
                 : ''}
@@ -468,8 +489,8 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
         <FeedList>
           {updateRows.length === 0 ? (
             <EmptyState
-              title="暂无待更新藏品"
-              hint="点击「检查远端更新」比对远程免费文件与本地版本。"
+              title={t('updates.remote.emptyTitle')}
+              hint={t('updates.remote.emptyHint')}
             />
           ) : (
             updateRows.map((row) => (
@@ -485,15 +506,15 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
                       disabled={backfillRunning}
                       onClick={() => void handleBackfill([row.folder!])}
                     >
-                      补免费文件
+                      {t('updates.remote.backfillOne')}
                     </TextButton>
                   )}
                   <TextButton type="button" onClick={() => openInGallery(row.id)}>
-                    画廊定位
+                    {t('updates.actions.locateInGallery')}
                   </TextButton>
                   <TextButton type="button" onClick={() => openBoothPage(row.id)}>
                     <ExternalLink size={12} style={{ verticalAlign: '-2px', marginRight: 2 }} />
-                    BOOTH
+                    {t('updates.actions.booth')}
                   </TextButton>
                 </RowActions>
               </ListRow>
@@ -506,15 +527,15 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
         <PanelLabel
           extra={
             <Badge kind={missingItems.length > 0 ? 'warn' : 'ok'}>
-              {missingItems.length} 项
+              {t('updates.countBadge', { count: missingItems.length })}
             </Badge>
           }
         >
-          缺失三件套
+          {t('updates.threePiece.title')}
         </PanelLabel>
         <Row>
           {linux ? (
-            <Muted>当前系统无文件夹图标三件套，修复已隐藏。</Muted>
+            <Muted>{t('updates.threePiece.linuxHint')}</Muted>
           ) : (
             <AccentButton
               type="button"
@@ -522,23 +543,29 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
               onClick={() => void handleRepair(missingItems)}
             >
               <Wrench size={14} aria-hidden />
-              {repairRunning ? '修复中…' : `修复全部缺失（${missingItems.length}）`}
+              {repairRunning
+                ? t('updates.threePiece.repairing')
+                : t('updates.threePiece.repairAll', { count: missingItems.length })}
             </AccentButton>
           )}
           <SecondaryButton type="button" onClick={() => navigate('audit')}>
-            前往完整巡检
+            {t('updates.threePiece.goToFullAudit')}
           </SecondaryButton>
         </Row>
         <FeedList>
           {missingItems.length === 0 ? (
             <EmptyState
-              title="三件套完整"
-              hint="当前索引中的藏品均包含封面、图标与配置。"
+              title={t('updates.threePiece.emptyTitle')}
+              hint={t('updates.threePiece.emptyHint')}
             />
           ) : (
             missingItems.map((item) => (
               <ListRow key={item.meta.item_id}>
-                <Badge kind="warn">缺 {item.meta.missing_three_piece.join(' / ')}</Badge>
+                <Badge kind="warn">
+                  {t('updates.threePiece.badgeMissing', {
+                    items: item.meta.missing_three_piece.join(' / '),
+                  })}
+                </Badge>
                 <ItemId>#{item.meta.item_id}</ItemId>
                 <ItemTitle title={item.meta.title || item.meta.item_id}>
                   {item.meta.title || item.meta.item_id}
@@ -550,15 +577,15 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
                       disabled={repairRunning}
                       onClick={() => void handleRepair([item])}
                     >
-                      修复
+                      {t('updates.threePiece.repairOne')}
                     </TextButton>
                   )}
                   <TextButton type="button" onClick={() => openInGallery(item.meta.item_id)}>
-                    画廊定位
+                    {t('updates.actions.locateInGallery')}
                   </TextButton>
                   <TextButton type="button" onClick={() => void openItemFolder(item)}>
                     <FolderOpen size={12} style={{ verticalAlign: '-2px', marginRight: 2 }} />
-                    目录
+                    {t('updates.actions.folder')}
                   </TextButton>
                 </RowActions>
               </ListRow>
@@ -571,11 +598,11 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
         <PanelLabel
           extra={
             <Badge kind={unindexedItems.length > 0 ? 'wait' : 'ok'}>
-              {unindexedItems.length} 项
+              {t('updates.countBadge', { count: unindexedItems.length })}
             </Badge>
           }
         >
-          未索引元数据
+          {t('updates.enrich.title')}
         </PanelLabel>
         <Row>
           <AccentButton
@@ -586,25 +613,32 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
             }
           >
             <Sparkles size={14} aria-hidden />
-            {enrichJob ? '补齐中…' : `批量补齐元数据（${unindexedItems.length}）`}
+            {enrichJob
+              ? t('updates.enrich.running')
+              : t('updates.enrich.startAll', { count: unindexedItems.length })}
           </AccentButton>
           {enrichJob && (
             <SecondaryButton type="button" onClick={() => void handleCancelEnrich()}>
-              取消补齐
+              {t('updates.enrich.cancel')}
             </SecondaryButton>
           )}
-          <Muted>按限速顺序联网拉取标签、小类、年龄分级与发售时间，可随时取消。</Muted>
+          <Muted>{t('updates.enrich.hint')}</Muted>
         </Row>
         {enrichJob && (
           <JobStrip>
             <Row style={{ justifyContent: 'space-between' }}>
               <span>
-                正在补齐：
                 {enrichJob.status
-                  ? `${enrichJob.status.done} / ${enrichJob.status.total}（成功 ${enrichJob.status.succeeded ?? 0}，跳过 ${enrichJob.status.skipped ?? 0}，失败 ${enrichJob.status.failed}）`
-                  : '正在启动后台任务…'}
+                  ? t('updates.enrich.progress', {
+                      done: enrichJob.status.done,
+                      total: enrichJob.status.total,
+                      succeeded: enrichJob.status.succeeded ?? 0,
+                      skipped: enrichJob.status.skipped ?? 0,
+                      failed: enrichJob.status.failed,
+                    })
+                  : t('updates.enrich.starting')}
                 {enrichJob.status?.current_item_id
-                  ? ` · 当前 #${enrichJob.status.current_item_id}`
+                  ? t('updates.enrich.currentItem', { id: enrichJob.status.current_item_id })
                   : ''}
               </span>
               <span>{Math.round(enrichPct)}%</span>
@@ -617,8 +651,8 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
         <FeedList>
           {unindexedItems.length === 0 ? (
             <EmptyState
-              title="元数据已全部补齐"
-              hint="所有本地藏品均已具备联网元数据。"
+              title={t('updates.enrich.emptyTitle')}
+              hint={t('updates.enrich.emptyHint')}
             />
           ) : (
             <>
@@ -626,7 +660,7 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
                 <ListRow key={item.meta.item_id}>
                   <Badge kind="wait">
                     <ImageOff size={11} style={{ marginRight: 3 }} aria-hidden />
-                    待补齐
+                    {t('updates.enrich.badgePending')}
                   </Badge>
                   <ItemId>#{item.meta.item_id}</ItemId>
                   <ItemTitle title={item.meta.title || item.meta.item_id}>
@@ -638,13 +672,13 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
                       disabled={Boolean(enrichJob)}
                       onClick={() => void handleStartEnrich([item.meta.item_id])}
                     >
-                      补齐
+                      {t('updates.enrich.startOne')}
                     </TextButton>
                     <TextButton type="button" onClick={() => openInGallery(item.meta.item_id)}>
-                      画廊定位
+                      {t('updates.actions.locateInGallery')}
                     </TextButton>
                     <TextButton type="button" onClick={() => openBoothPage(item.meta.item_id)}>
-                      BOOTH
+                      {t('updates.actions.booth')}
                     </TextButton>
                   </RowActions>
                 </ListRow>
@@ -652,7 +686,9 @@ export function UpdatesPage({ onNavigate, onSelectInGallery }: UpdatesPageProps)
               {unindexedItems.length > UNINDEXED_PREVIEW_LIMIT && !showAllUnindexed && (
                 <ListRow style={{ justifyContent: 'center' }}>
                   <TextButton type="button" onClick={() => setShowAllUnindexed(true)}>
-                    展开剩余 {unindexedItems.length - UNINDEXED_PREVIEW_LIMIT} 项
+                    {t('updates.enrich.expandMore', {
+                      count: unindexedItems.length - UNINDEXED_PREVIEW_LIMIT,
+                    })}
                   </TextButton>
                 </ListRow>
               )}

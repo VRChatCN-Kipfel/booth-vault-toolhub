@@ -1,4 +1,5 @@
 import { openPath, revealItemInDir } from '@tauri-apps/plugin-opener';
+import i18n from '../i18n';
 import { useAppConfigStore } from '../store/appConfigStore';
 import { itemAbsPath, type EffectiveItem } from '../store/vaultStore';
 import { useUiStore } from '../store/uiStore';
@@ -8,7 +9,7 @@ export async function openItemFolder(item: EffectiveItem): Promise<void> {
   const root = boothRoot || defaultBoothRoot;
   const target = itemAbsPath(root, item);
   if (!target) {
-    useUiStore.getState().setStatus('未配置归档根目录，无法打开目录');
+    useUiStore.getState().setStatus(i18n.t('tasks:repair.noRootForOpen'));
     return;
   }
   try {
@@ -17,7 +18,7 @@ export async function openItemFolder(item: EffectiveItem): Promise<void> {
     try {
       await openPath(target);
     } catch (error) {
-      useUiStore.getState().setStatus(`打开目录失败：${String(error)}`);
+      useUiStore.getState().setStatus(i18n.t('tasks:repair.openFolderFailed', { error: String(error) }));
     }
   }
 }

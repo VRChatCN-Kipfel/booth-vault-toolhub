@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
+import i18n from '../i18n';
 import { useUiStore } from './uiStore';
 import { showUndo } from './undoStore';
 import { useVaultStore } from './vaultStore';
@@ -179,12 +180,12 @@ export const useListStore = create<ListStoreState>((set, get) => ({
         };
       });
       if (previous) {
-        showUndo(`已删除合集「${previous.name}」`, async () => {
+        showUndo(i18n.t('tasks:lists.deleted', { name: previous.name }), async () => {
           await get().upsertList(previous);
         });
       }
     } catch (err) {
-      const msg = `删除合集失败：${errorText(err)}`;
+      const msg = i18n.t('tasks:lists.deleteFailed', { error: errorText(err) });
       set({ error: msg });
       useUiStore.getState().setStatus(msg);
       throw err;
@@ -199,7 +200,7 @@ export const useListStore = create<ListStoreState>((set, get) => ({
     const existingSet = new Set(prevIds);
     const toAdd = dedupeIds(itemIds).filter((id) => !existingSet.has(id));
     if (toAdd.length === 0) {
-      useUiStore.getState().setStatus(`所选藏品已在「${target.name}」中`);
+      useUiStore.getState().setStatus(i18n.t('tasks:lists.alreadyInList', { name: target.name }));
       return 0;
     }
 
@@ -211,18 +212,21 @@ export const useListStore = create<ListStoreState>((set, get) => ({
 
     try {
       await get().upsertList(updated);
-      showUndo(`已将 ${toAdd.length} 项加入「${target.name}」`, async () => {
-        const current = get().lists.find((l) => l.id === listId);
-        if (!current || current.kind.type !== 'manual') return;
-        await get().upsertList({
-          ...current,
-          kind: { type: 'manual', item_ids: prevIds },
-          updated_at: nowSecs(),
-        });
-      });
+      showUndo(
+        i18n.t('tasks:lists.addedItems', { count: toAdd.length, name: target.name }),
+        async () => {
+          const current = get().lists.find((l) => l.id === listId);
+          if (!current || current.kind.type !== 'manual') return;
+          await get().upsertList({
+            ...current,
+            kind: { type: 'manual', item_ids: prevIds },
+            updated_at: nowSecs(),
+          });
+        },
+      );
       return toAdd.length;
     } catch (err) {
-      useUiStore.getState().setStatus(`加入合集失败：${errorText(err)}`);
+      useUiStore.getState().setStatus(i18n.t('tasks:lists.addFailed', { error: errorText(err) }));
       return 0;
     }
   },
@@ -243,7 +247,7 @@ export const useListStore = create<ListStoreState>((set, get) => ({
 
     try {
       await get().upsertList(updated);
-      showUndo(`已从「${target.name}」移出 1 项`, async () => {
+      showUndo(i18n.t('tasks:lists.removedItem', { name: target.name }), async () => {
         const current = get().lists.find((l) => l.id === listId);
         if (!current || current.kind.type !== 'manual') return;
         await get().upsertList({
@@ -254,7 +258,7 @@ export const useListStore = create<ListStoreState>((set, get) => ({
       });
       return true;
     } catch (err) {
-      useUiStore.getState().setStatus(`移出合集失败：${errorText(err)}`);
+      useUiStore.getState().setStatus(i18n.t('tasks:lists.removeFailed', { error: errorText(err) }));
       return false;
     }
   },

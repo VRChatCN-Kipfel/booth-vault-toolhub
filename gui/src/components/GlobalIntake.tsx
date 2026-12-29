@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { FileArchive, FolderInput, LoaderCircle } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
+import i18n from '../i18n';
 import { useAppConfigStore } from '../store/appConfigStore';
 import { useDeeplinkStore, type DeeplinkNotice } from '../store/deeplinkStore';
 import { useUiStore, type IntakeScanRow } from '../store/uiStore';
@@ -112,6 +114,7 @@ const DropHint = styled.div`
 `;
 
 export function GlobalIntake() {
+  const { t } = useTranslation(['tasks', 'common']);
   const boothRoot = useAppConfigStore((s) => s.boothRoot);
   const stageIntakePaths = useUiStore((s) => s.stageIntakePaths);
   const sendToLinks = useUiStore((s) => s.sendToLinks);
@@ -271,10 +274,11 @@ export function GlobalIntake() {
             useUiStore.setState({ pendingIntakePaths: null, pendingSearchPaths: [] });
             sendToLinks({ text: itemText, shop });
           }
-          if (result.errors?.length) setStatus(result.errors.join('；'));
-          else if (itemText || shop) setStatus('已识别粘贴内容，请在整理入库中确认');
+          const sep = i18n.resolvedLanguage?.startsWith('en') ? '; ' : '；';
+          if (result.errors?.length) setStatus(result.errors.join(sep));
+          else if (itemText || shop) setStatus(i18n.t('tasks:globalIntake.pasteRecognized'));
         } catch (error) {
-          setStatus(`粘贴识别失败：${String(error)}`);
+          setStatus(i18n.t('tasks:globalIntake.pasteFailed', { error: String(error) }));
         } finally {
           pasteRunning.current = false;
         }
@@ -289,8 +293,8 @@ export function GlobalIntake() {
   const byName = preview.rows.filter((row) => row.kind === 'search-by-name').length;
   const other = preview.rows.length - withId - byName;
   const title = preview.scanning
-    ? `正在识别 ${preview.paths.length} 个拖入项…`
-    : `松手即入库 ${preview.rows.length} 个文件：${withId} 个含 ID，${byName} 个将按名检索`;
+    ? t('tasks:globalIntake.scanningTitle', { count: preview.paths.length })
+    : t('tasks:globalIntake.readyTitle', { total: preview.rows.length, withId, byName });
 
   return createPortal(
     <Overlay className="bvt-glass" $visible={visible} role="status" aria-live="polite">
@@ -303,10 +307,10 @@ export function GlobalIntake() {
         <DropTitle>{title}</DropTitle>
         <DropHint>
           {preview.error
-            ? `即时预览未完成：${preview.error}。松手后仍可在工作台重试判定。`
+            ? t('tasks:globalIntake.errorHint', { error: preview.error })
             : other > 0
-              ? `另有 ${other} 个已在库、旁路文件或暂时无法判定。松手只打开工作台，不会立即移动文件。`
-              : '松手只打开整理入库工作台，不会立即移动或下载文件。'}
+              ? t('tasks:globalIntake.otherHint', { count: other })
+              : t('tasks:globalIntake.defaultHint')}
         </DropHint>
         <FileArchive size={20} color="var(--bvt-text3)" aria-hidden />
       </DropFrame>

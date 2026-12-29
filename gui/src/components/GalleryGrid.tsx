@@ -9,6 +9,7 @@ import {
   type MouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled, { css, keyframes } from 'styled-components';
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import { useDndMonitor, useDraggable } from '@dnd-kit/core';
@@ -481,6 +482,7 @@ const CoverCard = memo(function CoverCard({
   onOpenBooth,
   onInspect,
 }: CardItemProps) {
+  const { t } = useTranslation(['gallery', 'common']);
   const imgRef = useRef<HTMLImageElement>(null);
   const cardRef = useRef<HTMLElement>(null);
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } = useDraggable({
@@ -488,7 +490,7 @@ const CoverCard = memo(function CoverCard({
     data: { item },
     attributes: {
       role: 'button',
-      roleDescription: '可拖拽藏品',
+      roleDescription: t('gallery:grid.dragRole'),
       tabIndex: focusable ? 0 : -1,
     },
   });
@@ -542,7 +544,10 @@ const CoverCard = memo(function CoverCard({
       {...listeners}
       data-item-id={itemId}
       data-gallery-item={itemId}
-      aria-label={`${item.meta.title || itemId}，${item.meta.shop_name || '未知店铺'}；按 D 开始归类`}
+      aria-label={t('gallery:grid.cardAria', {
+        title: item.meta.title || itemId,
+        shop: item.meta.shop_name || t('common:status.unknownShop'),
+      })}
       aria-selected={selected}
       $active={active}
       $selected={selected}
@@ -585,10 +590,12 @@ const CoverCard = memo(function CoverCard({
             {missingCount > 0 && (
               <SemanticDot
                 $tone="warn"
-                title={`缺三件套：${item.meta.missing_three_piece.join('、')}`}
+                title={t('gallery:grid.missingThreePiece', {
+                  items: item.meta.missing_three_piece.join(', '),
+                })}
               />
             )}
-            {outdated && <SemanticDot $tone="accent" title="有可用更新或待补免费文件" />}
+            {outdated && <SemanticDot $tone="accent" title={t('gallery:grid.outdatedOrFree')} />}
           </StatusDots>
         )}
 
@@ -596,24 +603,24 @@ const CoverCard = memo(function CoverCard({
           <QuickIconBtn
             type="button"
             onClick={() => onOpenFolder(item)}
-            title="打开目录"
-            aria-label="打开目录"
+            title={t('gallery:grid.openFolder')}
+            aria-label={t('gallery:grid.openFolder')}
           >
             <FolderOpen size={14} />
           </QuickIconBtn>
           <QuickIconBtn
             type="button"
             onClick={() => onOpenBooth(itemId)}
-            title="打开 BOOTH 页面"
-            aria-label="打开 BOOTH 页面"
+            title={t('gallery:grid.openBooth')}
+            aria-label={t('gallery:grid.openBooth')}
           >
             <ExternalLink size={14} />
           </QuickIconBtn>
           <QuickIconBtn
             type="button"
             onClick={() => onInspect(itemId)}
-            title="检视详情"
-            aria-label="检视详情"
+            title={t('gallery:grid.inspect')}
+            aria-label={t('gallery:grid.inspect')}
           >
             <PanelRight size={14} />
           </QuickIconBtn>
@@ -622,8 +629,8 @@ const CoverCard = memo(function CoverCard({
 
       <CardMeta>
         <CardTitle title={item.meta.title || itemId}>{item.meta.title || itemId}</CardTitle>
-        <CardShop title={item.meta.shop_name || '未知店铺'}>
-          {item.meta.shop_name || '未知店铺'}
+        <CardShop title={item.meta.shop_name || t('common:status.unknownShop')}>
+          {item.meta.shop_name || t('common:status.unknownShop')}
         </CardShop>
       </CardMeta>
     </CardShell>
@@ -637,6 +644,7 @@ export function GalleryGrid({
   onItemDoubleClick,
   onOpenIntake,
 }: GalleryGridProps) {
+  const { t } = useTranslation(['gallery', 'common']);
   const scrollRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState(960);
@@ -861,10 +869,10 @@ export function GalleryGrid({
   const openBoothPage = useCallback(
     (id: string) => {
       void openUrl(boothItemUrl(id)).catch((err) => {
-        setStatus(`打开链接失败：${String(err)}`);
+        setStatus(t('gallery:grid.openLinkFailed', { error: String(err) }));
       });
     },
-    [setStatus],
+    [setStatus, t],
   );
 
   const inspectItem = useCallback((id: string) => {
@@ -1291,10 +1299,10 @@ export function GalleryGrid({
         {error && (
           <ErrorBanner role="alert" style={{ margin: '0 0 var(--bvt-s3)' }}>
             <AlertTriangle size={16} aria-hidden />
-            <span className="msg">索引服务异常：{error}</span>
+            <span className="msg">{t('gallery:grid.indexError', { error })}</span>
             <SecondaryButton type="button" onClick={handleRetry}>
               <RotateCw size={13} />
-              重试
+              {t('common:actions.retry')}
             </SecondaryButton>
           </ErrorBanner>
         )}
@@ -1303,11 +1311,15 @@ export function GalleryGrid({
           <InfoStrip style={{ margin: '0 0 var(--bvt-s3)' }}>
             {migration.running ? (
               <span>
-                正在增量同步本地索引：已迁移 {migration.migrated} 项
-                {migration.remaining > 0 ? `，剩余 ${migration.remaining} 项…` : '…'}
+                {migration.remaining > 0
+                  ? t('gallery:grid.migratingWithRemaining', {
+                      migrated: migration.migrated,
+                      remaining: migration.remaining,
+                    })
+                  : t('gallery:grid.migrating', { migrated: migration.migrated })}
               </span>
             ) : (
-              <span>当前正展示兼容索引，主索引完成同步后将自动切换。</span>
+              <span>{t('gallery:grid.fallbackIndex')}</span>
             )}
           </InfoStrip>
         )}
@@ -1327,25 +1339,25 @@ export function GalleryGrid({
           error ? null : items.length > 0 ? (
             <div>
               <EmptyState
-                title="没有符合筛选条件的商品"
-                hint="尝试清除搜索词、切换类目或调整快捷筛选条件。"
+                title={t('gallery:grid.emptyFilteredTitle')}
+                hint={t('gallery:grid.emptyFilteredHint')}
               />
               <EmptyActions>
                 <SecondaryButton type="button" onClick={resetFilters}>
-                  清除全部筛选
+                  {t('gallery:grid.clearFilters')}
                 </SecondaryButton>
               </EmptyActions>
             </div>
           ) : (
             <div>
               <EmptyState
-                title="画廊暂无藏品"
-                hint="请先在设置中确认 BOOTH 归档目录，或点击「入库」导入已有素材。"
+                title={t('gallery:grid.emptyLibraryTitle')}
+                hint={t('gallery:grid.emptyLibraryHint')}
               />
               {onOpenIntake && (
                 <EmptyActions>
                   <AccentButton type="button" onClick={onOpenIntake}>
-                    立即入库
+                    {t('gallery:grid.goToIntake')}
                   </AccentButton>
                 </EmptyActions>
               )}
@@ -1356,12 +1368,12 @@ export function GalleryGrid({
             {viewMode === 'list' && (
               <ListHeader>
                 <span />
-                <span>ID</span>
-                <span>标题</span>
-                <span className="col-shop">店铺</span>
-                <span className="col-cat">分类</span>
-                <span style={{ textAlign: 'right' }}>体积</span>
-                <span style={{ textAlign: 'right' }}>操作</span>
+                <span>{t('gallery:grid.headers.id')}</span>
+                <span>{t('gallery:grid.headers.title')}</span>
+                <span className="col-shop">{t('gallery:grid.headers.shop')}</span>
+                <span className="col-cat">{t('gallery:grid.headers.category')}</span>
+                <span style={{ textAlign: 'right' }}>{t('gallery:grid.headers.size')}</span>
+                <span style={{ textAlign: 'right' }}>{t('gallery:grid.headers.actions')}</span>
               </ListHeader>
             )}
 

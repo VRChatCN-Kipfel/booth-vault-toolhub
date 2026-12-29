@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { List, Pencil, Sparkles, X } from 'lucide-react';
 import { GalleryTopbar } from '../components/GalleryTopbar';
@@ -117,6 +118,7 @@ const ActiveListStrip = styled.div.attrs({ className: 'bvt-glass' })`
 `;
 
 export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryPageProps) {
+  const { t } = useTranslation('gallery');
   const boothRoot = useAppConfigStore((s) => s.boothRoot);
   const goTo = useUiStore((s) => s.goTo);
   const tasks = useTaskStore((s) => s.tasks);
@@ -288,17 +290,20 @@ export function VaultGalleryPage({ onOpenIntake, onOpenSettings }: VaultGalleryP
                 ) : null}
                 <span className="cnt">
                   {activeList.kind.type === 'manual'
-                    ? `${filteredCount} / ${activeList.kind.item_ids.length} 件`
-                    : `${filteredCount} 件`}
+                    ? t('listStrip.countManual', {
+                        filtered: filteredCount,
+                        total: activeList.kind.item_ids.length,
+                      })
+                    : t('listStrip.countSmart', { count: filteredCount })}
                 </span>
               </div>
               <SecondaryButton type="button" onClick={() => openEditDialog(activeList)}>
                 <Pencil size={12} aria-hidden />
-                编辑合集
+                {t('listStrip.editList')}
               </SecondaryButton>
               <SecondaryButton type="button" onClick={() => setActiveList(null)}>
                 <X size={12} aria-hidden />
-                退出合集
+                {t('listStrip.exitList')}
               </SecondaryButton>
             </ActiveListStrip>
           )}

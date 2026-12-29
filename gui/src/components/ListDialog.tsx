@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { List, Sparkles, X } from 'lucide-react';
 import { newListId, useListStore, type VaultList } from '../store/listStore';
@@ -7,10 +8,10 @@ import { useUiStore } from '../store/uiStore';
 import { AccentButton, Input, SecondaryButton } from './ui';
 
 const PRESET_QUERIES = [
-  { label: '可更新', token: 'status:outdated' },
-  { label: '缺三件套', token: 'status:missing' },
-  { label: '待补齐', token: 'status:unindexed' },
-  { label: 'VRChat 标签', token: 'tag:VRChat' },
+  { key: 'outdated', token: 'status:outdated' },
+  { key: 'missing', token: 'status:missing' },
+  { key: 'unindexed', token: 'status:unindexed' },
+  { key: 'vrchat', token: 'tag:VRChat' },
 ] as const;
 
 const Overlay = styled.div`
@@ -190,6 +191,7 @@ function appendOrToggleToken(query: string, token: string): string {
 }
 
 export function ListDialog(props: ListDialogProps) {
+  const { t } = useTranslation(['gallery', 'common']);
   const storeDialog = useListStore((s) => s.dialogState);
   const storeClose = useListStore((s) => s.closeDialog);
   const upsertList = useListStore((s) => s.upsertList);
@@ -249,13 +251,13 @@ export function ListDialog(props: ListDialogProps) {
     if (saving) return;
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setError('请输入合集名称');
+      setError(t('gallery:listDialog.errorNameRequired'));
       nameRef.current?.focus();
       return;
     }
     const trimmedQuery = query.trim();
     if (kind === 'smart' && !trimmedQuery) {
-      setError('请输入智能合集的筛选表达式');
+      setError(t('gallery:listDialog.errorQueryRequired'));
       return;
     }
 
@@ -280,7 +282,11 @@ export function ListDialog(props: ListDialogProps) {
     setError(null);
     try {
       await upsertList(nextList);
-      setStatus(isEdit ? `已更新合集「${trimmedName}」` : `已创建合集「${trimmedName}」`);
+      setStatus(
+        isEdit
+          ? t('gallery:listDialog.updatedStatus', { name: trimmedName })
+          : t('gallery:listDialog.createdStatus', { name: trimmedName }),
+      );
       close();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -303,10 +309,12 @@ export function ListDialog(props: ListDialogProps) {
         onSubmit={(e) => void handleSubmit(e)}
       >
         <Head>
-          <Title id="bvt-list-dialog-title">{isEdit ? '编辑合集' : '新建合集'}</Title>
+          <Title id="bvt-list-dialog-title">
+            {isEdit ? t('gallery:listDialog.editTitle') : t('gallery:listDialog.createTitle')}
+          </Title>
           <CloseBtn
             type="button"
-            aria-label="关闭"
+            aria-label={t('common:actions.close')}
             disabled={saving}
             onClick={close}
           >
@@ -315,7 +323,7 @@ export function ListDialog(props: ListDialogProps) {
         </Head>
 
         {!isEdit && (
-          <KindTabs role="tablist" aria-label="合集类型">
+          <KindTabs role="tablist" aria-label={t('gallery:listDialog.kindAria')}>
             <KindBtn
               type="button"
               role="tab"
@@ -328,7 +336,7 @@ export function ListDialog(props: ListDialogProps) {
               }}
             >
               <List size={14} aria-hidden />
-              普通合集
+              {t('gallery:listDialog.manual')}
             </KindBtn>
             <KindBtn
               type="button"
@@ -342,19 +350,23 @@ export function ListDialog(props: ListDialogProps) {
               }}
             >
               <Sparkles size={14} aria-hidden />
-              智能合集
+              {t('gallery:listDialog.smart')}
             </KindBtn>
           </KindTabs>
         )}
 
         <Field>
-          <span>合集名称</span>
+          <span>{t('gallery:listDialog.nameLabel')}</span>
           <Input
             ref={nameRef}
             value={name}
             disabled={saving}
             maxLength={80}
-            placeholder={kind === 'smart' ? '例如：待更新藏品' : '例如：常用服装搭配'}
+            placeholder={
+              kind === 'smart'
+                ? t('gallery:listDialog.namePlaceholderSmart')
+                : t('gallery:listDialog.namePlaceholderManual')
+            }
             onChange={(e) => {
               setName(e.target.value);
               if (error) setError(null);
@@ -363,36 +375,36 @@ export function ListDialog(props: ListDialogProps) {
         </Field>
 
         <Field>
-          <span>描述（选填）</span>
+          <span>{t('gallery:listDialog.descLabel')}</span>
           <Input
             value={description}
             disabled={saving}
             maxLength={160}
-            placeholder="简短说明这个合集的用途"
+            placeholder={t('gallery:listDialog.descPlaceholder')}
             onChange={(e) => setDescription(e.target.value)}
           />
         </Field>
 
         {kind === 'smart' ? (
           <Field as="div">
-            <span>查询表达式</span>
+            <span>{t('gallery:listDialog.queryLabel')}</span>
             <Input
               value={query}
               disabled={saving}
-              placeholder="例如：tag:VRChat status:outdated"
+              placeholder={t('gallery:listDialog.queryPlaceholder')}
               style={{ fontFamily: 'var(--bvt-mono)' }}
               onChange={(e) => {
                 setQuery(e.target.value);
                 if (error) setError(null);
               }}
             />
-            <ChipRow aria-label="常用查询预设">
+            <ChipRow aria-label={t('gallery:listDialog.presetsAria')}>
               {PRESET_QUERIES.map((preset) => (
                 <PresetChip
                   key={preset.token}
                   type="button"
                   $active={hasToken(query, preset.token)}
-                  title={`点击切换 ${preset.token}`}
+                  title={`${t(`gallery:listDialog.presets.${preset.key}`)} · ${t('gallery:listDialog.presetTitle', { token: preset.token })}`}
                   onClick={() => {
                     setQuery((prev) => appendOrToggleToken(prev, preset.token));
                     if (error) setError(null);
@@ -403,14 +415,14 @@ export function ListDialog(props: ListDialogProps) {
               ))}
             </ChipRow>
             <Hint>
-              支持空格 AND、大写 OR、-排除、引号短语与括号。结果随藏品库实时计算。
+              {t('gallery:listDialog.smartHint')}
             </Hint>
           </Field>
         ) : (
           <Hint>
             {isEdit && editingList?.kind.type === 'manual'
-              ? `当前包含 ${editingList.kind.item_ids.length} 项藏品。可在画廊拖拽卡片到侧栏合集，或在右侧详情栏勾选。`
-              : '创建后可将画廊卡片拖入侧栏合集，或在批量操作栏与详情栏中快速加入。'}
+              ? t('gallery:listDialog.manualEditHint', { count: editingList.kind.item_ids.length })
+              : t('gallery:listDialog.manualCreateHint')}
           </Hint>
         )}
 
@@ -418,10 +430,14 @@ export function ListDialog(props: ListDialogProps) {
 
         <Footer>
           <SecondaryButton type="button" disabled={saving} onClick={close}>
-            取消
+            {t('common:actions.cancel')}
           </SecondaryButton>
           <AccentButton type="submit" disabled={saving}>
-            {saving ? '保存中…' : isEdit ? '保存' : '创建'}
+            {saving
+              ? t('common:actions.saving')
+              : isEdit
+                ? t('common:actions.save')
+                : t('gallery:listDialog.submitCreate')}
           </AccentButton>
         </Footer>
       </Panel>

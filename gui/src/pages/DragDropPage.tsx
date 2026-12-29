@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { open } from '@tauri-apps/plugin-dialog';
+import i18n from '../i18n';
 import {
   AccentButton, SecondaryButton, ObsPanel, ProgressBar, Badge, PanelLabel, PageShell,
   Section, FlexSection, Row, ListRow, EmptyState, Counter, Checkbox, CheckLabel,
@@ -78,15 +80,25 @@ async function scan(paths: string[], out: string): Promise<IntakeScanRow[]> {
   return res.items ?? [];
 }
 
-const KIND_LABEL: Record<string, string> = {
-  'with-id': '带 ID',
-  'search-by-name': '按名检索',
-  'already-archived': '已在库',
-  sidecar: '旁路文件',
-  unknown: '无法判定',
-};
+function kindLabel(kind: string): string {
+  switch (kind) {
+    case 'with-id':
+      return i18n.t('tasks:drag.kind.withId');
+    case 'search-by-name':
+      return i18n.t('tasks:drag.kind.searchByName');
+    case 'already-archived':
+      return i18n.t('tasks:drag.kind.alreadyArchived');
+    case 'sidecar':
+      return i18n.t('tasks:drag.kind.sidecar');
+    case 'unknown':
+      return i18n.t('tasks:drag.kind.unknown');
+    default:
+      return kind;
+  }
+}
 
 export function DragDropPage() {
+  const { t } = useTranslation('tasks');
   const boothRoot = useAppConfigStore((s) => s.boothRoot);
   const cookie = useAppConfigStore((s) => s.cookie);
   const [onUnknown, setOnUnknown] = useState('report');
@@ -126,12 +138,17 @@ export function DragDropPage() {
     const exists = task.items.filter((item) => item.status === 'exists');
     const mismatch = task.items.filter((item) => item.status === 'mismatch');
     if (exists.length === 0 && mismatch.length === 0) return;
+    const idSep = i18n.resolvedLanguage?.startsWith('en') ? ', ' : '、';
     const lines = [
-      exists.length ? `已存在 ${exists.length} 件：${exists.map((item) => item.id).join('、')}` : '',
-      mismatch.length ? `错位 ${mismatch.length} 件：${mismatch.map((item) => item.id).join('、')}` : '',
+      exists.length
+        ? t('drag.summaryExists', { count: exists.length, ids: exists.map((item) => item.id).join(idSep) })
+        : '',
+      mismatch.length
+        ? t('drag.summaryMismatch', { count: mismatch.length, ids: mismatch.map((item) => item.id).join(idSep) })
+        : '',
     ].filter(Boolean);
-    void information('归档汇总', lines.join('\n'));
-  }, [latest, task]);
+    void information(t('drag.summaryTitle'), lines.join('\n'));
+  }, [latest, task, t]);
 
   async function addPaths(incoming: string[], cached?: PendingIntakePaths['scanned']) {
     const additions = incoming.filter((path) => path && !pathsRef.current.includes(path));
@@ -171,7 +188,7 @@ export function DragDropPage() {
         return [...current, ...accepted.filter((row) => !seen.has(row.path))];
       });
     } catch (error) {
-      if (clearGeneration.current === clearVersion) void information('判定失败', String(error));
+      if (clearGeneration.current === clearVersion) void information(t('drag.scanFailed'), String(error));
     } finally {
       scanningCount.current = Math.max(0, scanningCount.current - 1);
       setScanning(scanningCount.current > 0);
@@ -185,7 +202,7 @@ export function DragDropPage() {
   }, [pendingIntakePaths, consumeIntakePaths]);
 
   async function pickFiles() {
-    const selected = await open({ multiple: true, title: '选择要归档的文件' });
+    const selected = await open({ multiple: true, title: t('drag.pickFilesTitle') });
     if (!selected) return;
     await addPaths(Array.isArray(selected) ? selected : [selected]);
   }
@@ -213,7 +230,7 @@ export function DragDropPage() {
       scanRevisions.current.clear();
       clearGeneration.current += 1;
     } catch (error) {
-      void information('入库失败', String(error));
+      void information(t('drag.intakeFailed'), String(error));
     } finally {
       setStarting(false);
     }
@@ -234,17 +251,15 @@ export function DragDropPage() {
         <DropZone
           dragging={scanning}
           role="region"
-          aria-label="待入库的目录或文件"
+          aria-label={t('drag.regionLabel')}
           data-tour="intake-files"
         >
           <Motif
             style={{ opacity: scanning ? 0.3 : 0.14 }}
             dangerouslySetInnerHTML={{ __html: dropTile(theme, pal.accent) }}
           />
-          <div>{scanning ? '正在由引擎判定文件身份…' : '从任意页面拖入目录或压缩包'}</div>
-          <div className="hint">
-            目录会被递归展开并逐个判定（带 ID / 无 ID 压缩包 / 已在库 / 旁路文件 / 无法判定）
-          </div>
+          <div>{scanning ? t('drag.dropScanning') : t('drag.dropIdle')}</div>
+          <div className="hint">{t('drag.dropHint')}</div>
         </DropZone>
 
         {Object.entries(groups)
@@ -252,7 +267,7 @@ export function DragDropPage() {
           .map(([kind, list]) => (
             <div key={kind}>
               <PanelLabel>
-                {KIND_LABEL[kind] ?? kind}（{list.length}）
+                {t('drag.groupCount', { label: kindLabel(kind), count: list.length })}
               </PanelLabel>
               <NoList>
                 {list.map((row) => (
@@ -269,11 +284,11 @@ export function DragDropPage() {
             <PanelLabel
               extra={
                 <SecondaryButton onClick={() => sendToSearch(unknownRows.map((row) => row.path))}>
-                  去实验检索
+                  {t('drag.goToSearch')}
                 </SecondaryButton>
               }
             >
-              无法判定（{unknownRows.length}）
+              {t('drag.groupCount', { label: t('drag.kind.unknown'), count: unknownRows.length })}
             </PanelLabel>
             <NoList>
               {unknownRows.map((row) => (
@@ -289,25 +304,30 @@ export function DragDropPage() {
       <Section>
         <Row>
           <SecondaryButton onClick={() => void pickFiles()} disabled={running || scanning}>
-            选择文件
+            {t('drag.pickFiles')}
           </SecondaryButton>
           <AccentButton
             onClick={() => void start()}
             disabled={running || scanning || actionableCount === 0}
           >
-            开始入库（{actionableCount}）
+            {t('drag.start', { count: actionableCount })}
           </AccentButton>
           <SecondaryButton onClick={clearAll} disabled={running}>
-            清空
+            {t('drag.clear')}
           </SecondaryButton>
           {running && latest && (
-            <SecondaryButton onClick={() => void cancelTask(latest.id)}>取消</SecondaryButton>
+            <SecondaryButton onClick={() => void cancelTask(latest.id)}>{t('drag.cancel')}</SecondaryButton>
           )}
           {latest && task?.status === 'done' && failed.length > 0 && (
-            <SecondaryButton onClick={() => void retryFailed(latest.id)}>重试失败（{failed.length}）</SecondaryButton>
+            <SecondaryButton onClick={() => void retryFailed(latest.id)}>
+              {t('drag.retryFailed', { count: failed.length })}
+            </SecondaryButton>
           )}
           <Counter>
-            待处理 {actionableCount} · 完成 {queue.filter((item) => item.status === 'ok').length}
+            {t('drag.counter', {
+              pending: actionableCount,
+              done: queue.filter((item) => item.status === 'ok').length,
+            })}
           </Counter>
         </Row>
         <Row>
@@ -317,19 +337,23 @@ export function DragDropPage() {
               checked={yes}
               onChange={(event) => setYes(event.currentTarget.checked)}
             />
-            已确认（按名检索需确认后才联网）
+            {t('drag.confirmSearch')}
           </CheckLabel>
           <SecondaryButton
             onClick={() => setOnUnknown(onUnknown === 'report' ? 'move' : 'report')}
             disabled={running}
           >
-            无法判定：{onUnknown === 'move' ? '移入 _待处理' : '仅报告'}
+            {t('drag.onUnknownLabel', {
+              action: onUnknown === 'move' ? t('drag.onUnknownMove') : t('drag.onUnknownReport'),
+            })}
           </SecondaryButton>
           <SecondaryButton
             onClick={() => setOnAmbiguous(onAmbiguous === 'ask' ? 'force' : 'ask')}
             disabled={running}
           >
-            歧义：{onAmbiguous === 'ask' ? '不自动归档' : '强制归档'}
+            {t('drag.onAmbiguousLabel', {
+              action: onAmbiguous === 'ask' ? t('drag.onAmbiguousAsk') : t('drag.onAmbiguousForce'),
+            })}
           </SecondaryButton>
         </Row>
         <ProgressBar>
@@ -338,7 +362,7 @@ export function DragDropPage() {
       </Section>
 
       <FlexSection>
-        <PanelLabel>入库队列</PanelLabel>
+        <PanelLabel>{t('drag.queueLabel')}</PanelLabel>
         <QueueList>
           {queue.map((item, index) => (
             <ListRow key={`${item.id}-${index}`}>
@@ -349,7 +373,7 @@ export function DragDropPage() {
             </ListRow>
           ))}
           {queue.length === 0 && (
-            <EmptyState title="队列是空的" hint="拖入目录或文件，或点「选择文件」" />
+            <EmptyState title={t('drag.emptyTitle')} hint={t('drag.emptyHint')} />
           )}
         </QueueList>
       </FlexSection>

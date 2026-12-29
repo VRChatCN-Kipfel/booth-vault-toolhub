@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 import { createPortal } from 'react-dom';
 import { useDndContext, useDndMonitor } from '@dnd-kit/core';
@@ -84,6 +85,7 @@ const PickerItem = styled.button`
 `;
 
 export function BatchActionBar() {
+  const { t } = useTranslation('gallery');
   const selectedIds = useVaultStore((s) => s.selectedIds);
   const setSelection = useVaultStore((s) => s.setSelection);
   const lists = useListStore((s) => s.lists);
@@ -151,8 +153,8 @@ export function BatchActionBar() {
   };
   const itemIds = items.map((item) => item.meta.item_id);
   return createPortal(
-    <Bar role="toolbar" aria-label="批量藏品操作">
-      <span>已选 {items.length} 项</span>
+    <Bar role="toolbar" aria-label={t('batch.toolbarAria')}>
+      <span>{t('batch.selectedCount', { count: items.length })}</span>
       <PickerWrap ref={pickerRef}>
         <SecondaryButton
           type="button"
@@ -162,10 +164,10 @@ export function BatchActionBar() {
           }}
         >
           <FolderPlus size={13} />
-          加入合集
+          {t('batch.addToList')}
         </SecondaryButton>
         {listPickerOpen && (
-          <PickerMenu role="menu" aria-label="选择目标合集">
+          <PickerMenu role="menu" aria-label={t('batch.pickListAria')}>
             {manualLists.map((list) => (
               <PickerItem
                 key={list.id}
@@ -190,24 +192,24 @@ export function BatchActionBar() {
             >
               <span className="label" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                 <Plus size={12} aria-hidden />
-                新建普通合集
+                {t('batch.newManualList')}
               </span>
             </PickerItem>
           </PickerMenu>
         )}
       </PickerWrap>
       {tagOpen ? (
-        <Input ref={inputRef} value={tag} aria-label="批量添加标签" placeholder="自定义标签" style={{ width: 140 }} onChange={(event) => setTag(event.target.value)} onKeyDown={(event) => {
+        <Input ref={inputRef} value={tag} aria-label={t('batch.addTagAria')} placeholder={t('batch.tagPlaceholder')} style={{ width: 140 }} onChange={(event) => setTag(event.target.value)} onKeyDown={(event) => {
           event.stopPropagation();
           if (event.key === 'Enter' && tag.trim()) {
             run(() => addTag(items, tag.trim()).then(() => { setTag(''); setTagOpen(false); }));
           }
           if (event.key === 'Escape') setTagOpen(false);
         }} />
-      ) : <SecondaryButton type="button" onClick={() => { setListPickerOpen(false); setTagOpen(true); }}><Tag size={13} />批量加标签</SecondaryButton>}
-      <SecondaryButton type="button" onClick={() => run(() => repairItems(items))}><Wrench size={13} />修复三件套</SecondaryButton>
-      <SecondaryButton type="button" onClick={() => { setSelection([], null); setTagOpen(false); setListPickerOpen(false); }}><X size={13} />取消选择</SecondaryButton>
-      <span className="hint">聚焦卡片按 D 归类</span>
+      ) : <SecondaryButton type="button" onClick={() => { setListPickerOpen(false); setTagOpen(true); }}><Tag size={13} />{t('batch.addTag')}</SecondaryButton>}
+      <SecondaryButton type="button" onClick={() => run(() => repairItems(items))}><Wrench size={13} />{t('batch.repairThreePiece')}</SecondaryButton>
+      <SecondaryButton type="button" onClick={() => { setSelection([], null); setTagOpen(false); setListPickerOpen(false); }}><X size={13} />{t('batch.clearSelection')}</SecondaryButton>
+      <span className="hint">{t('batch.shortcutHint')}</span>
     </Bar>,
     document.body,
   );

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled, { createGlobalStyle } from 'styled-components';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { ExternalLink, Link2, Package, Store, X } from 'lucide-react';
+import { isAppLocaleSetting, setAppLocale } from '../i18n';
 import { useThemeStore, resolveMode } from '../store/themeStore';
 import { useSystemTheme } from '../hooks/useSystemTheme';
 import { FONTS, THEMES } from '../theme/themes';
@@ -257,14 +259,17 @@ const CountdownFill = styled.div`
   will-change: transform;
 `;
 
-function formatMeta(payload: ClipboardToastPayload): string {
+function formatMeta(
+  payload: ClipboardToastPayload,
+  t: ReturnType<typeof useTranslation<'tasks'>>['t'],
+): string {
   const parts: string[] = [];
   if (payload.kind === 'shop') {
-    parts.push('店铺');
+    parts.push(t('toast.kindShop'));
   } else if (payload.kind === 'deeplink') {
-    parts.push('深链');
+    parts.push(t('toast.kindDeeplink'));
   } else {
-    parts.push('商品');
+    parts.push(t('toast.kindItem'));
   }
   if (payload.itemId) {
     parts.push(`#${payload.itemId}`);
@@ -273,9 +278,9 @@ function formatMeta(payload: ClipboardToastPayload): string {
     parts.push(payload.shopName);
   }
   if (payload.isFree === true) {
-    parts.push('含免费');
+    parts.push(t('toast.hasFree'));
   } else if (typeof payload.price === 'number' && payload.price >= 0) {
-    parts.push(payload.price === 0 ? '免费' : `¥${payload.price.toLocaleString()}`);
+    parts.push(payload.price === 0 ? t('toast.free') : `¥${payload.price.toLocaleString()}`);
   }
   return parts.join(' · ');
 }
@@ -286,7 +291,20 @@ function renderFallbackIcon(kind: string) {
   return <Package size={20} aria-hidden />;
 }
 
+async function hydrateToastLocale(): Promise<void> {
+  try {
+    const { load } = await import('@tauri-apps/plugin-store');
+    const store = await load('preferences.json', { autoSave: false });
+    const raw = await store.get<unknown>('locale');
+    const setting = isAppLocaleSetting(raw) ? raw : 'system';
+    await setAppLocale(setting, { syncRust: false });
+  } catch {
+    await setAppLocale('system', { syncRust: false });
+  }
+}
+
 export function ToastWindow() {
+  const { t } = useTranslation('tasks');
   const { theme, mode, systemTheme, setSystemTheme, hydrate: hydrateTheme } = useThemeStore();
   const sysTheme = useSystemTheme();
   const [payload, setPayload] = useState<ClipboardToastPayload | null>(null);
@@ -302,6 +320,7 @@ export function ToastWindow() {
 
   useEffect(() => {
     void hydrateTheme();
+    void hydrateToastLocale();
   }, [hydrateTheme]);
 
   useEffect(() => {
@@ -361,6 +380,7 @@ export function ToastWindow() {
       if (!active) return;
       eventReceivedRef.current = true;
       void hydrateTheme();
+      void hydrateToastLocale();
       applyPayload(event.payload);
     })
       .then((fn) => {
@@ -372,9 +392,24 @@ export function ToastWindow() {
       })
       .catch(() => undefined);
 
+    let unlistenLocale: (() => void) | undefined;
+    void listen<unknown>('locale://changed', (evt) => {
+      if (!active || !isAppLocaleSetting(evt.payload)) return;
+      void setAppLocale(evt.payload, { syncRust: false });
+    })
+      .then((fn) => {
+        if (active) {
+          unlistenLocale = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => undefined);
+
     return () => {
       active = false;
       unlisten?.();
+      unlistenLocale?.();
     };
   }, [applyPayload, hydrateTheme]);
 
@@ -483,11 +518,11 @@ export function ToastWindow() {
               </Thumb>
               <Info>
                 <Title title={payload.title}>{payload.title}</Title>
-                <Meta>{formatMeta(payload)}</Meta>
+                <Meta>{formatMeta(payload, t)}</Meta>
               </Info>
               <CloseButton
                 type="button"
-                aria-label="关闭提示"
+                aria-label={t('toast.closeLabel')}
                 onClick={() => dismiss(payload.id)}
               >
                 <X size={14} aria-hidden />
@@ -495,15 +530,15 @@ export function ToastWindow() {
             </Header>
             <Actions>
               <ActionBtn type="button" $primary onClick={handleOpenInApp}>
-                应用内查看
+                {t('toast.openInApp')}
               </ActionBtn>
               <ActionBtn type="button" onClick={handleStartDownload}>
-                后台开始下载
+                {t('toast.startDownload')}
               </ActionBtn>
               {!payload.hasCookie && payload.kind === 'item' && (
                 <ActionBtn type="button" onClick={handleOpenBrowser}>
                   <ExternalLink aria-hidden />
-                  浏览器打开
+                  {t('toast.openInBrowser')}
                 </ActionBtn>
               )}
             </Actions>

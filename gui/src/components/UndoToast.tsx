@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import styled, { keyframes } from 'styled-components';
 import { createPortal, flushSync } from 'react-dom';
 import { useUndoStore } from '../store/undoStore';
@@ -49,6 +50,7 @@ const Countdown = styled.div`
 `;
 
 export function UndoToast() {
+  const { t } = useTranslation('common');
   const state = useUndoStore();
   const [busy, setBusy] = useState(false);
   const [closed, setClosed] = useState(0);
@@ -101,10 +103,10 @@ export function UndoToast() {
       <SecondaryButton type="button" disabled={busy} onClick={() => {
         setBusy(true);
         void Promise.resolve(state.undo()).catch((error) => {
-          useUiStore.getState().setStatus(`撤销失败：${String(error)}`);
+          useUiStore.getState().setStatus(t('toast.undoFailed', { error: String(error) }));
         }).finally(() => setClosed(state.id));
-      }}>撤回</SecondaryButton>
-      <TextButton type="button" aria-label="关闭撤销提示" onClick={dismiss}>关闭</TextButton>
+      }}>{t('actions.undo')}</SecondaryButton>
+      <TextButton type="button" aria-label={t('toast.dismissUndo')} onClick={dismiss}>{t('actions.close')}</TextButton>
       <Countdown ref={lineRef} style={{ animationPlayState: paused ? 'paused' : 'running' }} />
     </Toast>,
     document.body,
