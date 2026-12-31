@@ -8,4 +8,4 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
-lindera-ipadic = "6.2"
+lindera-ipadic = "7.4"

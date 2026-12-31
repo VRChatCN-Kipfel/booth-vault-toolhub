@@ -12,14 +12,14 @@ authors.workspace = true
 [dependencies]
 dirs = "7"
 encoding_rs = "0.8"
-fancy-regex = "0.20"
+fancy-regex = "0.22"
 feed-rs = "3"
 flate2 = "1"
 # 日文读音变体（engine/src/kana.rs）。词典**不嵌入二进制**：运行期从
 # exe 同目录 dict/ipadic（或 BOOTH_IPADIC_DIR）加载，缺失则静默降级为原词检索。
 # 词典目录由 `booth-dict` + LINDERA_BUILD_DICTIONARY_CACHE_DIR 构建期产出
 # （见 .github/scripts/build-ipadic.mjs），仍只有一种发行版。
-lindera = { version = "6.2" }
+lindera = { version = "7.4" }
 tar = "0.4"
 phf = { version = "0.14", features = ["macros"] }
 reqwest = { version = "0.13", features = ["blocking", "json", "cookies", "http2", "system-proxy", "gzip", "brotli", "deflate"] }
@@ -28,7 +28,7 @@ serde_json = "1"
 toml = "1"
 unicode-general-category = "1.1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
-redb = "4.4"
+redb = "5.0"
 sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
